@@ -178,3 +178,31 @@ fn an_open_approval_blocks_until_it_is_settled() {
     assert!(blocked);
     assert_eq!(session.activity(), Activity::Idle);
 }
+
+const HELD_OUT: [&str; 4] = [
+    include_str!("../../../fixtures/holdout/chain.jsonl"),
+    include_str!("../../../fixtures/holdout/failing_tool.jsonl"),
+    include_str!("../../../fixtures/holdout/text_before_tool.jsonl"),
+    include_str!("../../../fixtures/holdout/two_turns.jsonl"),
+];
+
+#[test]
+fn held_out_recordings_match_the_server_live_and_after_any_drop() {
+    for (index, recording) in HELD_OUT.iter().enumerate() {
+        let events = events(recording);
+        let mut session = Session::default();
+        for envelope in &events {
+            assert_eq!(session.apply(envelope), Applied::Changed);
+        }
+        assert_matches_server(&session, recording, &format!("held-out {index}"));
+        assert_eq!(session.activity(), Activity::Idle);
+        for drop_at in 0..=events.len() {
+            let session = replay_after_drop(&events, drop_at, drop_at.min(3));
+            assert_matches_server(
+                &session,
+                recording,
+                &format!("held-out {index} drop {drop_at}"),
+            );
+        }
+    }
+}

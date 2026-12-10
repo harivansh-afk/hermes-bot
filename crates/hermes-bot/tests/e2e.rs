@@ -168,7 +168,10 @@ fn main() {
     cx.update_window(offline, |_, window, _| {
         assert!(shows(window, STREAMED));
         assert!(!shows(window, HELLO));
-        assert!(window.try_find("link-banner").is_some());
+        assert_eq!(
+            window.find("link-banner").label(),
+            Some("Offline. Showing saved messages.")
+        );
     })
     .expect("window is open");
     println!("E2E PASSED");

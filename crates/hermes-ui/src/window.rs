@@ -367,7 +367,7 @@ fn link_banner(link: Link, palette: Palette) -> Option<impl IntoElement> {
         Link::Offline => (
             palette.banner_offline_bg,
             palette.banner_offline_ink,
-            "Offline — showing cached messages",
+            "Offline. Showing saved messages.",
         ),
     };
 

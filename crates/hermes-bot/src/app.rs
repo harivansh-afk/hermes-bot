@@ -7,7 +7,7 @@ use gpui_kit::*;
 use hermes_cache::Cache;
 use hermes_core::{Activity, Client, Effect, Input, SavedRoster, Tag};
 use hermes_net::{Command, Endpoint};
-use hermes_proto::{CallId, Output, Reply, RpcError};
+use hermes_proto::{CallId, ConnState, Output, Reply, RpcError};
 use hermes_ui::{Appearance, BotWindow, WindowState, tokens};
 
 const COMMAND_CAPACITY: usize = 256;
@@ -45,10 +45,14 @@ pub fn open(config: Config, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
 
     let (commands, command_queue) = bounded(COMMAND_CAPACITY);
     let (output_queue, outputs) = bounded(OUTPUT_CAPACITY);
-    if let Some(endpoint) = config.endpoint {
-        cx.background_executor()
+    match config.endpoint {
+        Some(endpoint) => cx
+            .background_executor()
             .spawn(hermes_net::run(endpoint, command_queue, output_queue))
-            .detach();
+            .detach(),
+        None => {
+            client.step(Input::Conn(ConnState::Backoff), now_unix());
+        }
     }
 
     let state = WindowState {

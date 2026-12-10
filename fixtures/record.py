@@ -183,6 +183,41 @@ SCENARIOS = {
         provider=lambda _req: Error(status=400, message="scripted failure"),
         steps=DEFAULT_STEPS,
     ),
+    "holdout_chain": Scenario(
+        provider=[
+            ToolCall("terminal", {"command": "echo one"}),
+            ToolCall("terminal", {"command": "echo two"}),
+            Text("Both commands ran in order.", reasoning="Run one, then two."),
+        ],
+        steps=DEFAULT_STEPS,
+    ),
+    "holdout_failing_tool": Scenario(
+        provider=[
+            ToolCall("terminal", {"command": "exit 3"}),
+            Text("The command failed with status 3."),
+        ],
+        steps=DEFAULT_STEPS,
+    ),
+    "holdout_text_before_tool": Scenario(
+        provider=[
+            ToolCall("terminal", {"command": "echo checked"}, text="Let me check that first."),
+            Text("It printed checked."),
+        ],
+        steps=DEFAULT_STEPS,
+    ),
+    "holdout_two_turns": Scenario(
+        provider=[
+            Text("A long first answer. " * 40, chunk_chars=5),
+            Text("A short second answer."),
+        ],
+        steps=[
+            Submit("first question", "sub-1"),
+            WaitTurnEnd(),
+            Submit("second question", "sub-2"),
+            WaitTurnEnd(turns=2),
+            Transcript(),
+        ],
+    ),
     "e2e": Scenario(
         provider=[
             Text("Hello from the end to end test."),
