@@ -19,7 +19,7 @@
     "deps": []
   },
   "hermes-net": {
-    "owns": "the WebSocket and REST client",
+    "owns": "the WebSocket pump",
     "deps": [
       "async-channel",
       "async-io",

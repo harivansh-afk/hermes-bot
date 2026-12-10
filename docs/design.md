@@ -19,13 +19,13 @@ One pure reducer sits between the wire and GPUI. Decoded frames, reconnect snaps
 ## Crates
 
 - `hermes-proto` holds the wire types for the calls and events the app uses, and the connection state machine: handshake, heartbeat, replay watermarks and backoff. It performs no I/O. It depends on `serde`, `serde_json` and `thiserror`.
-- `hermes-core` holds the reducer. It owns the roster, transcript rows, prompt queue, outbox, attention state, and the presentation rules. It depends on `hermes-proto`. It never reads a clock, a socket or a file. Time arrives as an input.
+- `hermes-core` holds the reducer. It owns the roster, transcript rows, prompt queue, outbox, attention state, and the presentation rules. It depends on `hermes-proto`, and on `serde` so that rows can be saved. It never reads a clock, a socket or a file. Time arrives as an input.
 - `hermes-avatar` holds the avatar engine: shape outlines, colours, and `pose(state, seed, t)`. It depends on nothing of ours and performs no drawing.
-- `hermes-net` is the only crate that talks to Hermes. It runs one WebSocket and a REST client on the GPUI executor through `smol`. It depends on `hermes-proto`.
-- `hermes-cache` reads and writes the cache directory. It depends on `hermes-core`.
+- `hermes-net` is the only crate that talks to Hermes. It runs one WebSocket on whatever executor polls it, through `async-tungstenite`, `async-io` and `rustls` with the operating system's certificate verifier. It moves bytes and time between the socket and the `hermes-proto` connection state machine and decides nothing about the protocol. It depends on `hermes-proto`.
+- `hermes-cache` reads and writes the cache directory. It depends on `hermes-core`, `serde_json` and `thiserror`.
 - `hermes-ui` holds the GPUI views, the theme in `tokens.rs`, and the avatar painter. It depends on `hermes-core`, `hermes-avatar` and `gpui-kit`. It takes GPUI only through the `gpui-kit` re-export.
-- `hermes-bot` is the `.app`. It reads the token from the Keychain, wires the crates together, and owns menus.
-- `xtask` checks the hand-written wire types against the pinned contract and records fixtures.
+- `hermes-bot` is the `.app`. It reads the server address from `~/Library/Application Support/hermes-bot/server` and the session token from the Keychain item whose service is `hermes-bot` and whose account is that address. It wires the crates together in `app.rs`.
+- `fixtures/record.py` starts an isolated Hermes with a scripted provider. It records the fixtures and serves the live tests.
 
 Two checks enforce these boundaries.
 
@@ -34,15 +34,19 @@ Two checks enforce these boundaries.
 
 ## The reducer interface
 
-`hermes-core` exposes one function, `step(&mut Core, CoreInput) -> Vec<CoreEffect>`, and a read model.
+`hermes-core` exposes one state machine, `Client`, with one entry point: `Client::step(Input, now_unix) -> Vec<Effect>`.
 
-- `CoreInput` carries connection state changes, `gateway.ready`, RPC replies, gateway events with their `(replay_epoch, seq)`, server requests, fetched media, a `UserIntent`, and a clock tick.
-- `UserIntent` is the complete set of things the UI can ask for, such as `SelectBot`, `SendPrompt`, `InterruptTurn`, `AnswerApproval` and `UpdateBotMeta`.
-- `CoreEffect` is the complete set of things the core can ask for: a WebSocket call, a reply to a server request, a REST call, a media fetch, a cache write, a stream delta for one row, a toast, and opening a URL.
+- `Input` is the complete set of things that can happen to the client: a connection state change, a gateway event, the reply to one of its calls, and the user intents `Select`, `Send`, `Answer` and `Interrupt`.
+- `Effect` is a call to make, with a `Tag` the client chose. The reply comes back as `Input::Reply` with the same tag. The wiring maps tags to wire call ids, so the core never sees one.
+- The read model is `link()`, `bots()` as `BotSummary` values, `selected()` and `rows()` for the selected bot.
 
-The read model gives the UI a connection banner, the roster as `BotSummary` values, and for the active bot a flat list of `TranscriptRow` values with stable `RowId`s. Each bot carries a revision counter, so a view repaints only when its bot changed.
+The client attaches every bot that has a chat as soon as the profile list arrives. Hermes sends a session's events only to a socket that has resumed it, so a bot that is not attached cannot show that it is working.
 
-Streaming text does not pass through the row list. The core emits `StreamDelta { profile, row_id, text }` and the UI appends it to that row's `TextViewState`, which reparses only the last markdown block.
+On reconnect the client resumes each chat. When the snapshot carries the same replay epoch, it keeps its rows and asks for the events after its last sequence number. When the epoch changed, or the server says a snapshot is required, it rebuilds the chat from the snapshot. An event that arrives out of order triggers the same catch-up.
+
+A prompt lives in the outbox from the moment it is typed until the server's own state shows it, either as a queued prompt or as a user row. `rows()` appends queued and outbox prompts after the transcript, so a prompt is visible exactly once at every moment. A prompt whose call failed is sent again after the next resume.
+
+`Session` is the per-chat reducer under the client. It turns gateway events into rows and reports duplicates, gaps and epoch changes. `Session::from_snapshot` builds the same rows from a `session.resume` reply.
 
 ## Connection
 
@@ -104,7 +108,13 @@ Cards that a skill teaches the bots to emit as directives: link, product with a 
 
 ## Cache
 
-The cache directory holds `schema_version`, `roster.json`, `bots/<profile>.json`, `outbox.json` and `blobs/<sha256>`. Every write goes to a temporary file and is renamed into place. A `schema_version` mismatch deletes the directory.
+The cache directory is `~/Library/Caches/hermes-bot`. It holds `schema_version`, `roster.json` and one `bots/<hex of the profile name>.json` per bot. The file name is hex because the profile name comes from the server. Each bot file holds the last 200 settled rows of its chat. Older history comes from Hermes.
+
+Every write goes to a temporary file and is renamed into place. A `schema_version` mismatch deletes the directory. A file that does not parse reads as absent.
+
+The app writes the cache when the roster changes and when the last running turn ends. At launch it reads the roster and the selected bot's rows, which is all the first frame needs. It reads another bot's rows when that bot is selected before its chat is attached.
+
+The outbox and media blobs are not cached yet. A prompt typed while offline is lost if the app quits before it reconnects.
 
 ## Out of scope for v1
 
@@ -117,11 +127,13 @@ The cache directory holds `schema_version`, `roster.json`, `bots/<profile>.json`
 
 ## Verification
 
-- `fixtures/` holds event traces recorded from a real Hermes. Each trace replays through the reducer and must produce its golden row list. Each trace also replays with a disconnect injected before every frame and must converge on the same rows.
-- CI starts a hermetic Hermes at the pinned release with a fake provider and runs the network crate against it.
-- Views are rendered headlessly and compared with golden images.
-- `ci/launch.sh <binary>` launches the app 20 times on `mac-server` with `HERMES_BOT_EXIT_AFTER_FIRST_FRAME` set, which makes the app quit when its second frame starts. It fails when the median wall time exceeds 200 ms, peak RSS exceeds 120 MiB, or the binary exceeds 40 MiB. The empty shell measures 125 ms, 59 MiB and 11 MiB.
-- Budgets, measured on `mac-server`: cold start at most 200 ms, idle RSS at most 120 MB, binary at most 40 MB, p99 frame time at most 8.3 ms while streaming, and no CPU use when idle and unfocused.
+- `fixtures/` holds event traces recorded from a real Hermes. Each trace replays through the reducer and must match the transcript the server returned at the end of the recording. Each trace also replays with a disconnect before every frame and every replay overlap, and must end in the same rows.
+- `crates/hermes-core/tests/client.rs` drives `Client` with the recorded replies and events. It checks that a prompt is visible exactly once from typing to the finished turn, that a drop before any frame ends in the same rows, that prompts typed offline go out once and in order, and that answers go out as the recorded calls.
+- `crates/hermes-net/tests/live.rs` runs the socket pump against an isolated Hermes at the pinned release, cuts the socket mid-stream and checks that it reconnects.
+- `crates/hermes-bot/tests/e2e.rs` opens the whole app headlessly against that isolated Hermes and works it by element id: it types four prompts, opens no tool row by hand, answers an approval by clicking it, cuts the socket mid-stream, and then reopens the window offline from the cache. Both live tests run inside the Linux `nix flake check` sandbox. They skip on macOS, where the pinned Hermes is not built.
+- `crates/hermes-bot/tests/hosted.rs` runs the same app against a real server when `HERMES_BOT_HOSTED_URL`, `HERMES_BOT_HOSTED_TOKEN_FILE` and `HERMES_BOT_HOSTED_BOTS` are set. It sends one real prompt, so it never runs in CI.
+- `crates/hermes-ui/tests/render.rs` renders each view headlessly, asserts sizes and state by element id, and writes PNGs under `target/tmp`.
+- `ci/launch.sh <binary>` seeds a cache of 50 bots with 200 rows each in a scratch home, then launches the app 20 times on `mac-server` with `HERMES_BOT_EXIT_AFTER_FIRST_FRAME` set, which makes the app quit when its second frame starts. It fails when the median wall time exceeds 200 ms, peak RSS exceeds 120 MiB, or the binary exceeds 40 MiB.
 
 ## Dependencies
 
