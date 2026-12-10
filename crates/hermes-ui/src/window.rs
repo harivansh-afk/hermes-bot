@@ -644,7 +644,7 @@ fn link_banner(link: Link, palette: Palette) -> Option<impl IntoElement> {
         Link::Refused => (
             palette.banner_offline_bg,
             palette.banner_offline_ink,
-            format!("{REFUSED} {REFUSED_ADVICE}"),
+            format!("Sign-in needed. {REFUSED_ADVICE}"),
         ),
     };
 
@@ -675,6 +675,8 @@ fn link_banner(link: Link, palette: Palette) -> Option<impl IntoElement> {
             )
             .child(
                 div()
+                    .id("link-banner-label")
+                    .test_support()
                     .text_size(px(tokens::FONT_SIZE_META))
                     .line_height(px(tokens::LINE_HEIGHT_META))
                     .font_weight(FontWeight::MEDIUM)

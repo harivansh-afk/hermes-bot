@@ -887,7 +887,7 @@ fn render_markdown(cx: &mut HeadlessAppContext) {
     save(cx, handle, &view, BotWindow::set_appearance, "markdown");
 }
 
-fn assert_bubbles_fit_the_reference_pane(cx: &mut HeadlessAppContext) {
+fn assert_bubbles_and_banners_fit_the_reference_pane(cx: &mut HeadlessAppContext) {
     let (handle, view) = open_markdown_window(cx, 2600.0);
     drive(cx, handle, |window, cx| {
         window.click("chat-header-inspector", cx)
@@ -918,6 +918,20 @@ fn assert_bubbles_fit_the_reference_pane(cx: &mut HeadlessAppContext) {
         BotWindow::set_appearance,
         "markdown-narrow",
     );
+    for link in [Link::Connecting, Link::Offline, Link::Refused] {
+        drive(cx, handle, |window, cx| {
+            view.update(cx, |view, cx| view.set_link(link, window, cx));
+        });
+        cx.update_window(handle, |_, window, _| {
+            let banner = window.find("link-banner").bounds();
+            let label = window.find("link-banner-label").bounds();
+            assert!(
+                label.right() < banner.right(),
+                "the {link:?} banner does not fit the reference pane"
+            );
+        })
+        .unwrap();
+    }
 }
 
 fn has_light_block(rgba: &[u8], width: usize) -> bool {
@@ -1413,7 +1427,7 @@ fn main() {
     assert_stop_button_and_working_indicator(&mut cx);
     assert_empty_chat(&mut cx);
     render_markdown(&mut cx);
-    assert_bubbles_fit_the_reference_pane(&mut cx);
+    assert_bubbles_and_banners_fit_the_reference_pane(&mut cx);
     assert_connect_view(&mut cx);
     assert_dialog_details_and_pages(&mut cx);
 }
