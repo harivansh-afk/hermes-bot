@@ -183,6 +183,17 @@ SCENARIOS = {
         provider=lambda _req: Error(status=400, message="scripted failure"),
         steps=DEFAULT_STEPS,
     ),
+    "live_net": Scenario(
+        provider=[
+            Text("Hello over a real socket from the fake provider."),
+            Text(
+                "Second stream interrupted by a server-side socket drop and resumed cleanly.",
+                chunk_chars=3,
+                delay_per_chunk=0.06,
+            ),
+        ],
+        steps=DEFAULT_STEPS,
+    ),
 }
 
 
@@ -401,30 +412,52 @@ async def record(port, out, scenario):
     return recorder
 
 
+def start_isolated_hermes(home, provider, extra_config):
+    hermes_home = write_hermes_home(
+        Path(home) / ".hermes",
+        provider.base_url,
+        extra_config=extra_config,
+    )
+    managed = Path(home) / "managed"
+    managed.mkdir()
+    env = os.environ | {
+        "HOME": home,
+        "HERMES_HOME": str(hermes_home),
+        "HERMES_MANAGED_DIR": str(managed),
+        "HERMES_DASHBOARD_SESSION_TOKEN": TOKEN,
+    }
+    return subprocess.Popen(
+        [os.environ["HERMES_BIN"], "serve", "--host", "127.0.0.1", "--port", "0"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+
+
+def serve_scenario(scenario):
+    with tempfile.TemporaryDirectory() as home, FakeLLMServer(scenario.provider) as provider:
+        server = start_isolated_hermes(home, provider, scenario.extra_config)
+        try:
+            port = ready_port(server)
+            print(
+                json.dumps({"port": port, "token": TOKEN, "model": MODEL_ID}),
+                flush=True,
+            )
+            sys.stdin.read()
+        finally:
+            server.terminate()
+            server.wait()
+
+
 def main():
+    if len(sys.argv) >= 3 and sys.argv[1] == "--serve":
+        serve_scenario(SCENARIOS[sys.argv[2]])
+        return
     name, out_path = sys.argv[1], Path(sys.argv[2])
     scenario = SCENARIOS[name]
     with tempfile.TemporaryDirectory() as home, FakeLLMServer(scenario.provider) as provider:
-        hermes_home = write_hermes_home(
-            Path(home) / ".hermes",
-            provider.base_url,
-            extra_config=scenario.extra_config,
-        )
-        managed = Path(home) / "managed"
-        managed.mkdir()
-        env = os.environ | {
-            "HOME": home,
-            "HERMES_HOME": str(hermes_home),
-            "HERMES_MANAGED_DIR": str(managed),
-            "HERMES_DASHBOARD_SESSION_TOKEN": TOKEN,
-        }
-        server = subprocess.Popen(
-            [os.environ["HERMES_BIN"], "serve", "--host", "127.0.0.1", "--port", "0"],
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
+        server = start_isolated_hermes(home, provider, scenario.extra_config)
         try:
             with out_path.open("w") as out:
                 recorder = asyncio.run(record(ready_port(server), out, scenario))

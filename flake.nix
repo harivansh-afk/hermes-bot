@@ -4,12 +4,14 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
   inputs.rust-overlay.url = "github:oxalica/rust-overlay";
   inputs.rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
+  inputs.hermes-agent.url = "github:NousResearch/hermes-agent/v1.0.0";
 
   outputs =
     {
       self,
       nixpkgs,
       rust-overlay,
+      hermes-agent,
       ...
     }:
     let
@@ -33,7 +35,7 @@
       packages = forAllSystems (
         pkgs:
         let
-          packages = import ./nix/packages.nix { inherit pkgs; };
+          packages = import ./nix/packages.nix { inherit hermes-agent pkgs; };
         in
         packages // { default = packages.hermes-bot; }
       );

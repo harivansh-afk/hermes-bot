@@ -8,4 +8,17 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+async-channel.workspace = true
+async-io.workspace = true
+async-tungstenite.workspace = true
+fastrand.workspace = true
+futures-util.workspace = true
 hermes-proto.workspace = true
+rustls.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+async-net.workspace = true
+futures-lite.workspace = true
+serde_json.workspace = true
