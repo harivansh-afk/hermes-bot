@@ -294,6 +294,7 @@ SCENARIOS = {
                 chunk_chars=2,
                 delay_per_chunk=0.1,
             ),
+            Text("The new bot is ready."),
         ],
         steps=DEFAULT_STEPS,
         extra_config="approvals:\n  mode: 'manual'\n",

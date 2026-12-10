@@ -64,6 +64,11 @@ impl Composer {
         }
     }
 
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        let handle = self.input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
     pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         if self.appearance == appearance {
             return;

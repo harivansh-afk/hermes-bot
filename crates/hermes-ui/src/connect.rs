@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui_kit::{
     base::input::{InputAccessibility, InputEvent, InputState},
     prelude::FluentBuilder as _,
@@ -5,8 +7,10 @@ use gpui_kit::{
 };
 use hermes_avatar::{Identity, still};
 
-use crate::avatar::Avatar;
-use crate::field::{field_editor_style, labeled_field};
+use crate::form::{
+    ButtonKind, card, card_button, card_error, card_header, field_editor_style, labeled_field,
+    text_field,
+};
 use crate::tokens::{self, Appearance};
 
 pub type ConnectHandler = Box<dyn Fn(&str, &str, &mut Window, &mut App) -> Result<(), String>>;
@@ -30,17 +34,7 @@ impl ConnectView {
         cx: &mut Context<Self>,
     ) -> Self {
         let appearance = Appearance::Light;
-        let url = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder(URL_PLACEHOLDER);
-            state.set_editor_style(field_editor_style(appearance));
-            state.set_accessibility(
-                InputAccessibility::new(Some(Role::TextInput))
-                    .with_label(Some("Server URL".into()))
-                    .with_placeholder(Some(URL_PLACEHOLDER.into()))
-                    .with_value_exposed(true),
-            );
-            state
-        });
+        let url = text_field("Server URL", URL_PLACEHOLDER, appearance, window, cx);
         let token = cx.new(|cx| {
             let mut state = InputState::new(window, cx)
                 .masked(true)
@@ -117,8 +111,10 @@ impl ConnectView {
 impl Render for ConnectView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = tokens::palette(self.appearance);
-        let ready = self.can_submit(cx);
-        let pose = still(Identity::from_name("hermes"));
+        let entity = cx.entity();
+        let submit = Rc::new(move |window: &mut Window, cx: &mut App| {
+            entity.update(cx, |this, cx| this.submit(window, cx));
+        });
 
         div()
             .id("connect-view")
@@ -130,39 +126,13 @@ impl Render for ConnectView {
             .bg(rgb(palette.panel))
             .text_color(rgb(palette.ink))
             .child(
-                div()
-                    .w(px(tokens::CONNECT_CARD_WIDTH))
-                    .p(px(tokens::CONNECT_CARD_PAD))
-                    .rounded(px(tokens::WINDOW_RADIUS))
-                    .bg(rgb(palette.sidebar))
-                    .border(px(tokens::SUBTLE_BORDER))
-                    .border_color(rgba(palette.ink_15))
-                    .flex()
-                    .flex_col()
-                    .gap(px(tokens::CONNECT_CARD_GAP))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(tokens::CONNECT_HEADER_GAP))
-                            .child(Avatar::new(pose, px(tokens::CONNECT_AVATAR_SIZE)))
-                            .child(
-                                div()
-                                    .text_size(px(tokens::FONT_SIZE_TITLE))
-                                    .line_height(px(tokens::LINE_HEIGHT_TITLE))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(palette.ink))
-                                    .child("Connect to Hermes"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(tokens::FONT_SIZE_SUB))
-                                    .line_height(px(tokens::LINE_HEIGHT_SUB))
-                                    .text_color(rgba(palette.ink_60))
-                                    .child("Enter your server URL and session token."),
-                            ),
-                    )
+                card(palette)
+                    .child(card_header(
+                        still(Identity::from_name("hermes")),
+                        "Connect to Hermes",
+                        "Enter your server URL and session token.",
+                        palette,
+                    ))
                     .child(labeled_field(
                         "Server URL",
                         "connect-url",
@@ -180,40 +150,16 @@ impl Render for ConnectView {
                         cx,
                     ))
                     .when_some(self.error.clone(), |d, message| {
-                        d.child(
-                            div()
-                                .id("connect-error")
-                                .test_support()
-                                .role(Role::Status)
-                                .aria_label(message.clone())
-                                .text_size(px(tokens::FONT_SIZE_SUB))
-                                .line_height(px(tokens::LINE_HEIGHT_SUB))
-                                .text_color(rgb(palette.danger))
-                                .child(message),
-                        )
+                        d.child(card_error("connect-error", message, palette))
                     })
-                    .child(
-                        div()
-                            .id("connect-submit")
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label("Connect")
-                            .w_full()
-                            .h(px(tokens::CONNECT_BUTTON_HEIGHT))
-                            .rounded(px(tokens::SEARCH_RADIUS))
-                            .bg(rgb(palette.ink_solid))
-                            .text_color(rgb(palette.on_ink))
-                            .text_size(px(tokens::FONT_SIZE_BODY))
-                            .line_height(px(tokens::LINE_HEIGHT_BODY))
-                            .font_weight(FontWeight::MEDIUM)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(ready, |d| d.cursor_pointer())
-                            .when(!ready, |d| d.opacity(tokens::DISABLED_OPACITY))
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
-                            .child("Connect"),
-                    ),
+                    .child(div().flex().child(card_button(
+                        "connect-submit",
+                        "Connect",
+                        ButtonKind::Primary,
+                        self.can_submit(cx),
+                        palette,
+                        submit,
+                    ))),
             )
     }
 }

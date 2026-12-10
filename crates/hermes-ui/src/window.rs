@@ -6,14 +6,15 @@ use gpui_kit::{
     *,
 };
 use hermes_avatar::{Identity, pose};
-use hermes_core::{Activity, BotSummary, Link, Row};
+use hermes_core::{Activity, BotSummary, Creation, Link, Plugin, Routine, Row};
 
 use crate::avatar::Avatar;
 use crate::composer::{Composer, InterruptHandler};
-use crate::field::field_editor_style;
+use crate::form::field_editor_style;
 use crate::header::{chat_header, page_header, panel_header};
 use crate::inspector::inspector;
-use crate::pages::settings_page;
+use crate::new_bot::{CreateBotHandler, NewBot};
+use crate::pages::{plugins_page, settings_page};
 use crate::sidebar::{
     ClickHandler, FooterRow, SelectBotHandler, Sidebar, activity_to_avatar_state, sidebar,
 };
@@ -53,10 +54,15 @@ pub struct BotWindow {
     avatar_t: f32,
     pane: Pane,
     inspector_open: bool,
+    routines: Option<Vec<Routine>>,
+    plugins: Option<Vec<Plugin>>,
+    creation: Creation,
+    new_bot: Option<Entity<NewBot>>,
     transcript: Entity<Transcript>,
     composer: Entity<Composer>,
     search: Entity<InputState>,
     on_select: Option<SelectBotHandler>,
+    on_create: Option<CreateBotHandler>,
     on_inspect: Option<ClickHandler>,
     on_plugins: Option<ClickHandler>,
     on_sign_out: Option<ClickHandler>,
@@ -113,10 +119,15 @@ impl BotWindow {
             avatar_t: state.avatar_t,
             pane: Pane::Chat,
             inspector_open: false,
+            routines: None,
+            plugins: None,
+            creation: Creation::Idle,
+            new_bot: None,
             transcript,
             composer,
             search,
             on_select: None,
+            on_create: None,
             on_inspect: None,
             on_plugins: None,
             on_sign_out: None,
@@ -136,6 +147,10 @@ impl BotWindow {
 
     pub fn set_on_select(&mut self, handler: SelectBotHandler) {
         self.on_select = Some(handler);
+    }
+
+    pub fn set_on_create(&mut self, handler: CreateBotHandler) {
+        self.on_create = Some(handler);
     }
 
     pub fn set_on_inspect(&mut self, handler: Rc<dyn Fn(&mut Window, &mut App)>) {
@@ -177,11 +192,71 @@ impl BotWindow {
         cx.notify();
     }
 
-    pub fn set_link(&mut self, link: Link, cx: &mut Context<Self>) {
+    pub fn set_link(&mut self, link: Link, window: &mut Window, cx: &mut Context<Self>) {
         if self.link == link {
             return;
         }
         self.link = link;
+        if link == Link::Online {
+            self.refresh_details(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn set_routines(&mut self, routines: Option<&[Routine]>, cx: &mut Context<Self>) {
+        if self.routines.as_deref() == routines {
+            return;
+        }
+        self.routines = routines.map(<[Routine]>::to_vec);
+        cx.notify();
+    }
+
+    pub fn set_plugins(&mut self, plugins: Option<&[Plugin]>, cx: &mut Context<Self>) {
+        if self.plugins.as_deref() == plugins {
+            return;
+        }
+        self.plugins = plugins.map(<[Plugin]>::to_vec);
+        cx.notify();
+    }
+
+    pub fn set_creation(
+        &mut self,
+        creation: &Creation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if &self.creation == creation {
+            return;
+        }
+        let created =
+            matches!(self.creation, Creation::Pending { .. }) && matches!(creation, Creation::Idle);
+        self.creation = creation.clone();
+        if created {
+            self.close_new_bot(window, cx);
+            return;
+        }
+        if let Some(dialog) = &self.new_bot {
+            dialog.update(cx, |dialog, cx| dialog.set_creation(creation, cx));
+        }
+    }
+
+    pub fn new_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.new_bot.is_some() {
+            return;
+        }
+        let Some(on_create) = self.on_create.clone() else {
+            return;
+        };
+        let pending = matches!(self.creation, Creation::Pending { .. });
+        let on_close = Self::handler(cx, |this, window, cx| this.close_new_bot(window, cx));
+        let appearance = self.appearance;
+        self.new_bot =
+            Some(cx.new(|cx| NewBot::new(pending, appearance, on_create, on_close, window, cx)));
+        cx.notify();
+    }
+
+    pub fn show_settings(&mut self, cx: &mut Context<Self>) {
+        self.pane = Pane::Settings;
         cx.notify();
     }
 
@@ -199,12 +274,9 @@ impl BotWindow {
         self.composer.update(cx, |composer, cx| {
             composer.set_placeholder(placeholder, window, cx);
         });
+        self.routines = None;
         self.sync_active_activity(cx);
-        if self.inspector_open
-            && let Some(inspect) = self.on_inspect.clone()
-        {
-            inspect(window, cx);
-        }
+        self.refresh_details(window, cx);
         cx.notify();
     }
 
@@ -219,6 +291,9 @@ impl BotWindow {
             search.set_editor_style(field_editor_style(appearance));
             cx.notify();
         });
+        if let Some(dialog) = &self.new_bot {
+            dialog.update(cx, |dialog, cx| dialog.set_appearance(appearance, cx));
+        }
         cx.notify();
     }
 
@@ -255,24 +330,35 @@ impl BotWindow {
 
     fn toggle_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.inspector_open = !self.inspector_open;
+        self.refresh_details(window, cx);
+        cx.notify();
+    }
+
+    fn refresh_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.inspector_open
             && let Some(inspect) = self.on_inspect.clone()
         {
             inspect(window, cx);
         }
+        if self.pane == Pane::Plugins
+            && let Some(plugins) = self.on_plugins.clone()
+        {
+            plugins(window, cx);
+        }
+    }
+
+    fn close_new_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.new_bot.take().is_none() {
+            return;
+        }
+        self.composer
+            .update(cx, |composer, cx| composer.focus(window, cx));
         cx.notify();
     }
 
     fn show_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pane = Pane::Plugins;
-        if let Some(plugins) = self.on_plugins.clone() {
-            plugins(window, cx);
-        }
-        cx.notify();
-    }
-
-    fn show_settings(&mut self, cx: &mut Context<Self>) {
-        self.pane = Pane::Settings;
+        self.refresh_details(window, cx);
         cx.notify();
     }
 
@@ -325,6 +411,7 @@ impl BotWindow {
             .when_some(active_bot.filter(|_| self.inspector_open), |d, bot| {
                 d.child(inspector(
                     bot,
+                    self.routines.as_deref(),
                     self.avatar_t,
                     palette,
                     panel_header(palette, toggle),
@@ -335,7 +422,10 @@ impl BotWindow {
 
     fn page(&self, palette: Palette) -> AnyElement {
         let (name, body) = match self.pane {
-            Pane::Plugins => ("Plugins", div().into_any_element()),
+            Pane::Plugins => (
+                "Plugins",
+                plugins_page(self.plugins.as_deref(), self.link, palette).into_any_element(),
+            ),
             Pane::Chat | Pane::Settings => (
                 "Settings",
                 settings_page(&self.server, self.link, palette, self.on_sign_out.clone())
@@ -381,7 +471,7 @@ impl Render for BotWindow {
                 utc_offset: self.utc_offset,
                 avatar_t: self.avatar_t,
                 on_select,
-                on_new_bot: Self::handler(cx, |_, _, _| {}),
+                on_new_bot: Self::handler(cx, |this, window, cx| this.new_bot(window, cx)),
                 on_plugins: Self::handler(cx, |this, window, cx| this.show_plugins(window, cx)),
                 on_account: Self::handler(cx, |this, _, cx| this.show_settings(cx)),
             },
@@ -397,6 +487,7 @@ impl Render for BotWindow {
         div()
             .id("app-window")
             .test_support()
+            .relative()
             .size_full()
             .flex()
             .flex_row()
@@ -404,6 +495,7 @@ impl Render for BotWindow {
             .text_color(rgb(palette.ink))
             .child(side)
             .child(main)
+            .children(self.new_bot.clone())
     }
 }
 

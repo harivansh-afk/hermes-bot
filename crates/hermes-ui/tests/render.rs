@@ -5,9 +5,12 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::{test::TestWindowExt as _, *};
+use gpui_kit::{
+    test::{TestQueryExt as _, TestWindowExt as _},
+    *,
+};
 use hermes_avatar::{Color, Identity, Shape, State, pose, still};
-use hermes_core::{Activity, Attention, BotSummary, Link, Row, Session};
+use hermes_core::{Activity, Attention, BotSummary, Creation, Link, Plugin, Routine, Row, Session};
 use hermes_proto::{Envelope, Event, Inbound, Json, MessageComplete, MessageDelta, decode};
 use hermes_ui::{Appearance, Avatar, BotWindow, ConnectView, Shell, WindowState};
 
@@ -354,15 +357,15 @@ fn assert_transcript_tools_and_banner(window: &mut Window, view: &Entity<BotWind
     assert_eq!(calls[0].label(), Some("terminal"));
 
     assert!(window.try_find("link-banner").is_none());
-    view.update(cx, |this, cx| this.set_link(Link::Connecting, cx));
+    view.update(cx, |this, cx| this.set_link(Link::Connecting, window, cx));
     window.render_frame(cx);
     assert!(window.try_find("link-banner").is_some());
 
-    view.update(cx, |this, cx| this.set_link(Link::Offline, cx));
+    view.update(cx, |this, cx| this.set_link(Link::Offline, window, cx));
     window.render_frame(cx);
     assert!(window.try_find("link-banner").is_some());
 
-    view.update(cx, |this, cx| this.set_link(Link::Online, cx));
+    view.update(cx, |this, cx| this.set_link(Link::Online, window, cx));
     window.render_frame(cx);
     assert!(window.try_find("link-banner").is_none());
 }
@@ -932,6 +935,355 @@ fn assert_connect_view(cx: &mut HeadlessAppContext) {
     assert_eq!(submitted.borrow().len(), 2);
 }
 
+fn drive(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    act: impl FnOnce(&mut Window, &mut App),
+) {
+    cx.update_window(handle, |_, window, cx| act(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+}
+
+fn save(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, name: &str) {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    cx.capture_screenshot(handle).unwrap().save(&path).unwrap();
+    println!("{}", path.display());
+}
+
+fn labels(window: &Window, id: &'static str) -> Vec<String> {
+    (0..)
+        .map_while(|index: usize| window.try_find((id, index)))
+        .map(|row| row.label().unwrap_or_default().to_owned())
+        .collect()
+}
+
+fn open_details_window(
+    cx: &mut HeadlessAppContext,
+    created: &Rc<RefCell<Vec<(String, String)>>>,
+    asked: &Rc<RefCell<Vec<&'static str>>>,
+) -> (AnyWindowHandle, Entity<BotWindow>) {
+    let mut bots = five_bots();
+    bots[0].description = "Keeps the release on track".to_owned();
+    bots[0].model = "fake-model".to_owned();
+    let created = created.clone();
+    let asked = asked.clone();
+    open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
+        cx.new(|cx| {
+            let mut view = BotWindow::new(
+                WindowState {
+                    bots,
+                    selected: Some("kenny".to_owned()),
+                    rows: replay(TOOL_RECORDING, None).rows().to_vec(),
+                    link: Link::Online,
+                    appearance: Appearance::Light,
+                    server: "hermes.example.com".to_owned(),
+                    now_unix: NOW_UNIX,
+                    utc_offset: 0,
+                    avatar_t: SAMPLE_T,
+                },
+                |_, _, _| {},
+                window,
+                cx,
+            );
+            view.set_on_create(Rc::new(move |name, description, _, _| {
+                created
+                    .borrow_mut()
+                    .push((name.to_owned(), description.to_owned()));
+            }));
+            for (wire, name) in [
+                (
+                    BotWindow::set_on_inspect as fn(&mut BotWindow, _),
+                    "inspect",
+                ),
+                (BotWindow::set_on_plugins, "plugins"),
+                (BotWindow::set_on_sign_out, "sign out"),
+            ] {
+                let asked = asked.clone();
+                wire(
+                    &mut view,
+                    Rc::new(move |_, _| asked.borrow_mut().push(name)),
+                );
+            }
+            view
+        })
+    })
+}
+
+fn assert_chrome_and_search(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
+    drive(cx, handle, |window, cx| {
+        for button in [
+            "sidebar-new-bot",
+            "chat-header-inspector",
+            "composer-attach",
+        ] {
+            assert_eq!(window.find(button).bounds().size, size(px(28.0), px(28.0)));
+        }
+        assert_eq!(window.find("chat-header").bounds().size.height, px(44.0));
+        for row in ["sidebar-plugins", "sidebar-account"] {
+            assert_eq!(window.find(row).bounds().size.height, px(40.0), "{row}");
+        }
+        assert_eq!(
+            window.find("sidebar-account").label(),
+            Some("hermes.example.com")
+        );
+        window.click("sidebar-search-input", cx);
+        window.input("ADA", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find_all_by_role(Role::ListItem).len(), 1);
+        assert!(window.try_find("roster-row-ada").is_some());
+        window.input("zzz", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.find_all_by_role(Role::ListItem).is_empty());
+        assert!(window.try_find("sidebar-no-matches").is_some());
+        window.press("escape", cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find_all_by_role(Role::ListItem).len(), 5);
+        assert!(window.try_find("sidebar-no-matches").is_none());
+    });
+}
+
+fn assert_new_bot_dialog(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    view: &Entity<BotWindow>,
+    created: &Rc<RefCell<Vec<(String, String)>>>,
+) {
+    const TAKEN: &str = "A profile named 'scout' already exists.";
+    let settle = |cx: &mut HeadlessAppContext, creation: Creation| {
+        drive(cx, handle, |window, cx| {
+            view.update(cx, |this, cx| this.set_creation(&creation, window, cx));
+        });
+    };
+    let pending = |name: &str| Creation::Pending {
+        name: name.to_owned(),
+    };
+
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("new-bot").is_none());
+        window.click("sidebar-new-bot", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find("new-bot").role(), Some(Role::Dialog));
+        window.click("new-bot-create", cx);
+        window.input("scout", cx);
+        window.click("new-bot-description", cx);
+        window.input("Finds things", cx);
+        window.press("enter", cx);
+    });
+    assert_eq!(
+        created.borrow().as_slice(),
+        [("scout".to_owned(), "Finds things".to_owned())]
+    );
+
+    settle(cx, pending("scout"));
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find("new-bot-create").label(), Some("Creating"));
+        window.press("enter", cx);
+    });
+    assert_eq!(created.borrow().len(), 1);
+
+    settle(
+        cx,
+        Creation::Failed {
+            name: "scout".to_owned(),
+            message: TAKEN.to_owned(),
+        },
+    );
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("new-bot-error").label(), Some(TAKEN));
+        assert_eq!(window.find("new-bot-create").label(), Some("Create"));
+    });
+    save(cx, handle, "dialog.png");
+
+    drive(cx, handle, |window, cx| {
+        window.click("new-bot-name", cx);
+        window.input("2", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("new-bot-error").is_none());
+        window.press("enter", cx);
+    });
+    assert_eq!(created.borrow().len(), 2);
+    assert_eq!(created.borrow()[1].0, "scout2");
+    settle(cx, pending("scout2"));
+    settle(cx, Creation::Idle);
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("new-bot").is_none());
+    });
+
+    let dismissals: [fn(&mut Window, &mut App); 3] = [
+        |window, cx| window.press("escape", cx),
+        |window, cx| window.click_at("new-bot", point(px(5.0), px(5.0)), cx),
+        |window, cx| window.click("new-bot-cancel", cx),
+    ];
+    for dismiss in dismissals {
+        drive(cx, handle, |window, cx| window.click("sidebar-new-bot", cx));
+        drive(cx, handle, |window, cx| {
+            assert!(window.try_find("new-bot").is_some());
+            dismiss(window, cx);
+        });
+        drive(cx, handle, |window, _| {
+            assert!(window.try_find("new-bot").is_none());
+        });
+    }
+    assert_eq!(created.borrow().len(), 2);
+}
+
+fn assert_details_panel(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    view: &Entity<BotWindow>,
+    asked: &Rc<RefCell<Vec<&'static str>>>,
+) {
+    let routines = [
+        Routine {
+            id: "a".to_owned(),
+            name: "Morning brief".to_owned(),
+            schedule: "Every day at 9:00 AM".to_owned(),
+            enabled: true,
+            next_run: None,
+        },
+        Routine {
+            id: "b".to_owned(),
+            name: "Weekly review".to_owned(),
+            schedule: "Every Friday at 5:00 PM".to_owned(),
+            enabled: false,
+            next_run: None,
+        },
+    ];
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("inspector").is_none());
+        window.click("chat-header-inspector", cx);
+    });
+    assert_eq!(asked.borrow().as_slice(), ["inspect"]);
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find("inspector").bounds().size.width, px(320.0));
+        assert!(window.try_find("chat-header-inspector").is_none());
+        assert_eq!(
+            window.find("inspector-description").label(),
+            Some("Keeps the release on track")
+        );
+        assert_eq!(window.find("inspector-model").label(), Some("fake-model"));
+        assert!(window.try_find("inspector-routines").is_none());
+        view.update(cx, |this, cx| this.set_routines(Some(&[]), cx));
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("inspector-no-routines").is_some());
+        view.update(cx, |this, cx| this.set_routines(Some(&routines), cx));
+    });
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("inspector-no-routines").is_none());
+        assert_eq!(
+            labels(window, "inspector-routine"),
+            [
+                "Morning brief, Every day at 9:00 AM",
+                "Weekly review, Paused"
+            ]
+        );
+        let row = window.find(("inspector-routine", 0usize)).bounds();
+        assert_eq!(row.size.height, px(48.0));
+    });
+    save(cx, handle, "inspector.png");
+
+    drive(cx, handle, |window, cx| window.click("roster-row-ada", cx));
+    assert_eq!(asked.borrow().as_slice(), ["inspect", "inspect"]);
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("inspector-routines").is_none());
+        assert!(window.try_find("inspector-description").is_none());
+        window.click("inspector-close", cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("inspector").is_none());
+        assert!(window.try_find("chat-header-inspector").is_some());
+    });
+}
+
+fn assert_pages(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    view: &Entity<BotWindow>,
+    asked: &Rc<RefCell<Vec<&'static str>>>,
+) {
+    let plugins = [
+        Plugin {
+            name: "browser".to_owned(),
+            version: "1.0.0".to_owned(),
+            enabled: true,
+        },
+        Plugin {
+            name: "disk-cleanup".to_owned(),
+            version: "0.2.0".to_owned(),
+            enabled: false,
+        },
+    ];
+    asked.borrow_mut().clear();
+    drive(cx, handle, |window, cx| window.click("sidebar-plugins", cx));
+    assert_eq!(asked.borrow().as_slice(), ["plugins"]);
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("chat-pane").is_none());
+        assert!(window.try_find("plugins-page").is_some());
+        assert!(labels(window, "plugin-row").is_empty());
+        view.update(cx, |this, cx| this.set_plugins(Some(&plugins), cx));
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(
+            labels(window, "plugin-row"),
+            ["browser, On", "disk-cleanup, Off"]
+        );
+    });
+    save(cx, handle, "plugins.png");
+    drive(cx, handle, |window, cx| {
+        view.update(cx, |this, cx| {
+            this.set_plugins(None, cx);
+            this.set_link(Link::Offline, window, cx);
+        });
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("plugins-offline").is_some());
+        view.update(cx, |this, cx| this.set_link(Link::Online, window, cx));
+    });
+    assert_eq!(asked.borrow().as_slice(), ["plugins", "plugins"]);
+
+    drive(cx, handle, |window, cx| window.click("sidebar-account", cx));
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("plugins-page").is_none());
+        assert_eq!(
+            window.find("settings-server").label(),
+            Some("hermes.example.com")
+        );
+        assert_eq!(window.find("settings-status").label(), Some("Connected"));
+        window.click("settings-sign-out", cx);
+    });
+    assert_eq!(asked.borrow().last(), Some(&"sign out"));
+    save(cx, handle, "settings.png");
+
+    drive(cx, handle, |window, cx| {
+        window.click("roster-row-kenny", cx)
+    });
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("settings-page").is_none());
+        assert!(window.try_find("chat-pane").is_some());
+        assert_eq!(window.find("roster-row-kenny").selected(), Some(true));
+    });
+}
+
+fn assert_dialog_details_and_pages(cx: &mut HeadlessAppContext) {
+    let created = Rc::new(RefCell::new(Vec::new()));
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let (handle, view) = open_details_window(cx, &created, &asked);
+    drive(cx, handle, |_, _| {});
+    assert_chrome_and_search(cx, handle);
+    assert_new_bot_dialog(cx, handle, &view, &created);
+    assert_details_panel(cx, handle, &view, &asked);
+    assert_pages(cx, handle, &view, &asked);
+}
+
 fn main() {
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
@@ -948,4 +1300,5 @@ fn main() {
     assert_empty_chat(&mut cx);
     render_markdown(&mut cx);
     assert_connect_view(&mut cx);
+    assert_dialog_details_and_pages(&mut cx);
 }

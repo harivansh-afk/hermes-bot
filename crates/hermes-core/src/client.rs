@@ -12,6 +12,7 @@ use crate::roster::{
     Attention, BotSummary, Creation, Link, Plugin, Routine, SavedBot, SavedRoster,
 };
 use crate::row::{Question, Row, RowBody, RowId};
+use crate::schedule::schedule_words;
 use crate::session::{Activity, Applied, Session};
 
 const CHAT_TITLE: &str = "Bot Chat";
@@ -67,6 +68,9 @@ enum Purpose {
     },
     Fire,
     Create {
+        name: String,
+    },
+    Created {
         name: String,
     },
     Routines {
@@ -315,6 +319,13 @@ impl Client {
                 Err(_),
             ) => self.submit_failed(&profile, &submission_id),
             (Purpose::Create { name }, reply) => self.created(name, reply),
+            (Purpose::Created { name }, reply) => {
+                if let Ok(Reply::ProfilesList(list)) = reply {
+                    self.profiles(list);
+                    self.select(&name);
+                }
+                self.creation = Creation::Idle;
+            }
             (Purpose::Routines { profile }, reply) => self.routines_listed(&profile, reply),
             (Purpose::Plugins, Ok(Reply::PluginsList(list))) => {
                 self.plugins = Some(list.plugins.into_iter().map(plugin).collect());
@@ -656,15 +667,13 @@ impl Client {
     fn created(&mut self, name: String, reply: Result<Reply, RpcError>) {
         match reply {
             Ok(Reply::ProfilesCreate(created)) => {
-                self.selected = Some(created.name);
-                self.creation = Creation::Idle;
-                self.call(Purpose::Profiles, Call::ProfilesList);
+                self.call(Purpose::Created { name: created.name }, Call::ProfilesList);
             }
             Ok(_) => {}
             Err(error) => {
                 self.creation = Creation::Failed {
                     name,
-                    message: error.message,
+                    message: without_cli_hint(&error.message).to_owned(),
                 };
             }
         }
@@ -708,11 +717,21 @@ impl Client {
     }
 }
 
+fn without_cli_hint(message: &str) -> &str {
+    let Some(hint) = message.find('`') else {
+        return message;
+    };
+    match message[..hint].rfind(". ") {
+        Some(end) => &message[..=end],
+        None => message,
+    }
+}
+
 fn routine(job: CronJob) -> Routine {
     Routine {
         id: job.job_id,
         name: job.name,
-        schedule: job.schedule,
+        schedule: schedule_words(&job.schedule),
         enabled: job.enabled,
         next_run: job.next_run_at,
     }
@@ -849,7 +868,9 @@ impl Bot {
             .find_map(|row| match &row.body {
                 RowBody::Assistant { text, .. }
                 | RowBody::User { text, .. }
-                | RowBody::Failed { text } => Some(text.as_str()),
+                | RowBody::Failed { text }
+                | RowBody::Routine { text, .. }
+                | RowBody::Relay { text, .. } => Some(text.as_str()),
                 _ => None,
             });
         if let Some(text) = latest {

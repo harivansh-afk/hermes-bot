@@ -23,6 +23,7 @@ const STOPPED: &str =
 const STREAMED: &str =
     "This stream survives a dropped socket and still ends with every word in place.";
 const BAD_SERVER: &str = "ftp://x";
+const READY: &str = "The new bot is ready.";
 
 fn shows(window: &Window, label: &str) -> bool {
     window.try_find_by_label(label).is_some()
@@ -52,6 +53,92 @@ fn wait_for_window(
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         thread::sleep(POLL);
     }
+}
+
+fn click(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, id: impl Into<ElementId>) {
+    cx.update_window(handle, |_, window, cx| window.click(id, cx))
+        .expect("window is open");
+}
+
+fn type_and_enter(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, text: &str) {
+    cx.update_window(handle, |_, window, cx| {
+        window.input(text, cx);
+        window.press("enter", cx);
+    })
+    .expect("window is open");
+}
+
+fn create_and_use_a_bot(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
+    click(cx, handle, "sidebar-new-bot");
+    wait_until(cx, handle, "the new bot dialog", |window| {
+        window.try_find("new-bot").is_some()
+    });
+    type_and_enter(cx, handle, "helper");
+    wait_until(cx, handle, "the created bot", |window| {
+        window.try_find("new-bot").is_none()
+            && window
+                .try_find("roster-row-helper")
+                .is_some_and(|row| row.selected() == Some(true))
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(window.find("chat-empty").label(), Some("helper"));
+        assert_eq!(window.find("roster-row-default").selected(), Some(false));
+    })
+    .expect("window is open");
+    send(cx, handle, "are you there");
+    wait_until(cx, handle, "the new bot's reply", |window| {
+        shows(window, READY)
+    });
+
+    click(cx, handle, "sidebar-new-bot");
+    wait_until(cx, handle, "the new bot dialog", |window| {
+        window.try_find("new-bot").is_some()
+    });
+    type_and_enter(cx, handle, "helper");
+    wait_until(cx, handle, "the refused name", |window| {
+        window
+            .try_find("new-bot-error")
+            .is_some_and(|error| error.label() == Some("A profile named 'helper' already exists."))
+    });
+    cx.update_window(handle, |_, window, cx| window.press("escape", cx))
+        .expect("window is open");
+    wait_until(cx, handle, "the dialog to close", |window| {
+        window.try_find("new-bot").is_none()
+    });
+}
+
+fn search_details_and_plugins(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        window.click("sidebar-search-input", cx);
+        window.input("help", cx);
+    })
+    .expect("window is open");
+    wait_until(cx, handle, "the filtered roster", |window| {
+        window.try_find("roster-row-default").is_none()
+            && window.try_find("roster-row-helper").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| window.press("escape", cx))
+        .expect("window is open");
+    wait_until(cx, handle, "the full roster", |window| {
+        window.try_find("roster-row-default").is_some()
+    });
+
+    click(cx, handle, "chat-header-inspector");
+    wait_until(cx, handle, "the routines of a bot without any", |window| {
+        window.try_find("inspector-no-routines").is_some()
+    });
+    click(cx, handle, "inspector-close");
+
+    click(cx, handle, "sidebar-plugins");
+    wait_until(cx, handle, "the plugin list", |window| {
+        window.try_find(("plugin-row", 0usize)).is_some()
+    });
+
+    click(cx, handle, "roster-row-default");
+    wait_until(cx, handle, "the first bot's chat", |window| {
+        window.find("roster-row-default").selected() == Some(true)
+            && shows(window, "stream and stop")
+    });
 }
 
 fn main() {
@@ -194,6 +281,9 @@ fn main() {
     })
     .expect("window is open");
 
+    create_and_use_a_bot(&mut cx, handle);
+    search_details_and_plugins(&mut cx, handle);
+
     let deadline = Instant::now() + STEP_TIMEOUT;
     while !cached(&cache_dir, "stream and stop") {
         cx.run_until_parked();
@@ -203,7 +293,9 @@ fn main() {
     let reopening = cx.update(|cx| hermes_bot::open(None, setup(&cache_dir, 2, &forgotten), cx));
     let offline = opened(&mut cx, reopening);
     wait_until(&mut cx, offline, "the cached window", |window| {
-        window.try_find("roster-row-default").is_some() && shows(window, "stream and stop")
+        window.try_find("roster-row-default").is_some()
+            && window.try_find("roster-row-helper").is_some()
+            && shows(window, "stream and stop")
     });
     cx.update_window(offline, |_, window, _| {
         assert!(shows(window, STREAMED));

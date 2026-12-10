@@ -18,6 +18,7 @@ fn main() {
         .with_assets(hermes_ui::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            hermes_bot::init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();

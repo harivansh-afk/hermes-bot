@@ -170,6 +170,9 @@ pub const ROUTINE_ROW_PAD_Y: f32 = 6.0;
 pub const ROUTINE_ROW_GAP: f32 = 8.0;
 pub const ROUTINE_ROW_RADIUS: f32 = 8.0;
 pub const ROUTINE_ICON_SIZE: f32 = 14.0;
+pub const ROUTINE_HEADING_PAD_TOP: f32 = 8.0;
+pub const ROUTINE_HEADING_PAD_BOTTOM: f32 = 6.0;
+pub const ROUTINE_LIST_GAP: f32 = 2.0;
 
 pub const PAGE_PAD_X: f32 = 20.0;
 pub const PAGE_PAD_Y: f32 = 16.0;

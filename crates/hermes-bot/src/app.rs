@@ -35,6 +35,29 @@ pub struct Setup {
 
 type Save = (SavedRoster, Vec<(String, Vec<Row>)>);
 
+#[derive(Default)]
+struct OpenWindows(Vec<(AnyWindowHandle, WeakEntity<BotWindow>)>);
+
+impl Global for OpenWindows {}
+
+pub(crate) fn in_active_window(
+    cx: &mut App,
+    act: impl FnOnce(&mut BotWindow, &mut Window, &mut Context<BotWindow>),
+) {
+    let Some(active) = cx.active_window() else {
+        return;
+    };
+    let view = cx.try_global::<OpenWindows>().and_then(|open| {
+        let (_, view) = open.0.iter().find(|(handle, _)| *handle == active)?;
+        view.upgrade()
+    });
+    if let Some(view) = view {
+        let _ = cx.update_window(active, |_, window, cx| {
+            view.update(cx, |view, cx| act(view, window, cx));
+        });
+    }
+}
+
 struct Shell {
     client: Client,
     cache: Option<Cache>,
@@ -175,6 +198,28 @@ pub fn open(
                 view.set_on_sign_out(Rc::new(move |_, _| {
                     let _ = sign_out.try_send(());
                 }));
+                let create = ask.clone();
+                view.set_on_create(Rc::new(move |name, description, _, _| {
+                    let _ = create.try_send(Input::Create {
+                        name: name.to_owned(),
+                        description: description.to_owned(),
+                    });
+                }));
+                for (wire, input) in [
+                    (
+                        BotWindow::set_on_inspect as fn(&mut BotWindow, _),
+                        Input::Inspect,
+                    ),
+                    (BotWindow::set_on_plugins, Input::Plugins),
+                ] {
+                    let ask = ask.clone();
+                    wire(
+                        &mut view,
+                        Rc::new(move |_, _| {
+                            let _ = ask.try_send(input.clone());
+                        }),
+                    );
+                }
                 view
             })
         }
@@ -182,6 +227,11 @@ pub fn open(
 
     cx.spawn(async move |cx| {
         let (handle, view) = opening.await?;
+        cx.update(|cx| {
+            let open = cx.default_global::<OpenWindows>();
+            open.0.retain(|(_, view)| view.upgrade().is_some());
+            open.0.push((handle, view.downgrade()));
+        });
         let saved = client.saved_roster();
         let shell = cx.new(|_| Shell {
             client,
@@ -315,7 +365,10 @@ impl Shell {
                 view.set_bots(&bots, cx);
                 view.set_selected(selected, window, cx);
                 view.set_rows(&rows, cx);
-                view.set_link(link, cx);
+                view.set_link(link, window, cx);
+                view.set_routines(self.client.routines(), cx);
+                view.set_plugins(self.client.plugins(), cx);
+                view.set_creation(self.client.creation(), window, cx);
             });
         });
         let roster = self.client.saved_roster();

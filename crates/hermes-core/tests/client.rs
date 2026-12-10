@@ -419,14 +419,15 @@ fn a_created_bot_is_cloned_from_the_default_and_selected_once_listed() {
         Reply::ProfilesCreate(typed(created)),
     ));
     assert_eq!(relist.call, Call::ProfilesList);
-    assert_eq!(client.creation(), &Creation::Idle);
-    assert_eq!(client.selected(), Some("helper"));
+    assert_eq!(client.creation(), &pending);
+    assert_eq!(client.selected(), Some("default"));
 
     ok(
         &mut client,
         &relist,
         Reply::ProfilesList(typed(&lists[1].1)),
     );
+    assert_eq!(client.creation(), &Creation::Idle);
     assert_eq!(client.selected(), Some("helper"));
     let bots = client.bots();
     let helper = bots
@@ -460,13 +461,18 @@ fn a_refused_name_fails_with_the_words_hermes_sent() {
             NOW,
         );
         assert!(after.is_empty(), "{after:?}");
-        assert!(error.message.contains(name));
-        assert_eq!(
-            client.creation(),
-            &Creation::Failed {
-                name: name.to_owned(),
-                message: error.message,
-            }
+        let Creation::Failed {
+            name: failed,
+            message,
+        } = client.creation()
+        else {
+            panic!("the refused create did not fail: {:?}", client.creation());
+        };
+        assert_eq!(failed, name);
+        assert!(message.contains(name) && error.message.starts_with(message.as_str()));
+        assert!(
+            message.ends_with('.') && !message.contains('`'),
+            "{message}"
         );
         assert_eq!(client.selected(), Some("default"));
     }
@@ -527,8 +533,8 @@ fn inspecting_lists_the_routines_of_the_selected_bot_only() {
     assert_eq!(
         seen,
         [
-            ("morning brief", "0 9 * * *", true, true),
-            ("weekly review", "0 17 * * 5", false, true),
+            ("morning brief", "Every day at 9:00 AM", true, true),
+            ("weekly review", "Every Friday at 5:00 PM", false, true),
         ]
     );
     let again = one(client.step(Input::Inspect, NOW));
