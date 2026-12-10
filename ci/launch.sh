@@ -7,14 +7,35 @@ readonly MAX_MEDIAN_MS=200
 readonly MAX_RSS_MIB=120
 readonly MAX_BINARY_MIB=40
 
+readonly CACHED_BOTS=50
+readonly CACHED_ROWS=200
+
 binary=$1
 report=$(mktemp)
-trap 'rm -f "$report"' EXIT
+home=$(mktemp -d)
+trap 'rm -rf "$report" "$home"' EXIT
 
-# === 2. Launch until the first frame, RUNS times ===
-HERMES_BOT_EXIT_AFTER_FIRST_FRAME=1 hyperfine -N --runs "$RUNS" --export-json "$report" "$binary" >/dev/null
+# === 2. Seed a cache of CACHED_BOTS bots with CACHED_ROWS rows each ===
+cache="$home/Library/Caches/hermes-bot"
+mkdir -p "$cache/bots"
+printf 1 >"$cache/schema_version"
+jq -n --argjson bots "$CACHED_BOTS" '
+  {selected: "bot-0", bots: [range($bots) | {profile: "bot-\(.)", name: "Bot \(.)",
+    preview: "Cached preview \(.)", last_active_unix: 1796930000, stored_session: null, unread: false}]}' \
+  >"$cache/roster.json"
+for bot in $(seq 0 $((CACHED_BOTS - 1))); do
+  jq -n --argjson rows "$CACHED_ROWS" '
+    [range($rows) | {id: (. + 1), body: (if . % 2 == 0
+      then {User: {submission_id: "s\(.)", text: "Cached question \(.) with a few more words in it."}}
+      else {Assistant: {turn_id: "", segment: 0, streaming: false,
+        text: "Cached answer \(.) with **markdown**, `code` and a second sentence to wrap."}} end)}]' \
+    >"$cache/bots/$(printf '%s' "bot-$bot" | od -An -tx1 | tr -d ' \n').json"
+done
 
-# === 3. Compare with the budgets ===
+# === 3. Launch until the first frame, RUNS times ===
+HOME="$home" HERMES_BOT_EXIT_AFTER_FIRST_FRAME=1 hyperfine -N --runs "$RUNS" --export-json "$report" "$binary" >/dev/null
+
+# === 4. Compare with the budgets ===
 jq --argjson max_ms "$MAX_MEDIAN_MS" --argjson max_rss "$MAX_RSS_MIB" --argjson max_bin "$MAX_BINARY_MIB" \
   --argjson binary_bytes "$(wc -c <"$binary")" '
   .results[0].measurements as $m
