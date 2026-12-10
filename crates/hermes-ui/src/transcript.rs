@@ -613,6 +613,9 @@ fn tools_summary(calls: &[ToolCall]) -> String {
             ToolOutcome::Succeeded { seconds } | ToolOutcome::Failed { seconds } => seconds,
         })
         .sum();
+    if total == 0.0 {
+        return String::new();
+    }
     format!("Worked for {}", format_seconds(total))
 }
 
