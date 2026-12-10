@@ -5,10 +5,12 @@ use hermes_avatar::{Identity, pose};
 use hermes_core::{Activity, BotSummary, Link, Row};
 
 use crate::avatar::Avatar;
-use crate::composer::Composer;
+use crate::composer::{Composer, InterruptHandler};
 use crate::sidebar::{SelectBotHandler, activity_to_avatar_state, sidebar};
 use crate::tokens::{self, Appearance, Palette};
 use crate::transcript::{AnswerHandler, Transcript};
+
+const EMPTY_SUBTITLE: &str = "Send a message to start chatting.";
 
 pub struct WindowState {
     pub bots: Vec<BotSummary>,
@@ -40,9 +42,19 @@ impl BotWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let placeholder = composer_placeholder(&state.bots, state.selected.as_deref());
-        let transcript = cx.new(|cx| Transcript::new(&state.rows, state.appearance, cx));
-        let composer =
-            cx.new(|cx| Composer::new(placeholder, state.appearance, on_send, window, cx));
+        let active_activity = active_activity(&state.bots, state.selected.as_deref());
+        let running = active_activity != Activity::Idle;
+        let transcript = cx.new(|cx| {
+            let mut transcript = Transcript::new(&state.rows, state.appearance, cx);
+            transcript.set_activity(&active_activity, cx);
+            transcript.set_avatar_t(state.avatar_t, cx);
+            transcript
+        });
+        let composer = cx.new(|cx| {
+            let mut composer = Composer::new(placeholder, state.appearance, on_send, window, cx);
+            composer.set_running(running, cx);
+            composer
+        });
         Self {
             bots: state.bots,
             selected: state.selected,
@@ -61,24 +73,33 @@ impl BotWindow {
             .update(cx, |transcript, _| transcript.set_on_answer(handler));
     }
 
+    pub fn set_on_interrupt(&mut self, handler: InterruptHandler, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, _| composer.set_on_interrupt(handler));
+    }
+
     pub fn set_on_select(&mut self, handler: SelectBotHandler) {
         self.on_select = Some(handler);
     }
 
     pub fn set_bots(&mut self, bots: &[BotSummary], cx: &mut Context<Self>) {
         self.bots = bots.to_vec();
+        self.sync_active_activity(cx);
         cx.notify();
     }
 
     pub fn set_clock(&mut self, now_unix: i64, avatar_t: f32, cx: &mut Context<Self>) {
         self.now_unix = now_unix;
         self.avatar_t = avatar_t;
+        self.transcript
+            .update(cx, |transcript, cx| transcript.set_avatar_t(avatar_t, cx));
         cx.notify();
     }
 
     pub fn set_rows(&mut self, rows: &[Row], cx: &mut Context<Self>) {
         self.transcript
             .update(cx, |transcript, cx| transcript.set_rows(rows, cx));
+        cx.notify();
     }
 
     pub fn set_link(&mut self, link: Link, cx: &mut Context<Self>) {
@@ -103,6 +124,7 @@ impl BotWindow {
         self.composer.update(cx, |composer, cx| {
             composer.set_placeholder(placeholder, window, cx);
         });
+        self.sync_active_activity(cx);
         cx.notify();
     }
 
@@ -128,6 +150,15 @@ impl BotWindow {
         let profile = self.selected.as_deref()?;
         self.bots.iter().find(|bot| bot.profile == profile)
     }
+
+    fn sync_active_activity(&mut self, cx: &mut Context<Self>) {
+        let activity = active_activity(&self.bots, self.selected.as_deref());
+        let running = activity != Activity::Idle;
+        self.composer
+            .update(cx, |composer, cx| composer.set_running(running, cx));
+        self.transcript
+            .update(cx, |transcript, cx| transcript.set_activity(&activity, cx));
+    }
 }
 
 impl Render for BotWindow {
@@ -143,6 +174,14 @@ impl Render for BotWindow {
                 handler(profile, window, cx);
             }
         });
+        let active_bot = self.active_bot();
+        let body = if let Some(bot) = active_bot
+            && self.transcript.read(cx).is_empty()
+        {
+            chat_empty(bot, self.avatar_t, palette).into_any_element()
+        } else {
+            self.transcript.clone().into_any_element()
+        };
 
         div()
             .id("app-window")
@@ -170,12 +209,18 @@ impl Render for BotWindow {
                     .flex()
                     .flex_col()
                     .bg(rgb(palette.panel))
-                    .child(chat_header(self.active_bot(), self.avatar_t, palette))
+                    .child(chat_header(active_bot, self.avatar_t, palette))
                     .when_some(link_banner(self.link, palette), |d, banner| d.child(banner))
-                    .child(self.transcript.clone())
+                    .child(body)
                     .child(self.composer.clone()),
             )
     }
+}
+
+fn active_activity(bots: &[BotSummary], selected: Option<&str>) -> Activity {
+    selected
+        .and_then(|profile| bots.iter().find(|bot| bot.profile == profile))
+        .map_or(Activity::Idle, |bot| bot.activity.clone())
 }
 
 fn composer_placeholder(bots: &[BotSummary], selected: Option<&str>) -> String {
@@ -186,6 +231,62 @@ fn composer_placeholder(bots: &[BotSummary], selected: Option<&str>) -> String {
         Some(name) => format!("Message {name}"),
         None => "Message".to_owned(),
     }
+}
+
+fn chat_empty(bot: &BotSummary, avatar_t: f32, palette: Palette) -> impl IntoElement {
+    let avatar_pose = pose(
+        Identity::from_name(&bot.profile),
+        activity_to_avatar_state(&bot.activity),
+        avatar_t,
+    );
+    div()
+        .id("chat-empty")
+        .test_support()
+        .role(Role::Group)
+        .aria_label(bot.name.clone())
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(tokens::EMPTY_CHAT_GAP))
+        .child(
+            div()
+                .id("chat-empty-avatar")
+                .test_support()
+                .w(px(tokens::EMPTY_AVATAR_SIZE))
+                .h(px(tokens::EMPTY_AVATAR_SIZE))
+                .flex_shrink_0()
+                .child(Avatar::new(avatar_pose, px(tokens::EMPTY_AVATAR_SIZE))),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(tokens::EMPTY_TEXT_GAP))
+                .child(
+                    div()
+                        .id("chat-empty-name")
+                        .test_support()
+                        .text_size(px(tokens::FONT_SIZE_TITLE))
+                        .line_height(px(tokens::LINE_HEIGHT_TITLE))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(palette.ink))
+                        .child(bot.name.clone()),
+                )
+                .child(
+                    div()
+                        .id("chat-empty-subtitle")
+                        .test_support()
+                        .text_size(px(tokens::FONT_SIZE_BODY))
+                        .line_height(px(tokens::LINE_HEIGHT_BODY))
+                        .text_color(rgba(palette.ink_60))
+                        .child(EMPTY_SUBTITLE),
+                ),
+        )
 }
 
 fn chat_header(bot: Option<&BotSummary>, avatar_t: f32, palette: Palette) -> impl IntoElement {

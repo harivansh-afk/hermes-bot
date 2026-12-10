@@ -21,6 +21,8 @@ pub struct Palette {
     pub ink_10: u32,
     pub ink_solid: u32,
     pub on_ink: u32,
+    pub primary: u32,
+    pub working_pill_bg: u32,
     pub bubble_user: u32,
     pub bubble_bot: u32,
     pub on_bubble: u32,
@@ -53,6 +55,8 @@ pub const LIGHT: Palette = Palette {
     ink_10: 0x2c2c2b1a,
     ink_solid: 0x0a0a0a,
     on_ink: 0xfefefc,
+    primary: 0x0a0a0a,
+    working_pill_bg: 0x0a0a0a12,
     bubble_user: 0x0a0a0a,
     bubble_bot: 0xe7e5e3,
     on_bubble: 0xfefefc,
@@ -85,6 +89,8 @@ pub const DARK: Palette = Palette {
     ink_10: 0xfcfcfc1a,
     ink_solid: 0x2b2927,
     on_ink: 0xfcfcfc,
+    primary: 0xffffff,
+    working_pill_bg: 0xffffff12,
     bubble_user: 0x5a5958,
     bubble_bot: 0x2b2a29,
     on_bubble: 0xfcfcfc,
@@ -190,8 +196,40 @@ pub const COMPOSER_GAP: f32 = 8.0;
 pub const COMPOSER_BUTTON_SIZE: f32 = 28.0;
 pub const COMPOSER_PLUS_SIZE: f32 = 14.0;
 pub const COMPOSER_SEND_ICON_SIZE: f32 = 14.0;
+pub const COMPOSER_STOP_ICON_SIZE: f32 = 10.0;
+pub const COMPOSER_STOP_ICON_RADIUS: f32 = 2.0;
 pub const COMPOSER_MIN_ROWS: usize = 1;
 pub const COMPOSER_MAX_ROWS: usize = 6;
+
+pub const WORKING_PILL_PAD_X: f32 = 12.0;
+pub const WORKING_PILL_PAD_Y: f32 = 8.0;
+pub const WORKING_DOTS_ROW_HEIGHT: f32 = 20.0;
+pub const WORKING_DOT_SIZE: f32 = 6.0;
+pub const WORKING_DOT_GAP: f32 = 4.0;
+pub const WORKING_DOT_COUNT: usize = 3;
+pub const WORKING_DOT_PERIOD_S: f32 = 1.3;
+pub const WORKING_DOT_STAGGER_S: f32 = 0.18;
+pub const WORKING_DOT_PEAK_FRAC: f32 = 0.25;
+pub const WORKING_DOT_REST_FRAC: f32 = 0.55;
+pub const WORKING_DOT_MIN_OPACITY: f32 = 0.35;
+pub const WORKING_DOT_LIFT: f32 = 1.5;
+
+pub const EMPTY_AVATAR_SIZE: f32 = 128.0;
+pub const EMPTY_CHAT_GAP: f32 = 12.0;
+pub const EMPTY_TEXT_GAP: f32 = 4.0;
+pub const FONT_SIZE_TITLE: f32 = 20.0;
+pub const LINE_HEIGHT_TITLE: f32 = 26.0;
+
+pub const CONNECT_CARD_WIDTH: f32 = 360.0;
+pub const CONNECT_CARD_PAD: f32 = 24.0;
+pub const CONNECT_CARD_GAP: f32 = 16.0;
+pub const CONNECT_AVATAR_SIZE: f32 = 64.0;
+pub const CONNECT_HEADER_GAP: f32 = 6.0;
+pub const CONNECT_FIELD_GAP: f32 = 6.0;
+pub const CONNECT_FIELD_HEIGHT: f32 = 36.0;
+pub const CONNECT_FIELD_PAD_X: f32 = 10.0;
+pub const CONNECT_BUTTON_HEIGHT: f32 = 36.0;
+pub const DISABLED_OPACITY: f32 = 0.4;
 
 pub const SCROLLBAR_TRACK_WIDTH: f32 = 16.0;
 pub const SCROLLBAR_THUMB_WIDTH: f32 = 6.0;

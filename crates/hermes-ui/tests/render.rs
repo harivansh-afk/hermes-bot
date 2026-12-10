@@ -9,7 +9,7 @@ use gpui_kit::{test::TestWindowExt as _, *};
 use hermes_avatar::{Color, Identity, Shape, State, pose, still};
 use hermes_core::{Activity, Attention, BotSummary, Link, Session};
 use hermes_proto::{Envelope, Event, Inbound, Json, MessageComplete, MessageDelta, decode};
-use hermes_ui::{Appearance, Avatar, BotWindow, Shell, WindowState};
+use hermes_ui::{Appearance, Avatar, BotWindow, ConnectView, Shell, WindowState};
 
 const BG_HEX: u32 = 0xf9f8f7;
 const BG_RGBA: [u8; 4] = [0xf9, 0xf8, 0xf7, 0xff];
@@ -582,6 +582,268 @@ fn assert_approval_card_answers(cx: &mut HeadlessAppContext) {
     .unwrap();
 }
 
+fn assert_stop_button_and_working_indicator(cx: &mut HeadlessAppContext) {
+    let mut bots = five_bots();
+    bots[0].activity = Activity::Thinking {
+        status: "Searching docs".to_owned(),
+    };
+    let mut session = replay(TOOL_RECORDING, Some("thinking.delta"));
+    let rows = session.rows().to_vec();
+
+    let sent: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let sent_capture = sent.clone();
+    let interrupts: Rc<RefCell<usize>> = Rc::new(RefCell::new(0));
+    let interrupt_capture = interrupts.clone();
+    let initial_bots = bots.clone();
+
+    let (handle, view) = open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
+        cx.new(|cx| {
+            let mut view = BotWindow::new(
+                WindowState {
+                    bots: initial_bots,
+                    selected: Some("kenny".to_owned()),
+                    rows,
+                    link: Link::Online,
+                    appearance: Appearance::Light,
+                    now_unix: NOW_UNIX,
+                    avatar_t: 0.25,
+                },
+                move |text, _, _| sent_capture.borrow_mut().push(text),
+                window,
+                cx,
+            );
+            view.set_on_interrupt(
+                Rc::new(move |_, _| *interrupt_capture.borrow_mut() += 1),
+                cx,
+            );
+            view
+        })
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let working = window.find("transcript-working");
+        assert_eq!(working.label(), Some("Searching docs"));
+        assert_eq!(working.bounds().size.height, px(36.0));
+        let stop = window.find("composer-stop");
+        assert_eq!(stop.role(), Some(Role::Button));
+        assert_eq!(stop.label(), Some("Stop"));
+        assert!(window.try_find("composer-send").is_none());
+    })
+    .unwrap();
+    let shot_a = cx.capture_screenshot(handle).unwrap();
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("working.png");
+    shot_a.save(&path).unwrap();
+    println!("{}", path.display());
+
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| this.set_clock(NOW_UNIX, 0.60, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let shot_b = cx.capture_screenshot(handle).unwrap();
+    assert!(shot_a != shot_b, "working dots must animate with avatar_t");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("composer-stop", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(*interrupts.borrow(), 1);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("composer-input", cx);
+        window.input("queued message", cx);
+        assert!(window.try_find("composer-stop").is_none());
+        assert!(window.try_find("composer-send").is_some());
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(sent.borrow().as_slice(), ["queued message"]);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("composer-stop").is_some());
+
+        bots[0].activity = Activity::Thinking {
+            status: String::new(),
+        };
+        view.update(cx, |this, cx| this.set_bots(&bots, cx));
+        window.render_frame(cx);
+        assert_eq!(window.find("transcript-working").label(), Some("Thinking"));
+
+        bots[0].activity = Activity::Working {
+            tool: "terminal".to_owned(),
+        };
+        view.update(cx, |this, cx| this.set_bots(&bots, cx));
+        window.render_frame(cx);
+        assert_eq!(window.find("transcript-working").label(), Some("terminal"));
+
+        let next_seq = session.last_seq() + 1;
+        let epoch = session.replay_epoch().map(str::to_owned);
+        session.apply(&Envelope {
+            replay_epoch: epoch,
+            seq: Some(next_seq),
+            session_id: Some("s1".to_owned()),
+            execution_generation: Some(1),
+            admission_id: None,
+            event: Event::MessageDelta(MessageDelta {
+                turn_id: "t-1".to_owned(),
+                segment: 0,
+                offset: 0,
+                text: "Streaming now".to_owned(),
+            }),
+        });
+        view.update(cx, |this, cx| this.set_rows(session.rows(), cx));
+        window.render_frame(cx);
+        assert!(window.try_find("transcript-working").is_none());
+
+        bots[0].activity = Activity::Idle;
+        view.update(cx, |this, cx| this.set_bots(&bots, cx));
+        window.render_frame(cx);
+        assert!(window.try_find("composer-stop").is_none());
+        assert!(window.try_find("composer-send").is_some());
+    })
+    .unwrap();
+}
+
+fn assert_empty_chat(cx: &mut HeadlessAppContext) {
+    let bots = five_bots();
+    let (handle, view) = open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
+        cx.new(|cx| {
+            BotWindow::new(
+                WindowState {
+                    bots,
+                    selected: Some("kenny".to_owned()),
+                    rows: Vec::new(),
+                    link: Link::Online,
+                    appearance: Appearance::Light,
+                    now_unix: NOW_UNIX,
+                    avatar_t: SAMPLE_T,
+                },
+                |_, _, _| {},
+                window,
+                cx,
+            )
+        })
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let empty = window.find("chat-empty");
+        assert_eq!(empty.label(), Some("Kenny"));
+        let avatar = window.find("chat-empty-avatar").bounds();
+        assert_eq!(avatar.size.width, px(128.0));
+        assert_eq!(avatar.size.height, px(128.0));
+        let empty_cx: f32 = empty.bounds().center().x.into();
+        let avatar_cx: f32 = avatar.center().x.into();
+        assert!((empty_cx - avatar_cx).abs() <= 1.0);
+        assert!(window.try_find("chat-empty-name").is_some());
+        assert!(window.try_find("chat-empty-subtitle").is_some());
+    })
+    .unwrap();
+
+    let shot = cx.capture_screenshot(handle).unwrap();
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("empty.png");
+    shot.save(&path).unwrap();
+    println!("{}", path.display());
+
+    let session = replay(TOOL_RECORDING, Some("thinking.delta"));
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| this.set_rows(session.rows(), cx));
+        window.render_frame(cx);
+        assert!(window.try_find("chat-empty").is_none());
+        assert_eq!(window.find_all("transcript-user").len(), 1);
+    })
+    .unwrap();
+}
+
+fn assert_connect_view(cx: &mut HeadlessAppContext) {
+    let submitted: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let capture = submitted.clone();
+
+    let (handle, view) = open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
+        cx.new(|cx| {
+            ConnectView::new(
+                Some("Could not connect to server".to_owned()),
+                move |url, token, _, _| capture.borrow_mut().push((url, token)),
+                window,
+                cx,
+            )
+        })
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("connect-submit").label(), Some("Connect"));
+        assert_eq!(window.find("connect-submit").role(), Some(Role::Button));
+        assert_eq!(
+            window.find("connect-error").label(),
+            Some("Could not connect to server")
+        );
+        window.click("connect-submit", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(submitted.borrow().is_empty());
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("connect-url", cx);
+        window.input("ws://127.0.0.1:8642", cx);
+        window.click("connect-submit", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(submitted.borrow().is_empty());
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("connect-token", cx);
+        window.input("secret-token-42", cx);
+        let token_snap = window.find("connect-token");
+        assert_ne!(token_snap.value(), Some("secret-token-42"));
+        assert_eq!(token_snap.value(), None);
+        assert_eq!(token_snap.role(), Some(Role::PasswordInput));
+    })
+    .unwrap();
+
+    let shot = cx.capture_screenshot(handle).unwrap();
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("connect.png");
+    shot.save(&path).unwrap();
+    println!("{}", path.display());
+
+    cx.update_window(handle, |_, window, cx| {
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        submitted.borrow().as_slice(),
+        [(
+            "ws://127.0.0.1:8642".to_owned(),
+            "secret-token-42".to_owned()
+        )]
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("connect-url", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(submitted.borrow().len(), 2);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click("connect-submit", cx);
+        view.update(cx, |this, cx| this.set_error(None, cx));
+        window.render_frame(cx);
+        assert!(window.try_find("connect-error").is_none());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(submitted.borrow().len(), 3);
+}
+
 fn main() {
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
@@ -594,4 +856,7 @@ fn main() {
     render_window_and_assert(&mut cx);
     assert_roster_ordering_and_streaming_tail(&mut cx);
     assert_approval_card_answers(&mut cx);
+    assert_stop_button_and_working_indicator(&mut cx);
+    assert_empty_chat(&mut cx);
+    assert_connect_view(&mut cx);
 }

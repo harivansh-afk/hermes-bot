@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui_kit::{
     base::{
         RoleOverride,
@@ -7,9 +9,10 @@ use gpui_kit::{
 };
 
 use crate::sidebar::plus_glyph;
-use crate::tokens::{self, Appearance};
+use crate::tokens::{self, Appearance, Palette};
 
 pub type SendHandler = Box<dyn Fn(String, &mut Window, &mut App)>;
+pub type InterruptHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 const ARROW_CENTER_X: f32 = 0.5;
 const ARROW_SHAFT_TOP: f32 = 0.24;
@@ -21,7 +24,9 @@ const ARROW_HEAD_RIGHT: f32 = 0.74;
 pub struct Composer {
     input: Entity<TextareaState>,
     appearance: Appearance,
+    running: bool,
     on_send: SendHandler,
+    on_interrupt: Option<InterruptHandler>,
     _subscription: Subscription,
 }
 
@@ -47,16 +52,21 @@ impl Composer {
             );
             state
         });
-        let subscription =
-            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
-                    this.submit(window, cx);
-                }
-            });
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        );
         Self {
             input,
             appearance,
+            running: false,
             on_send: Box::new(on_send),
+            on_interrupt: None,
             _subscription: subscription,
         }
     }
@@ -71,6 +81,18 @@ impl Composer {
             cx.notify();
         });
         cx.notify();
+    }
+
+    pub fn set_running(&mut self, running: bool, cx: &mut Context<Self>) {
+        if self.running == running {
+            return;
+        }
+        self.running = running;
+        cx.notify();
+    }
+
+    pub fn set_on_interrupt(&mut self, handler: InterruptHandler) {
+        self.on_interrupt = Some(handler);
     }
 
     pub fn set_placeholder(
@@ -93,6 +115,12 @@ impl Composer {
         self.input.update(cx, |state, cx| state.clean(window, cx));
         (self.on_send)(text, window, cx);
     }
+
+    fn interrupt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handler) = self.on_interrupt.clone() {
+            handler(window, cx);
+        }
+    }
 }
 
 impl Render for Composer {
@@ -100,6 +128,8 @@ impl Render for Composer {
         let palette = tokens::palette(self.appearance);
         let focus_handle = self.input.read(cx).focus_handle(cx);
         let focused = focus_handle.is_focused(window);
+        let has_text = !self.input.read(cx).value().trim().is_empty();
+        let show_stop = self.running && !has_text;
         let input_entity = self.input.clone();
 
         div()
@@ -158,29 +188,58 @@ impl Render for Composer {
                             })
                             .child(self.input.clone()),
                     )
-                    .child(
-                        div()
-                            .id("composer-send")
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label("Send message")
-                            .w(px(tokens::COMPOSER_BUTTON_SIZE))
-                            .h(px(tokens::COMPOSER_BUTTON_SIZE))
-                            .rounded_full()
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .bg(rgb(palette.ink_solid))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
-                            .child(send_arrow_glyph(
-                                px(tokens::COMPOSER_SEND_ICON_SIZE),
-                                rgb(palette.on_ink),
-                            )),
-                    ),
+                    .child(action_button(show_stop, palette, cx)),
             )
     }
+}
+
+fn action_button(show_stop: bool, palette: Palette, cx: &mut Context<Composer>) -> AnyElement {
+    if show_stop {
+        return div()
+            .id("composer-stop")
+            .test_support()
+            .role(Role::Button)
+            .aria_label("Stop")
+            .w(px(tokens::COMPOSER_BUTTON_SIZE))
+            .h(px(tokens::COMPOSER_BUTTON_SIZE))
+            .rounded_full()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .bg(rgb(palette.ink_solid))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, window, cx| this.interrupt(window, cx)))
+            .child(
+                div()
+                    .w(px(tokens::COMPOSER_STOP_ICON_SIZE))
+                    .h(px(tokens::COMPOSER_STOP_ICON_SIZE))
+                    .rounded(px(tokens::COMPOSER_STOP_ICON_RADIUS))
+                    .bg(rgb(palette.on_ink)),
+            )
+            .into_any_element();
+    }
+
+    div()
+        .id("composer-send")
+        .test_support()
+        .role(Role::Button)
+        .aria_label("Send message")
+        .w(px(tokens::COMPOSER_BUTTON_SIZE))
+        .h(px(tokens::COMPOSER_BUTTON_SIZE))
+        .rounded_full()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .bg(rgb(palette.ink_solid))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+        .child(send_arrow_glyph(
+            px(tokens::COMPOSER_SEND_ICON_SIZE),
+            rgb(palette.on_ink),
+        ))
+        .into_any_element()
 }
 
 fn editor_style(appearance: Appearance) -> InputEditorStyle {

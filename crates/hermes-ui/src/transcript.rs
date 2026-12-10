@@ -6,7 +6,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use hermes_core::{Question, Row, RowBody, RowId, ToolCall, ToolOutcome};
+use hermes_core::{Activity, Question, Row, RowBody, RowId, ToolCall, ToolOutcome};
 
 use crate::tokens::{self, Appearance, Palette};
 
@@ -28,6 +28,8 @@ pub struct Transcript {
     expanded_reasoning: HashSet<RowId>,
     text_views: HashMap<RowId, Entity<TextViewState>>,
     on_answer: Option<AnswerHandler>,
+    working_label: Option<String>,
+    avatar_t: f32,
 }
 
 impl Transcript {
@@ -46,6 +48,8 @@ impl Transcript {
             expanded_reasoning: HashSet::new(),
             text_views: HashMap::new(),
             on_answer: None,
+            working_label: None,
+            avatar_t: 0.0,
         };
         this.sync_text_views(cx);
         this.sync_follow_mode();
@@ -54,19 +58,43 @@ impl Transcript {
 
     pub fn set_rows(&mut self, rows: &[Row], cx: &mut Context<Self>) {
         let old_len = self.rows.len();
+        let old_count = self.item_count();
         let same_prefix = old_len > 0
             && rows.len() == old_len
             && self.rows.iter().zip(rows.iter()).all(|(a, b)| a.id == b.id);
         self.rows = rows.to_vec();
         self.sync_text_views(cx);
-        if same_prefix {
+        let new_count = self.item_count();
+        if same_prefix && old_count == new_count {
             self.list_state
-                .remeasure_items(old_len.saturating_sub(1)..old_len);
+                .remeasure_items(old_count.saturating_sub(1)..old_count);
         } else {
-            self.list_state.reset(self.rows.len());
+            self.list_state.reset(new_count);
         }
         self.sync_follow_mode();
         cx.notify();
+    }
+
+    pub fn set_activity(&mut self, activity: &Activity, cx: &mut Context<Self>) {
+        let next = working_label(activity);
+        if self.working_label == next {
+            return;
+        }
+        let was_visible = self.working_visible();
+        self.working_label = next;
+        let now_visible = self.working_visible();
+        if was_visible != now_visible {
+            self.list_state.reset(self.item_count());
+            self.sync_follow_mode();
+        }
+        cx.notify();
+    }
+
+    pub fn set_avatar_t(&mut self, avatar_t: f32, cx: &mut Context<Self>) {
+        self.avatar_t = avatar_t;
+        if self.working_visible() {
+            cx.notify();
+        }
     }
 
     pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
@@ -83,6 +111,28 @@ impl Transcript {
 
     pub fn list_state(&self) -> &ListState {
         &self.list_state
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rows.is_empty() && !self.working_visible()
+    }
+
+    fn last_row_streaming(&self) -> bool {
+        matches!(
+            self.rows.last().map(|row| &row.body),
+            Some(RowBody::Assistant {
+                streaming: true,
+                ..
+            })
+        )
+    }
+
+    fn working_visible(&self) -> bool {
+        self.working_label.is_some() && !self.last_row_streaming()
+    }
+
+    fn item_count(&self) -> usize {
+        self.rows.len() + usize::from(self.working_visible())
     }
 
     fn sync_text_views(&mut self, cx: &mut Context<Self>) {
@@ -102,14 +152,7 @@ impl Transcript {
     }
 
     fn sync_follow_mode(&self) {
-        let streaming = matches!(
-            self.rows.last().map(|row| &row.body),
-            Some(RowBody::Assistant {
-                streaming: true,
-                ..
-            })
-        );
-        if streaming {
+        if self.last_row_streaming() || self.working_visible() {
             self.list_state.set_follow_mode(FollowMode::Tail);
             self.list_state.scroll_to_end();
         } else {
@@ -135,8 +178,24 @@ impl Transcript {
 
     fn render_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let palette = tokens::palette(self.appearance);
+        let body = if index == self.rows.len() {
+            let label = self.working_label.as_deref().unwrap_or("Thinking");
+            render_working_row(label, self.avatar_t, palette).into_any_element()
+        } else {
+            self.render_body(index, palette, cx)
+        };
+
+        div()
+            .id(("transcript-item", index))
+            .w_full()
+            .when(index > 0, |d| d.pt(px(tokens::TRANSCRIPT_ROW_GAP)))
+            .child(body)
+            .into_any_element()
+    }
+
+    fn render_body(&self, index: usize, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[index];
-        let body = match &row.body {
+        match &row.body {
             RowBody::User { text, .. } => render_user_row(text, palette).into_any_element(),
             RowBody::Reasoning { text } => {
                 let expanded = self.expanded_reasoning.contains(&row.id);
@@ -167,14 +226,7 @@ impl Transcript {
                 palette,
             )
             .into_any_element(),
-        };
-
-        div()
-            .id(("transcript-item", index))
-            .w_full()
-            .when(index > 0, |d| d.pt(px(tokens::TRANSCRIPT_ROW_GAP)))
-            .child(body)
-            .into_any_element()
+        }
     }
 }
 
@@ -630,6 +682,79 @@ fn format_seconds(seconds: f64) -> String {
         return format!("{:.0}ms", seconds * 1000.0);
     }
     format!("{whole}s")
+}
+
+fn working_label(activity: &Activity) -> Option<String> {
+    match activity {
+        Activity::Thinking { status } => Some(non_empty_or_thinking(status)),
+        Activity::Working { tool } => Some(non_empty_or_thinking(tool)),
+        Activity::Idle | Activity::Streaming | Activity::Blocked => None,
+    }
+}
+
+fn non_empty_or_thinking(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        "Thinking".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn working_dot_wave(avatar_t: f32, index: usize) -> f32 {
+    let shifted = avatar_t - (index as f32) * tokens::WORKING_DOT_STAGGER_S;
+    let phase = shifted.rem_euclid(tokens::WORKING_DOT_PERIOD_S) / tokens::WORKING_DOT_PERIOD_S;
+    if phase < tokens::WORKING_DOT_PEAK_FRAC {
+        smoothstep(phase / tokens::WORKING_DOT_PEAK_FRAC)
+    } else if phase < tokens::WORKING_DOT_REST_FRAC {
+        let span = tokens::WORKING_DOT_REST_FRAC - tokens::WORKING_DOT_PEAK_FRAC;
+        1.0 - smoothstep((phase - tokens::WORKING_DOT_PEAK_FRAC) / span)
+    } else {
+        0.0
+    }
+}
+
+fn smoothstep(t: f32) -> f32 {
+    let u = t.clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
+}
+
+fn render_working_row(label: &str, avatar_t: f32, palette: Palette) -> impl IntoElement {
+    let dots = (0..tokens::WORKING_DOT_COUNT).map(|index| {
+        let wave = working_dot_wave(avatar_t, index);
+        let opacity =
+            tokens::WORKING_DOT_MIN_OPACITY + (1.0 - tokens::WORKING_DOT_MIN_OPACITY) * wave;
+        let lift = tokens::WORKING_DOT_LIFT * wave;
+        div()
+            .relative()
+            .top(px(-lift))
+            .w(px(tokens::WORKING_DOT_SIZE))
+            .h(px(tokens::WORKING_DOT_SIZE))
+            .rounded_full()
+            .bg(rgb(palette.primary))
+            .opacity(opacity)
+    });
+
+    div().w_full().flex().flex_row().justify_start().child(
+        div()
+            .id("transcript-working")
+            .test_support()
+            .role(Role::Status)
+            .aria_label(label.to_owned())
+            .rounded_full()
+            .bg(rgba(palette.working_pill_bg))
+            .px(px(tokens::WORKING_PILL_PAD_X))
+            .py(px(tokens::WORKING_PILL_PAD_Y))
+            .child(
+                div()
+                    .h(px(tokens::WORKING_DOTS_ROW_HEIGHT))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens::WORKING_DOT_GAP))
+                    .children(dots),
+            ),
+    )
 }
 
 fn text_view_style(appearance: Appearance) -> TextViewStyle {
