@@ -1,4 +1,8 @@
+mod avatar;
+
 use gpui_kit::*;
+
+pub use avatar::Avatar;
 
 pub struct Shell;
 
