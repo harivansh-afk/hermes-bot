@@ -34,6 +34,7 @@ pub(crate) fn activity_to_avatar_state(activity: &Activity) -> State {
         Activity::Idle => State::Idle,
         Activity::Thinking { .. } => State::Thinking,
         Activity::Working { .. } | Activity::Streaming => State::Working,
+        Activity::Blocked => State::Blocked,
     }
 }
 

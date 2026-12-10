@@ -137,7 +137,7 @@ pub const SEARCH_ICON_SIZE: f32 = 13.0;
 pub const ROSTER_TOP_MARGIN: f32 = 8.0;
 pub const ROSTER_PAD_X: f32 = 12.0;
 pub const ROSTER_ROW_GAP: f32 = 4.0;
-pub const ROSTER_ROW_HEIGHT: f32 = 52.0;
+pub const ROSTER_ROW_HEIGHT: f32 = 54.0;
 pub const ROSTER_ROW_PAD: f32 = 8.0;
 pub const ROSTER_ROW_RADIUS: f32 = 10.0;
 pub const ROSTER_AVATAR_SIZE: f32 = 36.0;
@@ -177,6 +177,12 @@ pub const FOLD_ROW_GAP: f32 = 6.0;
 pub const FOLD_DETAIL_INDENT: f32 = 12.0;
 pub const FOLD_CALL_GAP: f32 = 4.0;
 pub const STATUS_DOT_SIZE: f32 = 6.0;
+
+pub const ASK_PAD: f32 = 12.0;
+pub const ASK_GAP: f32 = 10.0;
+pub const ASK_CHOICE_GAP: f32 = 6.0;
+pub const ASK_CHOICE_PAD_X: f32 = 12.0;
+pub const ASK_CHOICE_PAD_Y: f32 = 5.0;
 
 pub const COMPOSER_INSET_X: f32 = 20.0;
 pub const COMPOSER_TOP_OFFSET: f32 = 4.0;

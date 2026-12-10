@@ -11,7 +11,7 @@ pub use avatar::Avatar;
 pub use composer::{Composer, SendHandler};
 pub use sidebar::{SelectBotHandler, sidebar};
 pub use tokens::{Appearance, Palette};
-pub use transcript::Transcript;
+pub use transcript::{AnswerHandler, Transcript};
 pub use window::{BotWindow, WindowState};
 
 pub struct Shell;

@@ -1,15 +1,24 @@
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use gpui_kit::{
     base::{Scrollbar, TextView, TextViewState, TextViewStyle},
     prelude::FluentBuilder as _,
     *,
 };
-use hermes_core::{Row, RowBody, RowId, ToolCall, ToolOutcome};
+use hermes_core::{Question, Row, RowBody, RowId, ToolCall, ToolOutcome};
 
 use crate::tokens::{self, Appearance, Palette};
 
+pub type AnswerHandler = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
+
 const SECONDS_PER_MINUTE: u64 = 60;
+const APPROVAL_LABELS: [(&str, &str); 4] = [
+    ("once", "Allow once"),
+    ("session", "Allow this session"),
+    ("always", "Always allow"),
+    ("deny", "Deny"),
+];
 
 pub struct Transcript {
     rows: Vec<Row>,
@@ -18,6 +27,7 @@ pub struct Transcript {
     expanded_tools: HashSet<RowId>,
     expanded_reasoning: HashSet<RowId>,
     text_views: HashMap<RowId, Entity<TextViewState>>,
+    on_answer: Option<AnswerHandler>,
 }
 
 impl Transcript {
@@ -35,6 +45,7 @@ impl Transcript {
             expanded_tools: HashSet::new(),
             expanded_reasoning: HashSet::new(),
             text_views: HashMap::new(),
+            on_answer: None,
         };
         this.sync_text_views(cx);
         this.sync_follow_mode();
@@ -64,6 +75,10 @@ impl Transcript {
         }
         self.appearance = appearance;
         cx.notify();
+    }
+
+    pub fn set_on_answer(&mut self, handler: AnswerHandler) {
+        self.on_answer = Some(handler);
     }
 
     pub fn list_state(&self) -> &ListState {
@@ -138,6 +153,20 @@ impl Transcript {
                     .expect("assistant row has a TextViewState");
                 render_assistant_row(state, self.appearance, palette).into_any_element()
             }
+            RowBody::Failed { text } => render_failed_row(text, palette).into_any_element(),
+            RowBody::Ask {
+                prompt_id,
+                question,
+                settled,
+                ..
+            } => render_ask_row(
+                prompt_id,
+                question,
+                *settled,
+                self.on_answer.clone(),
+                palette,
+            )
+            .into_any_element(),
         };
 
         div()
@@ -228,6 +257,161 @@ fn render_assistant_row(
             .text_color(rgb(palette.ink))
             .child(TextView::new(state).style(text_view_style(appearance))),
     )
+}
+
+fn render_failed_row(text: &str, palette: Palette) -> impl IntoElement {
+    div().w_full().flex().flex_row().justify_start().child(
+        div()
+            .id("transcript-failed")
+            .test_support()
+            .role(Role::Group)
+            .aria_label(text.to_owned())
+            .max_w(px(tokens::BUBBLE_MAX_WIDTH))
+            .rounded(px(tokens::BUBBLE_RADIUS))
+            .border(px(tokens::HAIRLINE))
+            .border_color(rgb(palette.danger))
+            .px(px(tokens::BUBBLE_PAD_X))
+            .py(px(tokens::BUBBLE_PAD_Y))
+            .text_size(px(tokens::FONT_SIZE_BODY))
+            .line_height(px(tokens::LINE_HEIGHT_BODY))
+            .text_color(rgb(palette.danger))
+            .child(text.to_owned()),
+    )
+}
+
+fn render_ask_row(
+    prompt_id: &str,
+    question: &Question,
+    settled: bool,
+    on_answer: Option<AnswerHandler>,
+    palette: Palette,
+) -> impl IntoElement {
+    let (title, detail, choices) = match question {
+        Question::Approval {
+            command,
+            description,
+            choices,
+        } => (description.clone(), Some(command.clone()), choices),
+        Question::Clarify {
+            question, choices, ..
+        } => (question.clone(), None, choices),
+    };
+    let is_approval = matches!(question, Question::Approval { .. });
+    let buttons = choices.iter().enumerate().map(|(index, choice)| {
+        let label = if is_approval {
+            approval_label(choice)
+        } else {
+            choice.as_str()
+        };
+        ask_choice(prompt_id, choice, label, index, on_answer.clone(), palette)
+    });
+
+    div().w_full().flex().flex_row().justify_start().child(
+        div()
+            .id("transcript-ask")
+            .test_support()
+            .role(Role::Group)
+            .aria_label(title.clone())
+            .max_w(px(tokens::BUBBLE_MAX_WIDTH))
+            .rounded(px(tokens::BUBBLE_RADIUS))
+            .bg(rgb(palette.card))
+            .border(px(tokens::SUBTLE_BORDER))
+            .border_color(rgba(palette.ink_15))
+            .px(px(tokens::ASK_PAD))
+            .py(px(tokens::ASK_PAD))
+            .flex()
+            .flex_col()
+            .gap(px(tokens::ASK_GAP))
+            .text_size(px(tokens::FONT_SIZE_BODY))
+            .line_height(px(tokens::LINE_HEIGHT_BODY))
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(palette.ink))
+                    .child(title),
+            )
+            .when_some(detail, |d, command| {
+                d.child(
+                    div()
+                        .id("transcript-ask-command")
+                        .test_support()
+                        .rounded(px(tokens::FOLD_ROW_RADIUS))
+                        .px(px(tokens::FOLD_ROW_PAD_X))
+                        .py(px(tokens::FOLD_ROW_PAD_Y))
+                        .bg(rgba(palette.control_fill))
+                        .font_family("Menlo")
+                        .text_size(px(tokens::FONT_SIZE_SUB))
+                        .line_height(px(tokens::LINE_HEIGHT_SUB))
+                        .text_color(rgb(palette.ink))
+                        .child(command),
+                )
+            })
+            .when(!settled, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(tokens::ASK_CHOICE_GAP))
+                        .children(buttons),
+                )
+            })
+            .when(settled, |d| {
+                d.child(
+                    div()
+                        .id("transcript-ask-settled")
+                        .test_support()
+                        .text_size(px(tokens::FONT_SIZE_SUB))
+                        .line_height(px(tokens::LINE_HEIGHT_SUB))
+                        .text_color(rgba(palette.ink_40))
+                        .child("Answered"),
+                )
+            }),
+    )
+}
+
+fn ask_choice(
+    prompt_id: &str,
+    choice: &str,
+    label: &str,
+    index: usize,
+    on_answer: Option<AnswerHandler>,
+    palette: Palette,
+) -> impl IntoElement {
+    let primary = index == 0;
+    let prompt_id = prompt_id.to_owned();
+    let choice = choice.to_owned();
+    div()
+        .id(("transcript-ask-choice", index))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label.to_owned())
+        .cursor_pointer()
+        .rounded_full()
+        .px(px(tokens::ASK_CHOICE_PAD_X))
+        .py(px(tokens::ASK_CHOICE_PAD_Y))
+        .text_size(px(tokens::FONT_SIZE_SUB))
+        .line_height(px(tokens::LINE_HEIGHT_SUB))
+        .font_weight(FontWeight::MEDIUM)
+        .when(primary, |d| {
+            d.bg(rgb(palette.ink_solid)).text_color(rgb(palette.on_ink))
+        })
+        .when(!primary, |d| {
+            d.bg(rgba(palette.control_fill))
+                .text_color(rgb(palette.ink))
+                .hover(|s| s.bg(rgba(palette.hover)))
+        })
+        .when_some(on_answer, |d, handler| {
+            d.on_click(move |_, window, cx| handler(&prompt_id, &choice, window, cx))
+        })
+        .child(label.to_owned())
+}
+
+fn approval_label(choice: &str) -> &str {
+    APPROVAL_LABELS
+        .iter()
+        .find(|(key, _)| *key == choice)
+        .map_or(choice, |(_, label)| label)
 }
 
 fn render_reasoning_row(

@@ -24,6 +24,7 @@ const SCALE_2X: f32 = 2.0;
 const NOW_UNIX: i64 = 1_796_930_000;
 
 const TOOL_RECORDING: &str = include_str!("../../../fixtures/tool.jsonl");
+const APPROVAL_RECORDING: &str = include_str!("../../../fixtures/approval.jsonl");
 
 struct AvatarSheet;
 
@@ -106,23 +107,21 @@ fn open_window_sync<V: Render + 'static>(
     opened.unwrap()
 }
 
-fn replay_tool_session() -> Session {
+fn replay(recording: &str, stop_after: Option<&str>) -> Session {
     let mut session = Session::default();
-    for line in TOOL_RECORDING.lines() {
+    for line in recording.lines() {
         let value: Json = serde_json::from_str(line).expect("recording line is JSON");
         let frame = &value["frame"];
         if value["dir"] == "out" {
-            if frame["method"] == "prompt.submit" {
-                let id = frame["params"]["submission_id"].as_str().unwrap();
-                let text = frame["params"]["text"].as_str().unwrap();
-                session.submitted(id, text);
-            }
             continue;
         }
         if let Inbound::Event(envelope) = decode(&frame.to_string()).expect("frame decodes")
             && envelope.seq.is_some()
         {
             session.apply(&envelope);
+        }
+        if stop_after.is_some() && frame["params"]["type"].as_str() == stop_after {
+            break;
         }
     }
     session
@@ -191,10 +190,6 @@ fn streaming_overflow_session() -> Session {
     let mut session = Session::default();
     let mut seq = 0u64;
     for turn in 0..18 {
-        session.submitted(
-            &format!("sub-{turn}"),
-            &format!("Turn {turn}: explain how the scheduler handles backpressure."),
-        );
         seq += 1;
         session.apply(&Envelope {
             replay_epoch: Some("epoch-1".to_owned()),
@@ -305,14 +300,14 @@ fn assert_layout_and_roster(window: &mut Window, bots: &[BotSummary], selected: 
     for bot in bots {
         let row_id = format!("roster-row-{}", bot.profile);
         let row = window.find(row_id.clone());
-        assert_eq!(row.bounds().size.height, px(52.0));
+        assert_eq!(row.bounds().size.height, px(54.0));
         assert_eq!(row.selected(), Some(bot.profile == selected));
 
         let avatar = window.within(row_id.clone()).find("roster-avatar");
         assert_eq!(avatar.bounds().size.width, px(36.0));
         assert_eq!(avatar.bounds().size.height, px(36.0));
         assert_eq!(avatar.bounds().origin.x - row.bounds().origin.x, px(8.0));
-        assert_eq!(avatar.bounds().origin.y - row.bounds().origin.y, px(8.0));
+        assert_eq!(avatar.bounds().origin.y - row.bounds().origin.y, px(9.0));
 
         let unread = window.within(row_id).try_find("roster-unread");
         match bot.attention {
@@ -377,7 +372,7 @@ fn assert_composer_submit(
 }
 
 fn render_window_and_assert(cx: &mut HeadlessAppContext) {
-    let session = replay_tool_session();
+    let session = replay(TOOL_RECORDING, None);
     let bots = five_bots();
     let sent: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let sent_capture = sent.clone();
@@ -509,6 +504,84 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
     .unwrap();
 }
 
+fn assert_approval_card_answers(cx: &mut HeadlessAppContext) {
+    let pending = replay(APPROVAL_RECORDING, Some("approval.request"));
+    let settled = replay(APPROVAL_RECORDING, None);
+    let rows = pending.rows().to_vec();
+    let answers: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let capture = answers.clone();
+
+    let (handle, view) = open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
+        cx.new(|cx| {
+            let mut view = BotWindow::new(
+                WindowState {
+                    bots: five_bots(),
+                    selected: Some("kenny".to_owned()),
+                    rows,
+                    link: Link::Online,
+                    appearance: Appearance::Light,
+                    now_unix: NOW_UNIX,
+                    avatar_t: SAMPLE_T,
+                },
+                |_, _, _| {},
+                window,
+                cx,
+            );
+            view.set_on_answer(
+                Rc::new(move |prompt_id, choice, _, _| {
+                    capture
+                        .borrow_mut()
+                        .push((prompt_id.to_owned(), choice.to_owned()));
+                }),
+                cx,
+            );
+            view
+        })
+    });
+
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    let shot = cx.capture_screenshot(handle).unwrap();
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("approval.png");
+    shot.save(&path).unwrap();
+    println!("{}", path.display());
+
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(window.find_all("transcript-ask").len(), 1);
+        let labels: Vec<_> = (0..4usize)
+            .map(|index| {
+                window
+                    .find(("transcript-ask-choice", index))
+                    .label()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            ["Allow once", "Deny", "Allow this session", "Always allow"]
+        );
+        window.click(("transcript-ask-choice", 1usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        answers.borrow().as_slice(),
+        [(
+            "8daeaca405524874beea7a3d1ca5dbb2".to_owned(),
+            "deny".to_owned()
+        )]
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| this.set_rows(settled.rows(), cx));
+        window.render_frame(cx);
+        assert!(window.try_find(("transcript-ask-choice", 0usize)).is_none());
+        assert!(window.try_find("transcript-ask-settled").is_some());
+    })
+    .unwrap();
+}
+
 fn main() {
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
@@ -520,4 +593,5 @@ fn main() {
     render_avatars(&mut cx);
     render_window_and_assert(&mut cx);
     assert_roster_ordering_and_streaming_tail(&mut cx);
+    assert_approval_card_answers(&mut cx);
 }

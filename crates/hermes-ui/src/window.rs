@@ -8,7 +8,7 @@ use crate::avatar::Avatar;
 use crate::composer::Composer;
 use crate::sidebar::{SelectBotHandler, activity_to_avatar_state, sidebar};
 use crate::tokens::{self, Appearance, Palette};
-use crate::transcript::Transcript;
+use crate::transcript::{AnswerHandler, Transcript};
 
 pub struct WindowState {
     pub bots: Vec<BotSummary>,
@@ -56,9 +56,24 @@ impl BotWindow {
         }
     }
 
-    pub fn with_on_select(mut self, handler: SelectBotHandler) -> Self {
+    pub fn set_on_answer(&mut self, handler: AnswerHandler, cx: &mut Context<Self>) {
+        self.transcript
+            .update(cx, |transcript, _| transcript.set_on_answer(handler));
+    }
+
+    pub fn set_on_select(&mut self, handler: SelectBotHandler) {
         self.on_select = Some(handler);
-        self
+    }
+
+    pub fn set_bots(&mut self, bots: &[BotSummary], cx: &mut Context<Self>) {
+        self.bots = bots.to_vec();
+        cx.notify();
+    }
+
+    pub fn set_clock(&mut self, now_unix: i64, avatar_t: f32, cx: &mut Context<Self>) {
+        self.now_unix = now_unix;
+        self.avatar_t = avatar_t;
+        cx.notify();
     }
 
     pub fn set_rows(&mut self, rows: &[Row], cx: &mut Context<Self>) {
