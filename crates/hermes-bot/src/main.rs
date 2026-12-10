@@ -38,11 +38,11 @@ fn main() {
                     forget: Rc::new(move || forget(&support)),
                 },
             };
-            if first_run {
-                hermes_bot::ask(setup, cx).detach();
-                return;
-            }
-            let opening = hermes_bot::open(known, setup, cx);
+            let opening = if first_run {
+                hermes_bot::ask(setup, cx)
+            } else {
+                hermes_bot::open(known, setup, cx)
+            };
             cx.spawn(async move |cx| {
                 let Ok(handle) = opening.await else {
                     return;

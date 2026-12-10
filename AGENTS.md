@@ -8,11 +8,10 @@
   - `hermes-proto`: wire types and the connection state machine. No I/O.
   - `hermes-core`: the pure reducer and the presentation rules.
   - `hermes-avatar`: shape outlines, colours and `pose(state, seed, t)`. No drawing.
-  - `hermes-net`: the WebSocket and REST client. The only crate that talks to Hermes.
+  - `hermes-net`: the WebSocket pump. The only crate that talks to Hermes.
   - `hermes-cache`: the cache directory.
   - `hermes-ui`: GPUI views, `tokens.rs` and the avatar painter.
   - `hermes-bot`: the `.app` binary.
-  - `xtask`: contract check and fixture recording.
 - `fixtures/` holds event traces recorded from a real Hermes and their golden rows.
 - `reference/` holds measurements taken from the Grok Bot app and xAI's design post.
 - `hermes.lock` pins the Hermes release the client targets.
@@ -22,7 +21,7 @@
 
 - Zero comments in `.rs`, `.nix`, `.yml` and `.json` files. Shell scripts may keep shebangs and `# ===` numbered section headers.
 - `hermes-ui` depends on `hermes-core`, `hermes-avatar` and `gpui-kit` only. It never names a JSON-RPC method, a socket or a file path.
-- `hermes-core` never reads a clock, a socket or a file. Time and data arrive as `CoreInput`.
+- `hermes-core` never reads a clock, a socket or a file. Time and data arrive as `Input`.
 - A crate depends only on the crates `ci/boundaries.json` lists for it. To add a dependency, edit that file in the same PR.
 - `hermes-proto`, `hermes-core` and `hermes-avatar` perform no I/O. Their `clippy.toml` files disallow the APIs.
 - Take GPUI only through the `gpui-kit` re-export.

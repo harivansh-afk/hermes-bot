@@ -105,6 +105,26 @@ fn live_socket_pump_connects_streams_reconnects_and_shuts_down() {
         "Endpoint Debug must redact token"
     );
 
+    let stranger = Endpoint::new(
+        &format!("ws://127.0.0.1:{}", proxy.port),
+        format!("{}-wrong", info.token),
+    )
+    .expect("build endpoint");
+    let (stranger_tx, stranger_rx) = bounded::<Command>(1);
+    let (refused_tx, refused_rx) = bounded(16);
+    let stranger_thread = thread::spawn(move || block_on(run(stranger, stranger_rx, refused_tx)));
+    block_on(async {
+        let mut states = Vec::new();
+        while states.last() != Some(&ConnState::Refused) {
+            if let Output::State(state) = next_output(&refused_rx).await {
+                states.push(state);
+            }
+        }
+        assert_eq!(states, [ConnState::Connecting, ConnState::Refused]);
+    });
+    drop(stranger_tx);
+    stranger_thread.join().expect("refused pump exited cleanly");
+
     let (cmd_tx, cmd_rx) = bounded(32);
     let (out_tx, out_rx) = bounded(256);
     let pump_thread = thread::spawn(move || block_on(run(endpoint, cmd_rx, out_tx)));

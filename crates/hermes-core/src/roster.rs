@@ -78,4 +78,5 @@ pub enum Link {
     Online,
     Connecting,
     Offline,
+    Refused,
 }

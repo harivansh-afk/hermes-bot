@@ -101,7 +101,7 @@ pub(crate) fn card_button(
     on_click: ClickHandler,
 ) -> impl IntoElement {
     let (fill, ink) = match kind {
-        ButtonKind::Primary => (rgb(palette.ink_solid), rgb(palette.on_ink)),
+        ButtonKind::Primary => (rgb(palette.primary), rgb(palette.on_primary)),
         ButtonKind::Quiet => (rgba(palette.control_fill), rgb(palette.ink)),
     };
     div()

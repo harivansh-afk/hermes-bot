@@ -273,10 +273,11 @@ impl Client {
     }
 
     fn conn(&mut self, state: ConnState) {
-        self.link = match state {
-            ConnState::Ready => Link::Online,
-            ConnState::Connecting | ConnState::Handshaking => Link::Connecting,
-            ConnState::Backoff => Link::Offline,
+        self.link = match (state, self.link) {
+            (ConnState::Ready, _) => Link::Online,
+            (ConnState::Refused, _) | (_, Link::Refused) => Link::Refused,
+            (ConnState::Connecting | ConnState::Handshaking, _) => Link::Connecting,
+            (ConnState::Backoff, _) => Link::Offline,
         };
         self.calls.clear();
         if let Creation::Pending { name } = &self.creation {

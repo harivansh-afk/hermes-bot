@@ -168,6 +168,52 @@ fn main() {
     let connect = opened(&mut cx, asking);
     cx.update_window(connect, |_, window, cx| {
         window.click("connect-url", cx);
+        window.input(&server, cx);
+        window.click("connect-token", cx);
+        window.input("not-the-token", cx);
+        window.press("enter", cx);
+    })
+    .expect("window is open");
+    let stranger = wait_for_window(
+        &mut cx,
+        "the window of a wrong token",
+        |windows| match windows {
+            [only] if *only != connect => Some(*only),
+            _ => None,
+        },
+    );
+    wait_until(&mut cx, stranger, "the refused token", |window| {
+        window
+            .try_find("link-banner")
+            .is_some_and(|banner| banner.label() == Some("Hermes refused the session token."))
+    });
+    click(&mut cx, stranger, "sidebar-account");
+    wait_until(&mut cx, stranger, "the settings page", |window| {
+        window.try_find("settings-sign-out").is_some()
+    });
+    cx.update_window(stranger, |_, window, cx| {
+        assert_eq!(
+            window.find("settings-status").label(),
+            Some("Token refused")
+        );
+        window.click("settings-sign-out", cx);
+    })
+    .expect("window is open");
+    let connect = wait_for_window(
+        &mut cx,
+        "the connect window to return",
+        |windows| match windows {
+            [only] if *only != stranger => Some(*only),
+            _ => None,
+        },
+    );
+    assert!(
+        forgotten.replace(false),
+        "sign out kept the refused account"
+    );
+
+    cx.update_window(connect, |_, window, cx| {
+        window.click("connect-url", cx);
         window.input(BAD_SERVER, cx);
         window.click("connect-token", cx);
         window.input(&hermes.token, cx);
@@ -267,8 +313,12 @@ fn main() {
     screenshot(&mut cx, handle, "e2e.png");
 
     send(&mut cx, handle, "stream and stop");
-    wait_until(&mut cx, handle, "the stop button", |window| {
-        shows(window, "stream and stop") && window.try_find("composer-stop").is_some()
+    wait_until(&mut cx, handle, "the stream to stop", |window| {
+        let streaming = window.find_all("transcript-assistant").iter().any(|row| {
+            row.label()
+                .is_some_and(|text| !text.is_empty() && STOPPED.starts_with(text))
+        });
+        streaming && window.try_find("composer-stop").is_some()
     });
     cx.update_window(handle, |_, window, cx| window.click("composer-stop", cx))
         .expect("window is open");

@@ -434,8 +434,10 @@ fn a_created_bot_is_cloned_from_the_default_and_selected_once_listed() {
         .iter()
         .find(|bot| bot.profile == "helper")
         .expect("the roster lists the new bot");
-    assert_eq!(helper.description, "Helps with fixtures");
-    assert!(!helper.is_default);
+    assert_eq!(
+        (helper.description.as_str(), helper.is_default),
+        ("Helps with fixtures", false)
+    );
     assert!(
         bots.iter()
             .any(|bot| bot.is_default && bot.model == "fake-model")
@@ -495,6 +497,27 @@ fn a_create_without_a_connection_fails_instead_of_waiting() {
         client.creation(),
         Creation::Failed { name, message } if name == "helper" && !message.is_empty()
     ));
+}
+
+#[test]
+fn a_refused_token_stays_refused_through_retries_until_hermes_accepts_one() {
+    let mut client = Client::new(SEED);
+    assert_eq!(client.link(), Link::Connecting);
+    let retries = [
+        ConnState::Refused,
+        ConnState::Connecting,
+        ConnState::Backoff,
+        ConnState::Connecting,
+        ConnState::Handshaking,
+    ];
+    for state in retries {
+        assert!(client.step(Input::Conn(state), NOW).is_empty());
+        assert_eq!(client.link(), Link::Refused, "{state:?}");
+    }
+    one(client.step(Input::Conn(ConnState::Ready), NOW));
+    assert_eq!(client.link(), Link::Online);
+    client.step(Input::Conn(ConnState::Backoff), NOW);
+    assert_eq!(client.link(), Link::Offline);
 }
 
 #[test]

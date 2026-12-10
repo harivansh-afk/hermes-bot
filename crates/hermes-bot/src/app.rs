@@ -9,7 +9,7 @@ use hermes_cache::Cache;
 use hermes_core::{Activity, Client, Effect, Input, Row, SavedRoster, Tag};
 use hermes_net::{Command, Endpoint};
 use hermes_proto::{CallId, ConnState, Output, Reply, RpcError};
-use hermes_ui::{Appearance, BotWindow, ConnectView, WindowState, tokens};
+use hermes_ui::{BotWindow, ConnectView, WindowState, tokens};
 
 const COMMAND_CAPACITY: usize = 256;
 const OUTPUT_CAPACITY: usize = 1024;
@@ -20,9 +20,11 @@ const RPC_ERR_METHOD_NOT_FOUND: i64 = -32601;
 
 const NOT_CONNECTED: &str = "Not connected";
 
+type Remember = Rc<dyn Fn(&str, &str) -> Result<Endpoint, String>>;
+
 #[derive(Clone)]
 pub struct Account {
-    pub remember: Rc<dyn Fn(&str, &str) -> Result<Endpoint, String>>,
+    pub remember: Remember,
     pub forget: Rc<dyn Fn()>,
 }
 
@@ -102,7 +104,7 @@ pub fn ask(setup: Setup, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
             )
         })
     });
-    cx.spawn(async move |_| Ok(opening.await?.0.into()))
+    cx.spawn(async move |_| Ok(opening.await?.0))
 }
 
 pub fn open(
@@ -139,7 +141,6 @@ pub fn open(
         rows: client.rows(),
         link: client.link(),
         server,
-        appearance: Appearance::Light,
         now_unix: now_unix(),
         utc_offset: utc_offset(),
         avatar_t: 0.0,

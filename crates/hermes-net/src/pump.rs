@@ -5,13 +5,14 @@ use async_channel::{Receiver, Sender, bounded};
 use async_io::Timer;
 use async_tungstenite::WebSocketStream;
 use async_tungstenite::smol::{ConnectStream, connect_async};
-use async_tungstenite::tungstenite::Message;
+use async_tungstenite::tungstenite::{Error, Message};
 use futures_util::{FutureExt, StreamExt as _, pin_mut, select_biased};
 use hermes_proto::{Call, CallId, ConnState, Connection, Input, Json, Output, RpcError};
 
 use crate::endpoint::Endpoint;
 
 const TICK_INTERVAL: Duration = Duration::from_secs(1);
+const REFUSED_STATUSES: [u16; 2] = [401, 403];
 
 type WsStream = WebSocketStream<ConnectStream>;
 
@@ -113,6 +114,11 @@ impl Pump {
                             self.ws = Some(stream);
                             self.drive(Input::Opened).await
                         }
+                        Err(Error::Http(response))
+                            if REFUSED_STATUSES.contains(&response.status().as_u16()) =>
+                        {
+                            self.drive(Input::Refused).await
+                        }
                         Err(_) => self.drive(Input::Closed).await,
                     };
                 }
@@ -128,7 +134,7 @@ impl Pump {
         pin_mut!(tick, cmd_fut, ws_fut);
         enum Event {
             Cmd(Result<Command, async_channel::RecvError>),
-            Ws(Option<Result<Message, async_tungstenite::tungstenite::Error>>),
+            Ws(Option<Result<Message, Error>>),
             Tick,
         }
         let event = select_biased! {
@@ -174,10 +180,7 @@ impl Pump {
         }
     }
 
-    async fn handle_ws_message(
-        &mut self,
-        msg: Option<Result<Message, async_tungstenite::tungstenite::Error>>,
-    ) -> bool {
+    async fn handle_ws_message(&mut self, msg: Option<Result<Message, Error>>) -> bool {
         match msg {
             Some(Ok(Message::Text(text))) => self.drive(Input::Text(text.to_string())).await,
             Some(Ok(Message::Ping(payload))) => {

@@ -19,7 +19,7 @@ pub use composer::{Composer, InterruptHandler, SendHandler};
 pub use connect::{ConnectHandler, ConnectView};
 pub use icon::Assets;
 pub use new_bot::CreateBotHandler;
-pub use sidebar::SelectBotHandler;
+pub use sidebar::{ClickHandler, SelectBotHandler};
 pub use tokens::{Appearance, Palette};
 pub use transcript::{AnswerHandler, Transcript};
 pub use window::{BotWindow, WindowState};

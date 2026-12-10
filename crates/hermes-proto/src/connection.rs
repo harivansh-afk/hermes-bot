@@ -25,6 +25,7 @@ pub enum ConnState {
     Handshaking,
     Ready,
     Backoff,
+    Refused,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +33,7 @@ pub enum Input {
     Opened,
     Text(String),
     Closed,
+    Refused,
     Tick,
     Send {
         call: Call,
@@ -117,6 +119,7 @@ impl Connection {
             Input::Opened => self.on_opened(now_millis),
             Input::Text(text) => self.on_text(&text, now_millis),
             Input::Closed => self.on_closed(now_millis, random),
+            Input::Refused => self.wait_to_retry(ConnState::Refused, now_millis, random),
             Input::Tick => self.on_tick(now_millis, random),
             Input::Send { call } => self.on_send(call),
             Input::ReplyServerRequest { id, outcome } => self.on_reply_server_request(&id, outcome),
@@ -259,7 +262,7 @@ impl Connection {
 
     fn on_tick(&mut self, now_millis: u64, random: f64) -> Vec<Output> {
         match self.state {
-            ConnState::Backoff => self.tick_backoff(now_millis),
+            ConnState::Backoff | ConnState::Refused => self.tick_backoff(now_millis),
             ConnState::Connecting => Vec::new(),
             ConnState::Handshaking | ConnState::Ready => self.tick_live(now_millis, random),
         }
@@ -277,7 +280,7 @@ impl Connection {
     fn tick_live(&mut self, now_millis: u64, random: f64) -> Vec<Output> {
         if now_millis.saturating_sub(self.last_inbound_millis) >= SILENCE_DEADLINE_MS {
             let mut out = vec![Output::Close];
-            out.extend(self.fail_and_schedule_backoff(now_millis, random));
+            out.extend(self.wait_to_retry(ConnState::Backoff, now_millis, random));
             return out;
         }
         if self.state == ConnState::Ready
@@ -294,13 +297,13 @@ impl Connection {
     }
 
     fn on_closed(&mut self, now_millis: u64, random: f64) -> Vec<Output> {
-        if self.state == ConnState::Backoff {
+        if matches!(self.state, ConnState::Backoff | ConnState::Refused) {
             return Vec::new();
         }
-        self.fail_and_schedule_backoff(now_millis, random)
+        self.wait_to_retry(ConnState::Backoff, now_millis, random)
     }
 
-    fn fail_and_schedule_backoff(&mut self, now_millis: u64, random: f64) -> Vec<Output> {
+    fn wait_to_retry(&mut self, waiting: ConnState, now_millis: u64, random: f64) -> Vec<Output> {
         let mut out = Vec::new();
         self.pending_internal.clear();
         self.handshake_sent = false;
@@ -319,8 +322,8 @@ impl Connection {
         let millis = backoff_millis(self.backoff_attempt, random);
         self.backoff_attempt = self.backoff_attempt.saturating_add(1);
         self.retry_at_millis = Some(now_millis.saturating_add(millis));
-        self.state = ConnState::Backoff;
-        out.push(Output::State(ConnState::Backoff));
+        self.state = waiting;
+        out.push(Output::State(waiting));
         out.push(Output::RetryAfter { millis });
         out
     }
@@ -805,5 +808,27 @@ mod tests {
             .collect();
         assert_eq!(failed, vec![id1, id2]);
         assert!(outs.iter().any(|o| matches!(o, Output::RetryAfter { .. })));
+    }
+
+    #[test]
+    fn a_refused_dial_says_so_and_is_retried_like_a_closed_one() {
+        let mut conn = Connection::new();
+        let outs = conn.step(Input::Refused, 0, 0.5);
+        let Some(Output::RetryAfter { millis }) = outs.last() else {
+            panic!("a refused dial schedules no retry: {outs:?}");
+        };
+        assert_eq!(
+            outs,
+            [
+                Output::State(ConnState::Refused),
+                Output::RetryAfter { millis: *millis }
+            ]
+        );
+        assert!(conn.step(Input::Closed, 1, 0.5).is_empty());
+        assert!(conn.step(Input::Tick, millis - 1, 0.5).is_empty());
+        assert_eq!(
+            conn.step(Input::Tick, *millis, 0.5),
+            [Output::State(ConnState::Connecting), Output::Open]
+        );
     }
 }

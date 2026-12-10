@@ -25,6 +25,8 @@ const LARGE_GAP: f32 = 12.0;
 const SAMPLE_T: f32 = 0.35;
 const SCALE_2X: f32 = 2.0;
 const NOW_UNIX: i64 = 1_796_930_000;
+const LIGHT_CHANNEL: u8 = 0xe0;
+const LIGHT_BLOCK_PX: usize = 10;
 
 const TOOL_RECORDING: &str = include_str!("../../../fixtures/tool.jsonl");
 const APPROVAL_RECORDING: &str = include_str!("../../../fixtures/approval.jsonl");
@@ -406,7 +408,6 @@ fn render_window_and_assert(cx: &mut HeadlessAppContext) {
                     selected: Some("kenny".to_owned()),
                     rows: initial_rows,
                     link: Link::Online,
-                    appearance: Appearance::Light,
                     server: "hermes.example.com".to_owned(),
                     now_unix: NOW_UNIX,
                     utc_offset: 0,
@@ -500,7 +501,6 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
                     selected: Some("pin-bot".to_owned()),
                     rows,
                     link: Link::Online,
-                    appearance: Appearance::Light,
                     server: "hermes.example.com".to_owned(),
                     now_unix: NOW_UNIX,
                     utc_offset: 0,
@@ -551,7 +551,6 @@ fn assert_approval_card_answers(cx: &mut HeadlessAppContext) {
                     selected: Some("kenny".to_owned()),
                     rows,
                     link: Link::Online,
-                    appearance: Appearance::Light,
                     server: "hermes.example.com".to_owned(),
                     now_unix: NOW_UNIX,
                     utc_offset: 0,
@@ -573,12 +572,7 @@ fn assert_approval_card_answers(cx: &mut HeadlessAppContext) {
         })
     });
 
-    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-        .unwrap();
-    let shot = cx.capture_screenshot(handle).unwrap();
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("approval.png");
-    shot.save(&path).unwrap();
-    println!("{}", path.display());
+    save(cx, handle, &view, BotWindow::set_appearance, "approval");
 
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(window.find_all("transcript-ask").len(), 1);
@@ -638,7 +632,6 @@ fn assert_stop_button_and_working_indicator(cx: &mut HeadlessAppContext) {
                     selected: Some("kenny".to_owned()),
                     rows,
                     link: Link::Online,
-                    appearance: Appearance::Light,
                     server: "hermes.example.com".to_owned(),
                     now_unix: NOW_UNIX,
                     utc_offset: 0,
@@ -754,7 +747,6 @@ fn assert_empty_chat(cx: &mut HeadlessAppContext) {
                     selected: Some("kenny".to_owned()),
                     rows: Vec::new(),
                     link: Link::Online,
-                    appearance: Appearance::Light,
                     server: "hermes.example.com".to_owned(),
                     now_unix: NOW_UNIX,
                     utc_offset: 0,
@@ -816,7 +808,7 @@ fn render_markdown(cx: &mut HeadlessAppContext) {
     ]))
     .unwrap();
     let bots = five_bots();
-    let (handle, _view) = open_window_sync(cx, 1024.0, 1700.0, move |window, cx| {
+    let (handle, view) = open_window_sync(cx, 1024.0, 1700.0, move |window, cx| {
         cx.new(|cx| {
             BotWindow::new(
                 WindowState {
@@ -824,7 +816,6 @@ fn render_markdown(cx: &mut HeadlessAppContext) {
                     selected: Some("kenny".to_owned()),
                     rows,
                     link: Link::Online,
-                    appearance: Appearance::Light,
                     server: "hermes.example.com".to_owned(),
                     now_unix: NOW_UNIX,
                     utc_offset: 0,
@@ -848,10 +839,36 @@ fn render_markdown(cx: &mut HeadlessAppContext) {
         assert_eq!(senders, ["Morning brief", "Ada"]);
     })
     .unwrap();
-    let shot = cx.capture_screenshot(handle).unwrap();
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("markdown.png");
-    shot.save(&path).unwrap();
-    println!("{}", path.display());
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_appearance(Appearance::Dark, cx));
+    });
+    let dark = cx.capture_screenshot(handle).unwrap();
+    assert!(
+        !has_light_block(dark.as_raw(), dark.width() as usize),
+        "dark markdown paints a light block"
+    );
+    save(cx, handle, &view, BotWindow::set_appearance, "markdown");
+}
+
+fn has_light_block(rgba: &[u8], width: usize) -> bool {
+    let mut heights = vec![0; width];
+    rgba.chunks_exact(4 * width).any(|row| {
+        let mut run = 0;
+        row.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(&mut heights)
+            .any(|(pixel, height)| {
+                let light = pixel[..3].iter().all(|channel| *channel >= LIGHT_CHANNEL);
+                *height = if light { *height + 1 } else { 0 };
+                run = if *height >= LIGHT_BLOCK_PX {
+                    run + 1
+                } else {
+                    0
+                };
+                run >= LIGHT_BLOCK_PX
+            })
+    })
 }
 
 fn assert_connect_view(cx: &mut HeadlessAppContext) {
@@ -859,7 +876,7 @@ fn assert_connect_view(cx: &mut HeadlessAppContext) {
     let submitted: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
     let capture = submitted.clone();
 
-    let (handle, _) = open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
+    let (handle, view) = open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
         cx.new(|cx| {
             ConnectView::new(
                 move |url, token, _, _| {
@@ -920,10 +937,7 @@ fn assert_connect_view(cx: &mut HeadlessAppContext) {
     })
     .unwrap();
 
-    let shot = cx.capture_screenshot(handle).unwrap();
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("connect.png");
-    shot.save(&path).unwrap();
-    println!("{}", path.display());
+    save(cx, handle, &view, ConnectView::set_appearance, "connect");
 
     cx.update_window(handle, |_, window, cx| {
         window.click("connect-submit", cx);
@@ -947,10 +961,21 @@ fn drive(
         .unwrap();
 }
 
-fn save(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, name: &str) {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    cx.capture_screenshot(handle).unwrap().save(&path).unwrap();
-    println!("{}", path.display());
+fn save<V: 'static>(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    view: &Entity<V>,
+    set_appearance: fn(&mut V, Appearance, &mut Context<V>),
+    name: &str,
+) {
+    for (appearance, suffix) in [(Appearance::Dark, "-dark"), (Appearance::Light, "")] {
+        drive(cx, handle, |_, cx| {
+            view.update(cx, |this, cx| set_appearance(this, appearance, cx));
+        });
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}{suffix}.png"));
+        cx.capture_screenshot(handle).unwrap().save(&path).unwrap();
+        println!("{}", path.display());
+    }
 }
 
 fn labels(window: &Window, id: &'static str) -> Vec<String> {
@@ -978,7 +1003,6 @@ fn open_details_window(
                     selected: Some("kenny".to_owned()),
                     rows: replay(TOOL_RECORDING, None).rows().to_vec(),
                     link: Link::Online,
-                    appearance: Appearance::Light,
                     server: "hermes.example.com".to_owned(),
                     now_unix: NOW_UNIX,
                     utc_offset: 0,
@@ -1099,7 +1123,7 @@ fn assert_new_bot_dialog(
         assert_eq!(window.find("new-bot-error").label(), Some(TAKEN));
         assert_eq!(window.find("new-bot-create").label(), Some("Create"));
     });
-    save(cx, handle, "dialog.png");
+    save(cx, handle, view, BotWindow::set_appearance, "dialog");
 
     drive(cx, handle, |window, cx| {
         window.click("new-bot-name", cx);
@@ -1189,7 +1213,7 @@ fn assert_details_panel(
         let row = window.find(("inspector-routine", 0usize)).bounds();
         assert_eq!(row.size.height, px(48.0));
     });
-    save(cx, handle, "inspector.png");
+    save(cx, handle, view, BotWindow::set_appearance, "inspector");
 
     drive(cx, handle, |window, cx| window.click("roster-row-ada", cx));
     assert_eq!(asked.borrow().as_slice(), ["inspect", "inspect"]);
@@ -1237,7 +1261,7 @@ fn assert_pages(
             ["browser, On", "disk-cleanup, Off"]
         );
     });
-    save(cx, handle, "plugins.png");
+    save(cx, handle, view, BotWindow::set_appearance, "plugins");
     drive(cx, handle, |window, cx| {
         view.update(cx, |this, cx| {
             this.set_plugins(None, cx);
@@ -1261,7 +1285,7 @@ fn assert_pages(
         window.click("settings-sign-out", cx);
     });
     assert_eq!(asked.borrow().last(), Some(&"sign out"));
-    save(cx, handle, "settings.png");
+    save(cx, handle, view, BotWindow::set_appearance, "settings");
 
     drive(cx, handle, |window, cx| {
         window.click("roster-row-kenny", cx)

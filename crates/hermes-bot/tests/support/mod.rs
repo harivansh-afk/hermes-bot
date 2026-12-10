@@ -74,7 +74,10 @@ pub(crate) fn wait_until(
         if reached {
             return;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        if Instant::now() >= deadline {
+            screenshot(cx, handle, "timeout.png");
+            panic!("timed out waiting for {what}");
+        }
         thread::sleep(POLL);
     }
 }

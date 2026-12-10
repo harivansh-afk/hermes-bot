@@ -23,6 +23,8 @@ use crate::transcript::{AnswerHandler, Transcript};
 
 const EMPTY_SUBTITLE: &str = "Send a message to start chatting.";
 const SEARCH_PLACEHOLDER: &str = "Search";
+const REFUSED: &str = "Hermes refused the session token.";
+const REFUSED_ADVICE: &str = "Sign out in Settings and enter a new one.";
 
 pub struct WindowState {
     pub bots: Vec<BotSummary>,
@@ -30,7 +32,6 @@ pub struct WindowState {
     pub rows: Vec<Row>,
     pub link: Link,
     pub server: String,
-    pub appearance: Appearance,
     pub now_unix: i64,
     pub utc_offset: i64,
     pub avatar_t: f32,
@@ -66,7 +67,7 @@ pub struct BotWindow {
     on_inspect: Option<ClickHandler>,
     on_plugins: Option<ClickHandler>,
     on_sign_out: Option<ClickHandler>,
-    _search_changed: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl BotWindow {
@@ -76,17 +77,18 @@ impl BotWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let appearance = Appearance::from(window.appearance());
         let placeholder = composer_placeholder(&state.bots, state.selected.as_deref());
         let active_activity = active_activity(&state.bots, state.selected.as_deref());
         let running = active_activity != Activity::Idle;
         let transcript = cx.new(|cx| {
-            let mut transcript = Transcript::new(&state.rows, state.appearance, cx);
+            let mut transcript = Transcript::new(&state.rows, appearance, cx);
             transcript.set_activity(&active_activity, cx);
             transcript.set_avatar_t(state.avatar_t, cx);
             transcript
         });
         let composer = cx.new(|cx| {
-            let mut composer = Composer::new(placeholder, state.appearance, on_send, window, cx);
+            let mut composer = Composer::new(placeholder, appearance, on_send, window, cx);
             composer.set_running(running, cx);
             composer
         });
@@ -94,7 +96,7 @@ impl BotWindow {
             let mut input = InputState::new(window, cx)
                 .placeholder(SEARCH_PLACEHOLDER)
                 .clean_on_escape();
-            input.set_editor_style(field_editor_style(state.appearance));
+            input.set_editor_style(field_editor_style(appearance));
             input.set_accessibility(
                 InputAccessibility::new(Some(Role::SearchInput))
                     .with_label(Some(SEARCH_PLACEHOLDER.into()))
@@ -108,12 +110,15 @@ impl BotWindow {
                 cx.notify();
             }
         });
+        let appearance_changed = cx.observe_window_appearance(window, |this, window, cx| {
+            this.set_appearance(window.appearance().into(), cx);
+        });
         Self {
             bots: state.bots,
             selected: state.selected,
             link: state.link,
             server: state.server,
-            appearance: state.appearance,
+            appearance,
             now_unix: state.now_unix,
             utc_offset: state.utc_offset,
             avatar_t: state.avatar_t,
@@ -131,7 +136,7 @@ impl BotWindow {
             on_inspect: None,
             on_plugins: None,
             on_sign_out: None,
-            _search_changed: search_changed,
+            _subscriptions: [search_changed, appearance_changed],
         }
     }
 
@@ -153,15 +158,15 @@ impl BotWindow {
         self.on_create = Some(handler);
     }
 
-    pub fn set_on_inspect(&mut self, handler: Rc<dyn Fn(&mut Window, &mut App)>) {
+    pub fn set_on_inspect(&mut self, handler: ClickHandler) {
         self.on_inspect = Some(handler);
     }
 
-    pub fn set_on_plugins(&mut self, handler: Rc<dyn Fn(&mut Window, &mut App)>) {
+    pub fn set_on_plugins(&mut self, handler: ClickHandler) {
         self.on_plugins = Some(handler);
     }
 
-    pub fn set_on_sign_out(&mut self, handler: Rc<dyn Fn(&mut Window, &mut App)>) {
+    pub fn set_on_sign_out(&mut self, handler: ClickHandler) {
         self.on_sign_out = Some(handler);
     }
 
@@ -578,6 +583,7 @@ fn no_bot(link: Link, server: &str, palette: Palette) -> impl IntoElement {
             "You're offline".to_owned(),
             "Your Bots will appear when the connection is back.".to_owned(),
         ),
+        Link::Refused => (REFUSED.to_owned(), REFUSED_ADVICE.to_owned()),
         Link::Online => (
             "No Bots yet".to_owned(),
             "Create one with the + button.".to_owned(),
@@ -625,6 +631,11 @@ fn link_banner(link: Link, palette: Palette) -> Option<impl IntoElement> {
             palette.banner_offline_bg,
             palette.banner_offline_ink,
             "Offline. Showing saved messages.",
+        ),
+        Link::Refused => (
+            palette.banner_offline_bg,
+            palette.banner_offline_ink,
+            REFUSED,
         ),
     };
 

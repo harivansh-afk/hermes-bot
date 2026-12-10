@@ -7,6 +7,15 @@ pub enum Appearance {
     Dark,
 }
 
+impl From<WindowAppearance> for Appearance {
+    fn from(appearance: WindowAppearance) -> Self {
+        match appearance {
+            WindowAppearance::Light | WindowAppearance::VibrantLight => Self::Light,
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::Dark,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub panel: u32,
@@ -22,6 +31,7 @@ pub struct Palette {
     pub ink_solid: u32,
     pub on_ink: u32,
     pub primary: u32,
+    pub on_primary: u32,
     pub working_pill_bg: u32,
     pub bubble_user: u32,
     pub bubble_bot: u32,
@@ -56,6 +66,7 @@ pub const LIGHT: Palette = Palette {
     ink_solid: 0x0a0a0a,
     on_ink: 0xfefefc,
     primary: 0x0a0a0a,
+    on_primary: 0xfefefc,
     working_pill_bg: 0x0a0a0a12,
     bubble_user: 0x0a0a0a,
     bubble_bot: 0xe7e5e3,
@@ -90,6 +101,7 @@ pub const DARK: Palette = Palette {
     ink_solid: 0x2b2927,
     on_ink: 0xfcfcfc,
     primary: 0xffffff,
+    on_primary: 0x201f1d,
     working_pill_bg: 0xffffff12,
     bubble_user: 0x5a5958,
     bubble_bot: 0x2b2a29,
@@ -204,6 +216,8 @@ pub const TRANSCRIPT_PAD_TOP: f32 = 20.0;
 pub const TRANSCRIPT_PAD_BOTTOM: f32 = 24.0;
 pub const TRANSCRIPT_ROW_GAP: f32 = 16.0;
 pub const TRANSCRIPT_STACK_GAP: f32 = 4.0;
+pub const MARKDOWN_HEADINGS: [(f32, f32); 3] = [(18.0, 24.0), (16.0, 22.0), (14.0, 20.0)];
+pub const MARKDOWN_PARAGRAPH_GAP_REMS: f32 = 0.5;
 pub const TRANSCRIPT_OVERDRAW: f32 = 200.0;
 
 pub const BUBBLE_PAD_X: f32 = 12.0;

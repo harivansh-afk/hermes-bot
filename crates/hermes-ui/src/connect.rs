@@ -24,7 +24,7 @@ pub struct ConnectView {
     error: Option<String>,
     appearance: Appearance,
     on_connect: ConnectHandler,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl ConnectView {
@@ -33,7 +33,7 @@ impl ConnectView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let appearance = Appearance::Light;
+        let appearance = Appearance::from(window.appearance());
         let url = text_field("Server URL", URL_PLACEHOLDER, appearance, window, cx);
         let token = cx.new(|cx| {
             let mut state = InputState::new(window, cx)
@@ -50,6 +50,9 @@ impl ConnectView {
         });
         let url_sub = cx.subscribe_in(&url, window, Self::on_input_event);
         let token_sub = cx.subscribe_in(&token, window, Self::on_input_event);
+        let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
+            this.set_appearance(window.appearance().into(), cx);
+        });
 
         Self {
             url,
@@ -57,7 +60,7 @@ impl ConnectView {
             error: None,
             appearance,
             on_connect: Box::new(on_connect),
-            _subscriptions: [url_sub, token_sub],
+            _subscriptions: [url_sub, token_sub, appearance_sub],
         }
     }
 

@@ -72,6 +72,7 @@ pub(crate) fn settings_page(
         Link::Online => "Connected",
         Link::Connecting => "Connecting",
         Link::Offline => "Offline",
+        Link::Refused => "Token refused",
     };
     page_body(
         "settings-page",
@@ -137,7 +138,7 @@ pub(crate) fn plugins_page(
             )
             .into_any_element(),
         (None, Link::Online) => div().into_any_element(),
-        (None, Link::Connecting | Link::Offline) => note(
+        (None, Link::Connecting | Link::Offline | Link::Refused) => note(
             "plugins-offline",
             "Plugins appear when Hermes is connected.",
             palette,

@@ -21,32 +21,39 @@ pub fn schedule_words(schedule: &str) -> String {
 }
 
 fn cron(minute: &str, hour: &str, day: &str, weekday: &str) -> Option<String> {
-    if (day, weekday) == ("*", "*") {
-        if let (Some(step), "*") = (step(minute), hour) {
-            return Some(every(step, "minute"));
-        }
-        if let (Some(step), "0") = (step(hour), minute) {
-            return Some(every(step, "hour"));
-        }
-        if hour == "*" {
-            return match minute.parse::<u32>().ok()? {
-                0 => Some("Every hour".to_owned()),
-                minute => Some(format!("Every hour at :{minute:02}")),
-            };
-        }
+    let every_day = (day, weekday) == ("*", "*");
+    let repeating = every_day.then(|| within_a_day(minute, hour)).flatten();
+    repeating.or_else(|| {
+        let time = clock(hour.parse().ok()?, minute.parse().ok()?)?;
+        Some(format!("{} at {time}", days(day, weekday)?))
+    })
+}
+
+fn within_a_day(minute: &str, hour: &str) -> Option<String> {
+    if let (Some(step), "*") = (step(minute), hour) {
+        return Some(every(step, "minute"));
     }
-    let time = clock(hour.parse().ok()?, minute.parse().ok()?)?;
+    if let (Some(step), "0") = (step(hour), minute) {
+        return Some(every(step, "hour"));
+    }
+    if hour != "*" {
+        return None;
+    }
+    Some(match minute.parse::<u32>().ok()? {
+        0 => "Every hour".to_owned(),
+        minute => format!("Every hour at :{minute:02}"),
+    })
+}
+
+fn days(day: &str, weekday: &str) -> Option<String> {
     match (day, weekday) {
-        ("*", "*") => Some(format!("Every day at {time}")),
-        ("*", "1-5") => Some(format!("Monday to Friday at {time}")),
+        ("*", "*") => Some("Every day".to_owned()),
+        ("*", "1-5") => Some("Monday to Friday".to_owned()),
         ("*", weekday) => {
             let weekday = weekday.parse::<usize>().ok().filter(|day| *day <= 7)?;
-            Some(format!("Every {} at {time}", WEEKDAYS[weekday % 7]))
+            Some(format!("Every {}", WEEKDAYS[weekday % 7]))
         }
-        (day, "*") => {
-            let day: u32 = day.parse().ok()?;
-            Some(format!("Day {day} of every month at {time}"))
-        }
+        (day, "*") => Some(format!("Day {} of every month", day.parse::<u32>().ok()?)),
         _ => None,
     }
 }

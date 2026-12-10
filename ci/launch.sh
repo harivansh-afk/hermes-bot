@@ -18,7 +18,7 @@ trap 'rm -rf "$report" "$home"' EXIT
 # === 2. Seed a cache of CACHED_BOTS bots with CACHED_ROWS rows each ===
 cache="$home/Library/Caches/hermes-bot"
 mkdir -p "$cache/bots"
-printf 1 >"$cache/schema_version"
+printf 2 >"$cache/schema_version"
 jq -n --argjson bots "$CACHED_BOTS" '
   {selected: "bot-0", bots: [range($bots) | {profile: "bot-\(.)", name: "Bot \(.)",
     preview: "Cached preview \(.)", last_active_unix: 1796930000, stored_session: null, unread: false}]}' \
@@ -35,7 +35,10 @@ done
 # === 3. Launch until the first frame, RUNS times ===
 HOME="$home" HERMES_BOT_EXIT_AFTER_FIRST_FRAME=1 hyperfine -N --runs "$RUNS" --export-json "$report" "$binary" >/dev/null
 
-# === 4. Compare with the budgets ===
+# === 4. Fail when the app discarded the seeded cache ===
+test -s "$cache/roster.json"
+
+# === 5. Compare with the budgets ===
 jq --argjson max_ms "$MAX_MEDIAN_MS" --argjson max_rss "$MAX_RSS_MIB" --argjson max_bin "$MAX_BINARY_MIB" \
   --argjson binary_bytes "$(wc -c <"$binary")" '
   .results[0].measurements as $m

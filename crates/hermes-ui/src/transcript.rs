@@ -621,7 +621,8 @@ fn ask_choice(
         .line_height(px(tokens::LINE_HEIGHT_SUB))
         .font_weight(FontWeight::MEDIUM)
         .when(primary, |d| {
-            d.bg(rgb(palette.ink_solid)).text_color(rgb(palette.on_ink))
+            d.bg(rgb(palette.primary))
+                .text_color(rgb(palette.on_primary))
         })
         .when(!primary, |d| {
             d.bg(rgba(palette.control_fill))
@@ -938,5 +939,18 @@ fn text_view_style(appearance: Appearance) -> TextViewStyle {
         .with_link(rgb(palette.brand).into())
         .with_selection(rgba(palette.selection_bg).into())
         .with_code_background(rgba(palette.control_fill).into())
+        .with_inline_code(HighlightStyle::default())
+        .with_table(StyleRefinement::default().bg(transparent_black()))
+        .with_dark(appearance == Appearance::Dark)
         .with_border(rgba(palette.ink_15).into())
+        .with_paragraph_gap(rems(tokens::MARKDOWN_PARAGRAPH_GAP_REMS))
+        .with_heading(|level| {
+            let smallest = tokens::MARKDOWN_HEADINGS.len();
+            let (size, line_height) =
+                tokens::MARKDOWN_HEADINGS[usize::from(level).clamp(1, smallest) - 1];
+            StyleRefinement::default()
+                .text_size(px(size))
+                .line_height(px(line_height))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
 }

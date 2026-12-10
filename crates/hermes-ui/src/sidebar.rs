@@ -16,7 +16,7 @@ use crate::icon::{Icon, icon};
 use crate::tokens::{self, Appearance, Palette};
 
 pub type SelectBotHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
-pub(crate) type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 const SECONDS_PER_DAY: i64 = 86_400;
 const SECONDS_PER_HOUR: i64 = 3_600;
