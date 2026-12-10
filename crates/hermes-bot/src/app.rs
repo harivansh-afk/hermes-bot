@@ -79,6 +79,13 @@ pub fn open(config: Config, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
                     let _ = select.try_send(Input::Select(profile.to_owned()));
                 }));
                 let answer = ask.clone();
+                let interrupt = ask.clone();
+                view.set_on_interrupt(
+                    Rc::new(move |_, _| {
+                        let _ = interrupt.try_send(Input::Interrupt);
+                    }),
+                    cx,
+                );
                 view.set_on_answer(
                     Rc::new(move |prompt_id, choice, _, _| {
                         let _ = answer.try_send(Input::Answer {
@@ -262,7 +269,7 @@ fn restore_selected(client: &mut Client, cache: Option<&Cache>) {
     }
 }
 
-fn window_options() -> WindowOptions {
+pub fn window_options() -> WindowOptions {
     let size = size(px(tokens::WINDOW_WIDTH), px(tokens::WINDOW_HEIGHT));
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {

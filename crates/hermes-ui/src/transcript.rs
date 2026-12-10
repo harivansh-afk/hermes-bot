@@ -53,25 +53,33 @@ impl Transcript {
         };
         this.sync_text_views(cx);
         this.sync_follow_mode();
+        this.list_state.scroll_to_end();
         this
     }
 
     pub fn set_rows(&mut self, rows: &[Row], cx: &mut Context<Self>) {
         let old_len = self.rows.len();
         let old_count = self.item_count();
-        let same_prefix = old_len > 0
-            && rows.len() == old_len
-            && self.rows.iter().zip(rows.iter()).all(|(a, b)| a.id == b.id);
+        let common = self
+            .rows
+            .iter()
+            .zip(rows)
+            .take_while(|(old, new)| old.id == new.id)
+            .count();
         self.rows = rows.to_vec();
         self.sync_text_views(cx);
         let new_count = self.item_count();
-        if same_prefix && old_count == new_count {
+        if common == old_len && old_count == new_count {
             self.list_state
                 .remeasure_items(old_count.saturating_sub(1)..old_count);
         } else {
-            self.list_state.reset(new_count);
+            self.list_state
+                .splice(common..old_count, new_count - common);
         }
         self.sync_follow_mode();
+        if common == 0 {
+            self.list_state.scroll_to_end();
+        }
         cx.notify();
     }
 

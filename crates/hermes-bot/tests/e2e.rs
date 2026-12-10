@@ -18,6 +18,8 @@ use support::{POLL, STEP_TIMEOUT, counts, headless, open, screenshot, send, wait
 const HELLO: &str = "Hello from the end to end test.";
 const PRINTED: &str = "The command printed e2e.";
 const APPROVED: &str = "The approved command finished.";
+const STOPPED: &str =
+    "This last stream is stopped by the stop button long before it can reach its final word.";
 const STREAMED: &str =
     "This stream survives a dropped socket and still ends with every word in place.";
 
@@ -128,8 +130,23 @@ fn main() {
     .expect("window is open");
     screenshot(&mut cx, handle, "e2e.png");
 
+    send(&mut cx, handle, "stream and stop");
+    wait_until(&mut cx, handle, "the stop button", |window| {
+        shows(window, "stream and stop") && window.try_find("composer-stop").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| window.click("composer-stop", cx))
+        .expect("window is open");
+    wait_until(&mut cx, handle, "the stopped turn", |window| {
+        window.try_find("composer-stop").is_none() && window.try_find("composer-send").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(shows(window, "stream and stop"));
+        assert!(!shows(window, STOPPED));
+    })
+    .expect("window is open");
+
     let deadline = Instant::now() + STEP_TIMEOUT;
-    while !cached(&cache_dir, STREAMED) {
+    while !cached(&cache_dir, "stream and stop") {
         cx.run_until_parked();
         assert!(Instant::now() < deadline, "the cache was never written");
         thread::sleep(POLL);
@@ -146,10 +163,11 @@ fn main() {
         },
     );
     wait_until(&mut cx, offline, "the cached window", |window| {
-        window.try_find("roster-row-default").is_some() && shows(window, STREAMED)
+        window.try_find("roster-row-default").is_some() && shows(window, "stream and stop")
     });
     cx.update_window(offline, |_, window, _| {
-        assert_eq!(counts(window), (4, 4));
+        assert!(shows(window, STREAMED));
+        assert!(!shows(window, HELLO));
         assert!(window.try_find("link-banner").is_some());
     })
     .expect("window is open");

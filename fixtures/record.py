@@ -195,6 +195,11 @@ SCENARIOS = {
                 chunk_chars=3,
                 delay_per_chunk=0.08,
             ),
+            Text(
+                "This last stream is stopped by the stop button long before it can reach its final word.",
+                chunk_chars=2,
+                delay_per_chunk=0.1,
+            ),
         ],
         steps=DEFAULT_STEPS,
         extra_config="approvals:\n  mode: 'manual'\n",
