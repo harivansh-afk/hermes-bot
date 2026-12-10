@@ -4,22 +4,185 @@ import os
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import websockets
-from tests.fakes.fake_llm_provider import MODEL_ID, FakeLLMServer, Text, ToolCall, write_hermes_home
+from tests.fakes.fake_llm_provider import (
+    MODEL_ID,
+    Error,
+    FakeLLMServer,
+    Text,
+    ToolCall,
+    write_hermes_home,
+)
 
 TOKEN = "fixture-token"
 PROFILE = "default"
 TURN_TIMEOUT_SECONDS = 60
 
+
+@dataclass(frozen=True)
+class Submit:
+    text: str
+    submission_id: str
+
+
+@dataclass(frozen=True)
+class WaitEvent:
+    event_type: str
+
+
+@dataclass(frozen=True)
+class WaitTurnEnd:
+    turns: int = 1
+
+
+@dataclass(frozen=True)
+class AnswerApproval:
+    choice: str
+
+
+@dataclass(frozen=True)
+class AnswerClarify:
+    answer: str
+
+
+@dataclass(frozen=True)
+class Interrupt:
+    pass
+
+
+@dataclass(frozen=True)
+class Reconnect:
+    probe_stale_epoch: bool = False
+    probe_pre_resume_ms: int = 300
+
+
+@dataclass(frozen=True)
+class Transcript:
+    pass
+
+
+@dataclass(frozen=True)
+class Scenario:
+    provider: object
+    steps: list
+    extra_config: str = "approvals:\n  mode: 'off'\n"
+
+
+DEFAULT_STEPS = [
+    Submit("fixture prompt", "sub-1"),
+    WaitTurnEnd(),
+    Transcript(),
+]
+
 SCENARIOS = {
-    "text": [Text("Hello from the fixture provider. This reply has **markdown** and two sentences.")],
-    "reasoning": [Text("The answer is 4.", reasoning="Two plus two. Add them.")],
-    "tool": [
-        ToolCall("terminal", {"command": "echo fixture"}),
-        Text("The command printed fixture."),
-    ],
+    "text": Scenario(
+        provider=[Text("Hello from the fixture provider. This reply has **markdown** and two sentences.")],
+        steps=DEFAULT_STEPS,
+    ),
+    "reasoning": Scenario(
+        provider=[Text("The answer is 4.", reasoning="Two plus two. Add them.")],
+        steps=DEFAULT_STEPS,
+    ),
+    "tool": Scenario(
+        provider=[
+            ToolCall("terminal", {"command": "echo fixture"}),
+            Text("The command printed fixture."),
+        ],
+        steps=DEFAULT_STEPS,
+    ),
+    "approval": Scenario(
+        provider=[
+            ToolCall("terminal", {"command": "rm -rf /tmp/hermes-fixture-nonexistent"}),
+            Text("The approved command finished."),
+        ],
+        steps=[
+            Submit("run risky cleanup", "sub-1"),
+            WaitEvent("approval.request"),
+            AnswerApproval("once"),
+            WaitTurnEnd(),
+            Transcript(),
+        ],
+        extra_config="approvals:\n  mode: 'manual'\n",
+    ),
+    "clarify": Scenario(
+        provider=[
+            ToolCall(
+                "clarify",
+                {"questions": [{"question": "Which target?", "choices": ["macOS", "Linux"]}]},
+            ),
+            Text("Proceeding with macOS."),
+        ],
+        steps=[
+            Submit("build the app", "sub-1"),
+            WaitEvent("clarify.request"),
+            AnswerClarify("macOS"),
+            WaitTurnEnd(),
+            Transcript(),
+        ],
+    ),
+    "queue": Scenario(
+        provider=[
+            Text("First reply streaming slowly while a second prompt queues.", chunk_chars=4, delay_per_chunk=0.06),
+            Text("Second reply after queued prompt."),
+        ],
+        steps=[
+            Submit("first prompt", "sub-1"),
+            WaitEvent("message.delta"),
+            Submit("second queued prompt", "sub-2"),
+            WaitTurnEnd(turns=2),
+            Transcript(),
+        ],
+    ),
+    "interrupt": Scenario(
+        provider=[
+            Text(
+                "This slow stream will be interrupted before it can finish all of its tokens.",
+                chunk_chars=2,
+                delay_per_chunk=0.08,
+            ),
+        ],
+        steps=[
+            Submit("stream slowly", "sub-1"),
+            WaitEvent("message.delta"),
+            Interrupt(),
+            WaitTurnEnd(),
+            Transcript(),
+        ],
+    ),
+    "reconnect": Scenario(
+        provider=[
+            Text(
+                "Streaming across a socket disconnect and reconnect cleanly to the end.",
+                chunk_chars=3,
+                delay_per_chunk=0.08,
+            ),
+        ],
+        steps=[
+            Submit("stream across reconnect", "sub-1"),
+            WaitEvent("message.delta"),
+            Reconnect(probe_stale_epoch=True, probe_pre_resume_ms=300),
+            WaitTurnEnd(),
+            Transcript(),
+        ],
+    ),
+    "parallel_tools": Scenario(
+        provider=[
+            ToolCall(
+                "terminal",
+                {"command": "echo one"},
+                parallel=[("terminal", {"command": "echo two"})],
+            ),
+            Text("Both parallel commands finished."),
+        ],
+        steps=DEFAULT_STEPS,
+    ),
+    "error": Scenario(
+        provider=lambda _req: Error(status=400, message="scripted failure"),
+        steps=DEFAULT_STEPS,
+    ),
 }
 
 
@@ -28,13 +191,49 @@ class Recorder:
         self.socket = socket
         self.out = out
         self.next_id = 0
+        self.session_id = None
+        self.replay_epoch = None
+        self.session_epoch = None
+        self.last_seq = 0
+        self.execution_generation = 0
+        self.running = False
+        self.turns_ended = 0
+        self.last_event_by_type = {}
+        self.pre_resume_events = 0
 
     def write(self, direction, frame):
         self.out.write(json.dumps({"dir": direction, "frame": frame}, sort_keys=True) + "\n")
 
+    def observe(self, frame):
+        if frame.get("method") != "event":
+            return
+        params = frame.get("params", {})
+        etype = params.get("type")
+        payload = params.get("payload") or {}
+        if etype == "gateway.ready":
+            self.replay_epoch = payload.get("replay_epoch")
+        if params.get("session_id") and params.get("session_id") == self.session_id:
+            if isinstance(params.get("seq"), int):
+                self.last_seq = max(self.last_seq, params["seq"])
+            if params.get("replay_epoch"):
+                self.session_epoch = params["replay_epoch"]
+            if isinstance(params.get("execution_generation"), int):
+                self.execution_generation = params["execution_generation"]
+        if etype == "session.info":
+            if isinstance(payload.get("execution_generation"), int):
+                self.execution_generation = payload["execution_generation"]
+            r = payload.get("running")
+            if self.running and r is False:
+                self.turns_ended += 1
+            if isinstance(r, bool):
+                self.running = r
+        if etype:
+            self.last_event_by_type[etype] = params
+
     async def read(self):
         frame = json.loads(await self.socket.recv())
         self.write("in", frame)
+        self.observe(frame)
         return frame
 
     async def call(self, method, params):
@@ -47,17 +246,33 @@ class Recorder:
             if frame.get("id") == request["id"]:
                 return frame
 
-    async def until_turn_ends(self):
-        started = False
+    async def handshake(self, watermarks=None, session_epochs=None, session_profiles=None):
+        ready = await self.read()
+        payload = ready.get("params", {}).get("payload", {})
+        if payload.get("resumed_handshake") is True:
+            params = {
+                "capabilities": {"server_requests": True},
+                "watermarks": watermarks or {},
+            }
+            if session_epochs:
+                params["session_epochs"] = session_epochs
+            if session_profiles:
+                params["session_profiles"] = session_profiles
+            return await self.call("client.hello", params)
+        return await self.call("client.capabilities", {"server_requests": True})
+
+    async def wait_event(self, event_type):
+        if event_type in self.last_event_by_type:
+            return self.last_event_by_type[event_type]
         while True:
             frame = await asyncio.wait_for(self.read(), TURN_TIMEOUT_SECONDS)
             params = frame.get("params", {})
-            if params.get("type") != "session.info":
-                continue
-            running = params["payload"].get("running")
-            if started and running is False:
-                return
-            started = started or running is True
+            if frame.get("method") == "event" and params.get("type") == event_type:
+                return params
+
+    async def wait_turns(self, target_turns):
+        while self.turns_ended < target_turns:
+            await asyncio.wait_for(self.read(), TURN_TIMEOUT_SECONDS)
 
 
 def ready_port(server):
@@ -67,11 +282,107 @@ def ready_port(server):
     raise SystemExit("hermes exited before it was ready")
 
 
-async def record(port, out):
-    async with websockets.connect(f"ws://127.0.0.1:{port}/api/ws?token={TOKEN}", origin=None) as socket:
-        recorder = Recorder(socket, out)
-        await recorder.read()
-        await recorder.call("client.capabilities", {"server_requests": True})
+async def run_step(step, recorder, port):
+    if isinstance(step, Submit):
+        await recorder.call(
+            "prompt.submit",
+            {
+                "profile": PROFILE,
+                "session_id": recorder.session_id,
+                "text": step.text,
+                "submission_id": step.submission_id,
+            },
+        )
+    elif isinstance(step, WaitEvent):
+        await recorder.wait_event(step.event_type)
+    elif isinstance(step, AnswerApproval):
+        ev = recorder.last_event_by_type["approval.request"]
+        payload = ev["payload"]
+        gen = payload.get("execution_generation", recorder.execution_generation)
+        await recorder.call(
+            "approval.respond",
+            {
+                "profile": PROFILE,
+                "session_id": recorder.session_id,
+                "execution_generation": gen,
+                "prompt_id": payload["prompt_id"],
+                "choice": step.choice,
+            },
+        )
+    elif isinstance(step, AnswerClarify):
+        ev = recorder.last_event_by_type["clarify.request"]
+        payload = ev["payload"]
+        gen = payload.get("execution_generation", recorder.execution_generation)
+        await recorder.call(
+            "clarify.respond",
+            {
+                "session_id": recorder.session_id,
+                "execution_generation": gen,
+                "prompt_id": payload["prompt_id"],
+                "answer": step.answer,
+            },
+        )
+    elif isinstance(step, Interrupt):
+        await recorder.call(
+            "session.interrupt",
+            {
+                "profile": PROFILE,
+                "session_id": recorder.session_id,
+                "execution_generation": recorder.execution_generation,
+            },
+        )
+    elif isinstance(step, Reconnect):
+        await recorder.socket.close()
+        new_socket = await websockets.connect(
+            f"ws://127.0.0.1:{port}/api/ws?token={TOKEN}", origin=None
+        )
+        recorder.socket = new_socket
+        sid = recorder.session_id
+        watermarks = {sid: recorder.last_seq}
+        session_epochs = {sid: recorder.session_epoch} if recorder.session_epoch else None
+        session_profiles = {sid: PROFILE}
+        await recorder.handshake(watermarks, session_epochs, session_profiles)
+        if step.probe_stale_epoch:
+            await recorder.call(
+                "session.events.since",
+                {
+                    "profile": PROFILE,
+                    "session_id": sid,
+                    "last_seen": recorder.last_seq,
+                    "replay_epoch": "stale-epoch",
+                },
+            )
+        if step.probe_pre_resume_ms > 0:
+            try:
+                while True:
+                    await asyncio.wait_for(recorder.read(), step.probe_pre_resume_ms / 1000.0)
+                    recorder.pre_resume_events += 1
+            except TimeoutError:
+                pass
+        resumed = await recorder.call(
+            "session.resume",
+            {"profile": PROFILE, "session_id": sid, "display_projection": True},
+        )
+        res = resumed.get("result") or {}
+        if isinstance(res.get("execution_generation"), int):
+            recorder.execution_generation = res["execution_generation"]
+        if res.get("running") is False and recorder.running:
+            recorder.running = False
+            recorder.turns_ended += 1
+    elif isinstance(step, WaitTurnEnd):
+        await recorder.wait_turns(step.turns)
+    elif isinstance(step, Transcript):
+        await recorder.call(
+            "session.transcript",
+            {"profile": PROFILE, "session_id": recorder.session_id},
+        )
+
+
+async def record(port, out, scenario):
+    socket = await websockets.connect(f"ws://127.0.0.1:{port}/api/ws?token={TOKEN}", origin=None)
+    recorder = Recorder(socket, out)
+    try:
+        await recorder.handshake()
         await recorder.call("runtime.describe", {})
         await recorder.call("profiles.list", {})
         created = await recorder.call(
@@ -80,19 +391,25 @@ async def record(port, out):
         )
         if created["result"]["info"]["model"] != MODEL_ID:
             raise SystemExit("hermes is not using the fake provider")
-        session_id = created["result"]["session_id"]
-        await recorder.call(
-            "prompt.submit",
-            {"profile": PROFILE, "session_id": session_id, "text": "fixture prompt", "submission_id": "sub-1"},
-        )
-        await recorder.until_turn_ends()
-        await recorder.call("session.transcript", {"profile": PROFILE, "session_id": session_id})
+        recorder.session_id = created["result"]["session_id"]
+        recorder.session_epoch = created["result"].get("replay_epoch")
+        recorder.execution_generation = created["result"].get("execution_generation", 0)
+        for step in scenario.steps:
+            await run_step(step, recorder, port)
+    finally:
+        await recorder.socket.close()
+    return recorder
 
 
 def main():
-    scenario, out_path = sys.argv[1], Path(sys.argv[2])
-    with tempfile.TemporaryDirectory() as home, FakeLLMServer(SCENARIOS[scenario]) as provider:
-        hermes_home = write_hermes_home(Path(home) / ".hermes", provider.base_url, extra_config="approvals:\n  mode: 'off'\n")
+    name, out_path = sys.argv[1], Path(sys.argv[2])
+    scenario = SCENARIOS[name]
+    with tempfile.TemporaryDirectory() as home, FakeLLMServer(scenario.provider) as provider:
+        hermes_home = write_hermes_home(
+            Path(home) / ".hermes",
+            provider.base_url,
+            extra_config=scenario.extra_config,
+        )
         managed = Path(home) / "managed"
         managed.mkdir()
         env = os.environ | {
@@ -103,11 +420,16 @@ def main():
         }
         server = subprocess.Popen(
             [os.environ["HERMES_BIN"], "serve", "--host", "127.0.0.1", "--port", "0"],
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
         )
         try:
             with out_path.open("w") as out:
-                asyncio.run(record(ready_port(server), out))
+                recorder = asyncio.run(record(ready_port(server), out, scenario))
+            if name == "reconnect":
+                print(f"reconnect pre_resume_events={recorder.pre_resume_events}")
         finally:
             server.terminate()
             server.wait()

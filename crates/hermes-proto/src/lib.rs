@@ -1,9 +1,23 @@
+mod call;
+mod connection;
 mod event;
 mod frame;
 
+pub use call::{
+    ApprovalRespondParams, Call, ClarifyRespondParams, ClientCapabilitiesParams,
+    ClientCapabilitiesReply, ClientHelloParams, ClientHelloReply, OpenRequest, ProfileRow,
+    ProfileSessionSummary, ProfilesListReply, PromptResponseReply, PromptSubmitParams,
+    PromptSubmitReply, Reply, RuntimeDescribeReply, SessionCreateParams, SessionEventsSinceParams,
+    SessionEventsSinceReply, SessionHandleReply, SessionInterruptParams, SessionReplayEntry,
+    SessionResumeParams, SessionSnapshot, SessionTranscriptParams, SessionTranscriptReply,
+    SnapshotInfo, SnapshotPrompt, TranscriptRow, encode, encode_server_error, encode_server_result,
+};
+pub use connection::{CallId, ConnState, Connection, Input, Output, backoff_millis};
 pub use event::{
-    AgentStep, Envelope, Event, GatewayReady, MessageComplete, MessageDelta, MessageStart,
-    PendingPrompt, SessionInfo, ThinkingDelta, ToolComplete, ToolGenerating, ToolStart,
+    AgentPrint, AgentStep, ApprovalRequest, ClarifyRequest, Envelope, ErrorEvent, Event,
+    GatewayReady, MessageComplete, MessageDelta, MessageStart, PendingPrompt, PromptSettled,
+    SessionChange, SessionInfo, SessionReplayGap, SessionsChanged, StatusUpdate, ThinkingDelta,
+    ToolComplete, ToolGenerating, ToolStart,
 };
 pub use frame::{DecodeError, Inbound, RpcError, decode};
 pub use serde_json::Value as Json;

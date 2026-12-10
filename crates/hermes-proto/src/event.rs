@@ -24,6 +24,15 @@ pub enum Event {
     ToolGenerating(ToolGenerating),
     ToolStart(ToolStart),
     ToolComplete(ToolComplete),
+    ApprovalRequest(ApprovalRequest),
+    ApprovalSettled(PromptSettled),
+    ClarifyRequest(ClarifyRequest),
+    ClarifySettled(PromptSettled),
+    SessionReplayGap(SessionReplayGap),
+    SessionsChanged(SessionsChanged),
+    AgentPrint(AgentPrint),
+    StatusUpdate(StatusUpdate),
+    Error(ErrorEvent),
     Unknown(String),
 }
 
@@ -108,6 +117,83 @@ pub struct ToolComplete {
     pub inline_diff: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ApprovalRequest {
+    pub prompt_id: String,
+    pub execution_generation: u64,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub choices: Vec<String>,
+    pub timeout_s: Option<u64>,
+    pub edit: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ClarifyRequest {
+    pub prompt_id: String,
+    pub execution_generation: u64,
+    pub question: String,
+    #[serde(default)]
+    pub choices: Vec<String>,
+    #[serde(default)]
+    pub multi_select: bool,
+    pub timeout_s: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PromptSettled {
+    pub prompt_id: String,
+    pub execution_generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SessionReplayGap {
+    pub latest_seq: Option<u64>,
+    pub replay_epoch: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SessionsChanged {
+    pub broadcast_id: Option<String>,
+    #[serde(default)]
+    pub profiles: Vec<String>,
+    #[serde(default)]
+    pub changes: Vec<SessionChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SessionChange {
+    pub profile: String,
+    #[serde(default)]
+    pub session_ids: Vec<String>,
+    #[serde(default)]
+    pub full_refresh: bool,
+    #[serde(default)]
+    pub tree_changed: bool,
+    pub seq: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AgentPrint {
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct StatusUpdate {
+    pub kind: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ErrorEvent {
+    pub message: String,
+    pub code: Option<String>,
+    pub error_surface: Option<Value>,
+}
+
 #[derive(Deserialize)]
 struct RawEnvelope {
     #[serde(rename = "type")]
@@ -148,6 +234,15 @@ impl Event {
             "tool.generating" => Self::ToolGenerating(typed(payload)?),
             "tool.start" => Self::ToolStart(typed(payload)?),
             "tool.complete" => Self::ToolComplete(typed(payload)?),
+            "approval.request" => Self::ApprovalRequest(typed(payload)?),
+            "approval.settled" => Self::ApprovalSettled(typed(payload)?),
+            "clarify.request" => Self::ClarifyRequest(typed(payload)?),
+            "clarify.settled" => Self::ClarifySettled(typed(payload)?),
+            "session.replay_gap" => Self::SessionReplayGap(typed(payload)?),
+            "sessions.changed" => Self::SessionsChanged(typed(payload)?),
+            "agent.print" => Self::AgentPrint(typed(payload)?),
+            "status.update" => Self::StatusUpdate(typed(payload)?),
+            "error" => Self::Error(typed(payload)?),
             _ => Self::Unknown(kind),
         })
     }
