@@ -1,0 +1,454 @@
+use std::collections::{HashMap, HashSet};
+
+use gpui_kit::{
+    base::{Scrollbar, TextView, TextViewState, TextViewStyle},
+    prelude::FluentBuilder as _,
+    *,
+};
+use hermes_core::{Row, RowBody, RowId, ToolCall, ToolOutcome};
+
+use crate::tokens::{self, Appearance, Palette};
+
+const SECONDS_PER_MINUTE: u64 = 60;
+
+pub struct Transcript {
+    rows: Vec<Row>,
+    appearance: Appearance,
+    list_state: ListState,
+    expanded_tools: HashSet<RowId>,
+    expanded_reasoning: HashSet<RowId>,
+    text_views: HashMap<RowId, Entity<TextViewState>>,
+}
+
+impl Transcript {
+    pub fn new(rows: &[Row], appearance: Appearance, cx: &mut Context<Self>) -> Self {
+        let list_state = ListState::new(
+            rows.len(),
+            ListAlignment::Top,
+            px(tokens::TRANSCRIPT_OVERDRAW),
+        )
+        .measure_all();
+        let mut this = Self {
+            rows: rows.to_vec(),
+            appearance,
+            list_state,
+            expanded_tools: HashSet::new(),
+            expanded_reasoning: HashSet::new(),
+            text_views: HashMap::new(),
+        };
+        this.sync_text_views(cx);
+        this.sync_follow_mode();
+        this
+    }
+
+    pub fn set_rows(&mut self, rows: &[Row], cx: &mut Context<Self>) {
+        let old_len = self.rows.len();
+        let same_prefix = old_len > 0
+            && rows.len() == old_len
+            && self.rows.iter().zip(rows.iter()).all(|(a, b)| a.id == b.id);
+        self.rows = rows.to_vec();
+        self.sync_text_views(cx);
+        if same_prefix {
+            self.list_state
+                .remeasure_items(old_len.saturating_sub(1)..old_len);
+        } else {
+            self.list_state.reset(self.rows.len());
+        }
+        self.sync_follow_mode();
+        cx.notify();
+    }
+
+    pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        if self.appearance == appearance {
+            return;
+        }
+        self.appearance = appearance;
+        cx.notify();
+    }
+
+    pub fn list_state(&self) -> &ListState {
+        &self.list_state
+    }
+
+    fn sync_text_views(&mut self, cx: &mut Context<Self>) {
+        let mut live_ids = HashSet::new();
+        for row in &self.rows {
+            if let RowBody::Assistant { text, .. } = &row.body {
+                live_ids.insert(row.id);
+                if let Some(state) = self.text_views.get(&row.id) {
+                    state.update(cx, |state, cx| state.set_text(text, cx));
+                } else {
+                    let state = cx.new(|cx| TextViewState::markdown(text, cx));
+                    self.text_views.insert(row.id, state);
+                }
+            }
+        }
+        self.text_views.retain(|id, _| live_ids.contains(id));
+    }
+
+    fn sync_follow_mode(&self) {
+        let streaming = matches!(
+            self.rows.last().map(|row| &row.body),
+            Some(RowBody::Assistant {
+                streaming: true,
+                ..
+            })
+        );
+        if streaming {
+            self.list_state.set_follow_mode(FollowMode::Tail);
+            self.list_state.scroll_to_end();
+        } else {
+            self.list_state.set_follow_mode(FollowMode::Normal);
+        }
+    }
+
+    fn toggle_tools(&mut self, id: RowId, index: usize, cx: &mut Context<Self>) {
+        if !self.expanded_tools.remove(&id) {
+            self.expanded_tools.insert(id);
+        }
+        self.list_state.remeasure_items(index..index + 1);
+        cx.notify();
+    }
+
+    fn toggle_reasoning(&mut self, id: RowId, index: usize, cx: &mut Context<Self>) {
+        if !self.expanded_reasoning.remove(&id) {
+            self.expanded_reasoning.insert(id);
+        }
+        self.list_state.remeasure_items(index..index + 1);
+        cx.notify();
+    }
+
+    fn render_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let palette = tokens::palette(self.appearance);
+        let row = &self.rows[index];
+        let body = match &row.body {
+            RowBody::User { text, .. } => render_user_row(text, palette).into_any_element(),
+            RowBody::Reasoning { text } => {
+                let expanded = self.expanded_reasoning.contains(&row.id);
+                render_reasoning_row(row.id, index, text, expanded, palette, cx).into_any_element()
+            }
+            RowBody::Tools { calls } => {
+                let expanded = self.expanded_tools.contains(&row.id);
+                render_tools_row(row.id, index, calls, expanded, palette, cx).into_any_element()
+            }
+            RowBody::Assistant { .. } => {
+                let state = self
+                    .text_views
+                    .get(&row.id)
+                    .expect("assistant row has a TextViewState");
+                render_assistant_row(state, self.appearance, palette).into_any_element()
+            }
+        };
+
+        div()
+            .id(("transcript-item", index))
+            .w_full()
+            .when(index > 0, |d| d.pt(px(tokens::TRANSCRIPT_ROW_GAP)))
+            .child(body)
+            .into_any_element()
+    }
+}
+
+impl Render for Transcript {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = tokens::palette(self.appearance);
+        let entity = cx.entity();
+        let list_element = list(self.list_state.clone(), move |index, _window, cx| {
+            entity.update(cx, |this, cx| this.render_row(index, cx))
+        })
+        .size_full()
+        .px(px(tokens::TRANSCRIPT_PAD_X))
+        .pt(px(tokens::TRANSCRIPT_PAD_TOP))
+        .pb(px(tokens::TRANSCRIPT_PAD_BOTTOM));
+
+        let scrollbar = Scrollbar::vertical(&self.list_state).styles(|styles| {
+            styles
+                .track(|track| track.width(px(tokens::SCROLLBAR_TRACK_WIDTH)))
+                .thumb(|thumb| {
+                    thumb
+                        .bg(rgba(palette.scrollbar_thumb))
+                        .width(px(tokens::SCROLLBAR_THUMB_WIDTH))
+                        .inset(px(tokens::SCROLLBAR_THUMB_INSET))
+                        .radius(px(tokens::SCROLLBAR_THUMB_RADIUS))
+                })
+        });
+
+        div()
+            .id("transcript")
+            .test_support()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(list_element)
+            .child(scrollbar)
+    }
+}
+
+fn render_user_row(text: &str, palette: Palette) -> impl IntoElement {
+    let radius = if text.contains('\n') {
+        tokens::BUBBLE_RADIUS
+    } else {
+        tokens::BUBBLE_RADIUS_SINGLE
+    };
+    div().w_full().flex().flex_row().justify_end().child(
+        div()
+            .id("transcript-user")
+            .test_support()
+            .role(Role::Group)
+            .aria_label(text.to_owned())
+            .max_w(px(tokens::BUBBLE_MAX_WIDTH))
+            .rounded(px(radius))
+            .bg(rgb(palette.bubble_user))
+            .px(px(tokens::BUBBLE_PAD_X))
+            .py(px(tokens::BUBBLE_PAD_Y))
+            .text_size(px(tokens::FONT_SIZE_BODY))
+            .line_height(px(tokens::LINE_HEIGHT_BODY))
+            .text_color(rgb(palette.on_bubble))
+            .child(text.to_owned()),
+    )
+}
+
+fn render_assistant_row(
+    state: &Entity<TextViewState>,
+    appearance: Appearance,
+    palette: Palette,
+) -> impl IntoElement {
+    div().w_full().flex().flex_row().justify_start().child(
+        div()
+            .id("transcript-assistant")
+            .test_support()
+            .max_w(px(tokens::BUBBLE_MAX_WIDTH))
+            .rounded(px(tokens::BUBBLE_RADIUS))
+            .bg(rgb(palette.bubble_bot))
+            .px(px(tokens::BUBBLE_PAD_X))
+            .py(px(tokens::BUBBLE_PAD_Y))
+            .text_size(px(tokens::FONT_SIZE_BODY))
+            .line_height(px(tokens::LINE_HEIGHT_BODY))
+            .text_color(rgb(palette.ink))
+            .child(TextView::new(state).style(text_view_style(appearance))),
+    )
+}
+
+fn render_reasoning_row(
+    id: RowId,
+    index: usize,
+    text: &str,
+    expanded: bool,
+    palette: Palette,
+    cx: &mut Context<Transcript>,
+) -> impl IntoElement {
+    let indicator = if expanded { "▾" } else { "▸" };
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(tokens::FOLD_ROW_GAP))
+        .child(
+            div()
+                .id("transcript-reasoning")
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Reasoning")
+                .aria_expanded(expanded)
+                .cursor_pointer()
+                .rounded(px(tokens::FOLD_ROW_RADIUS))
+                .px(px(tokens::FOLD_ROW_PAD_X))
+                .py(px(tokens::FOLD_ROW_PAD_Y))
+                .bg(rgba(palette.control_fill))
+                .hover(|s| s.bg(rgba(palette.hover)))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(tokens::FOLD_ROW_GAP))
+                .text_size(px(tokens::FONT_SIZE_SUB))
+                .line_height(px(tokens::LINE_HEIGHT_SUB))
+                .text_color(rgba(palette.ink_60))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_reasoning(id, index, cx)))
+                .child(indicator)
+                .child("Reasoning"),
+        )
+        .when(expanded, |d| {
+            d.child(
+                div()
+                    .id("transcript-reasoning-body")
+                    .test_support()
+                    .max_w(px(tokens::BUBBLE_MAX_WIDTH))
+                    .ml(px(tokens::FOLD_DETAIL_INDENT))
+                    .rounded(px(tokens::FOLD_ROW_RADIUS))
+                    .px(px(tokens::FOLD_ROW_PAD_X))
+                    .py(px(tokens::FOLD_ROW_PAD_Y))
+                    .border(px(tokens::SUBTLE_BORDER))
+                    .border_color(rgba(palette.ink_10))
+                    .text_size(px(tokens::FONT_SIZE_SUB))
+                    .line_height(px(tokens::LINE_HEIGHT_SUB))
+                    .text_color(rgba(palette.ink_60))
+                    .child(text.to_owned()),
+            )
+        })
+}
+
+fn render_tools_row(
+    id: RowId,
+    index: usize,
+    calls: &[ToolCall],
+    expanded: bool,
+    palette: Palette,
+    cx: &mut Context<Transcript>,
+) -> impl IntoElement {
+    let title = tools_title(calls);
+    let summary = tools_summary(calls);
+    let indicator = if expanded { "▾" } else { "▸" };
+    let expanded_calls = expanded.then(|| {
+        calls
+            .iter()
+            .map(|call| render_tool_call(call, palette))
+            .collect::<Vec<_>>()
+    });
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(tokens::FOLD_ROW_GAP))
+        .child(
+            div()
+                .id("transcript-tools")
+                .test_support()
+                .role(Role::Button)
+                .aria_label(title.clone())
+                .aria_expanded(expanded)
+                .cursor_pointer()
+                .rounded(px(tokens::FOLD_ROW_RADIUS))
+                .px(px(tokens::FOLD_ROW_PAD_X))
+                .py(px(tokens::FOLD_ROW_PAD_Y))
+                .bg(rgba(palette.control_fill))
+                .hover(|s| s.bg(rgba(palette.hover)))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(tokens::FOLD_ROW_GAP))
+                .text_size(px(tokens::FONT_SIZE_SUB))
+                .line_height(px(tokens::LINE_HEIGHT_SUB))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_tools(id, index, cx)))
+                .child(div().text_color(rgba(palette.ink_40)).child(indicator))
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(palette.ink))
+                        .child(title),
+                )
+                .when(!summary.is_empty(), |d| {
+                    d.child(div().text_color(rgba(palette.ink_40)).child(summary))
+                }),
+        )
+        .when_some(expanded_calls, |d, items| {
+            d.child(
+                div()
+                    .id("transcript-tools-list")
+                    .test_support()
+                    .ml(px(tokens::FOLD_DETAIL_INDENT))
+                    .flex()
+                    .flex_col()
+                    .gap(px(tokens::FOLD_CALL_GAP))
+                    .children(items),
+            )
+        })
+}
+
+fn render_tool_call(call: &ToolCall, palette: Palette) -> impl IntoElement {
+    let (dot_color, detail) = match call.outcome {
+        ToolOutcome::Running => (palette.brand, "running".to_owned()),
+        ToolOutcome::Succeeded { seconds } => (palette.success, format_seconds(seconds)),
+        ToolOutcome::Failed { seconds } => (
+            palette.danger,
+            format!("failed · {}", format_seconds(seconds)),
+        ),
+    };
+    div()
+        .id("transcript-tool-call")
+        .test_support()
+        .role(Role::ListItem)
+        .aria_label(call.name.clone())
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(tokens::FOLD_ROW_GAP))
+        .text_size(px(tokens::FONT_SIZE_SUB))
+        .line_height(px(tokens::LINE_HEIGHT_SUB))
+        .child(
+            div()
+                .w(px(tokens::STATUS_DOT_SIZE))
+                .h(px(tokens::STATUS_DOT_SIZE))
+                .rounded_full()
+                .flex_shrink_0()
+                .bg(rgb(dot_color)),
+        )
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(palette.ink))
+                .child(call.name.clone()),
+        )
+        .when(!call.context.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_color(rgba(palette.ink_60))
+                    .child(call.context.clone()),
+            )
+        })
+        .child(div().text_color(rgba(palette.ink_40)).child(detail))
+}
+
+fn tools_title(calls: &[ToolCall]) -> String {
+    match calls.last() {
+        Some(call) => call.name.clone(),
+        None => "Tools".to_owned(),
+    }
+}
+
+fn tools_summary(calls: &[ToolCall]) -> String {
+    if calls.is_empty() {
+        return String::new();
+    }
+    if calls
+        .iter()
+        .any(|call| matches!(call.outcome, ToolOutcome::Running))
+    {
+        return "Running".to_owned();
+    }
+    let total: f64 = calls
+        .iter()
+        .map(|call| match call.outcome {
+            ToolOutcome::Running => 0.0,
+            ToolOutcome::Succeeded { seconds } | ToolOutcome::Failed { seconds } => seconds,
+        })
+        .sum();
+    format!("Worked for {}", format_seconds(total))
+}
+
+fn format_seconds(seconds: f64) -> String {
+    let whole = seconds.round().max(0.0) as u64;
+    if whole >= SECONDS_PER_MINUTE {
+        let mins = whole / SECONDS_PER_MINUTE;
+        let rem = whole % SECONDS_PER_MINUTE;
+        return format!("{mins}m {rem}s");
+    }
+    if seconds < 1.0 && seconds > 0.0 {
+        return format!("{:.0}ms", seconds * 1000.0);
+    }
+    format!("{whole}s")
+}
+
+fn text_view_style(appearance: Appearance) -> TextViewStyle {
+    let palette = tokens::palette(appearance);
+    TextViewStyle::default()
+        .with_foreground(rgb(palette.ink).into())
+        .with_muted_foreground(rgba(palette.ink_60).into())
+        .with_link(rgb(palette.brand).into())
+        .with_selection(rgba(palette.selection_bg).into())
+        .with_code_background(rgba(palette.control_fill).into())
+        .with_border(rgba(palette.ink_15).into())
+}

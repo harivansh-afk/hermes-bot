@@ -1,11 +1,15 @@
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::*;
-use hermes_avatar::{Color, Identity, Shape, State, pose, still};
-use hermes_ui::{Avatar, Shell};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::future::Future as _;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
+
+use gpui_kit::{test::TestWindowExt as _, *};
+use hermes_avatar::{Color, Identity, Shape, State, pose, still};
+use hermes_core::{Activity, Attention, BotSummary, Link, Session};
+use hermes_proto::{Envelope, Event, Inbound, Json, MessageComplete, MessageDelta, decode};
+use hermes_ui::{Appearance, Avatar, BotWindow, Shell, WindowState};
 
 const BG_HEX: u32 = 0xf9f8f7;
 const BG_RGBA: [u8; 4] = [0xf9, 0xf8, 0xf7, 0xff];
@@ -17,6 +21,9 @@ const LARGE_SIZE: f32 = 128.0;
 const LARGE_GAP: f32 = 12.0;
 const SAMPLE_T: f32 = 0.35;
 const SCALE_2X: f32 = 2.0;
+const NOW_UNIX: i64 = 1_796_930_000;
+
+const TOOL_RECORDING: &str = include_str!("../../../fixtures/tool.jsonl");
 
 struct AvatarSheet;
 
@@ -72,7 +79,7 @@ fn open_window_sync<V: Render + 'static>(
     w: f32,
     h: f32,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
-) -> AnyWindowHandle {
+) -> (AnyWindowHandle, Entity<V>) {
     let opening = cx.update(|cx| {
         gpui_kit::open_window(
             WindowOptions {
@@ -96,12 +103,138 @@ fn open_window_sync<V: Render + 'static>(
     else {
         panic!("window did not open");
     };
-    let (handle, _) = opened.unwrap();
-    handle
+    opened.unwrap()
+}
+
+fn replay_tool_session() -> Session {
+    let mut session = Session::default();
+    for line in TOOL_RECORDING.lines() {
+        let value: Json = serde_json::from_str(line).expect("recording line is JSON");
+        let frame = &value["frame"];
+        if value["dir"] == "out" {
+            if frame["method"] == "prompt.submit" {
+                let id = frame["params"]["submission_id"].as_str().unwrap();
+                let text = frame["params"]["text"].as_str().unwrap();
+                session.submitted(id, text);
+            }
+            continue;
+        }
+        if let Inbound::Event(envelope) = decode(&frame.to_string()).expect("frame decodes")
+            && envelope.seq.is_some()
+        {
+            session.apply(&envelope);
+        }
+    }
+    session
+}
+
+fn five_bots() -> Vec<BotSummary> {
+    vec![
+        BotSummary {
+            profile: "kenny".to_owned(),
+            name: "Kenny".to_owned(),
+            preview: "The command printed fixture.".to_owned(),
+            last_active_unix: Some(NOW_UNIX - 120),
+            activity: Activity::Idle,
+            attention: Attention::None,
+            pinned: true,
+            section: None,
+        },
+        BotSummary {
+            profile: "ada".to_owned(),
+            name: "Ada".to_owned(),
+            preview: "Drafted the release checklist for Friday".to_owned(),
+            last_active_unix: Some(NOW_UNIX - 600),
+            activity: Activity::Working {
+                tool: "terminal".to_owned(),
+            },
+            attention: Attention::Unread,
+            pinned: false,
+            section: None,
+        },
+        BotSummary {
+            profile: "tyler".to_owned(),
+            name: "Tyler".to_owned(),
+            preview: "Waiting on your approval to deploy".to_owned(),
+            last_active_unix: Some(NOW_UNIX - 3_600),
+            activity: Activity::Thinking {
+                status: "analyzing".to_owned(),
+            },
+            attention: Attention::NeedsAnswer,
+            pinned: false,
+            section: None,
+        },
+        BotSummary {
+            profile: "jenny".to_owned(),
+            name: "Jenny".to_owned(),
+            preview: "Morning briefing is scheduled for 8 AM".to_owned(),
+            last_active_unix: Some(NOW_UNIX - 86_400),
+            activity: Activity::Streaming,
+            attention: Attention::None,
+            pinned: false,
+            section: None,
+        },
+        BotSummary {
+            profile: "milo".to_owned(),
+            name: "Milo".to_owned(),
+            preview: "Cleaned up the staging bucket".to_owned(),
+            last_active_unix: Some(NOW_UNIX - 259_200),
+            activity: Activity::Idle,
+            attention: Attention::None,
+            pinned: false,
+            section: None,
+        },
+    ]
+}
+
+fn streaming_overflow_session() -> Session {
+    let mut session = Session::default();
+    let mut seq = 0u64;
+    for turn in 0..18 {
+        session.submitted(
+            &format!("sub-{turn}"),
+            &format!("Turn {turn}: explain how the scheduler handles backpressure."),
+        );
+        seq += 1;
+        session.apply(&Envelope {
+            replay_epoch: Some("epoch-1".to_owned()),
+            seq: Some(seq),
+            session_id: Some("s1".to_owned()),
+            execution_generation: Some(1),
+            admission_id: None,
+            event: Event::MessageDelta(MessageDelta {
+                turn_id: format!("t-{turn}"),
+                segment: 0,
+                offset: 0,
+                text: format!(
+                    "Reply {turn}: each queue is bounded and applies pressure upstream before memory grows."
+                ),
+            }),
+        });
+        if turn < 17 {
+            seq += 1;
+            session.apply(&Envelope {
+                replay_epoch: Some("epoch-1".to_owned()),
+                seq: Some(seq),
+                session_id: Some("s1".to_owned()),
+                execution_generation: Some(1),
+                admission_id: None,
+                event: Event::MessageComplete(MessageComplete {
+                    text: format!(
+                        "Reply {turn}: each queue is bounded and applies pressure upstream before memory grows."
+                    ),
+                    reasoning: None,
+                    status: "complete".to_owned(),
+                    outcome: "completed".to_owned(),
+                }),
+            });
+        }
+    }
+    session
 }
 
 fn render_shell(cx: &mut HeadlessAppContext) {
-    let handle = open_window_sync(cx, 320.0, 200.0, |_, cx| cx.new(|_| Shell));
+    let (handle, _) = open_window_sync(cx, 320.0, 200.0, |_, cx| cx.new(|_| Shell));
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
     let shot = cx.capture_screenshot(handle).unwrap();
@@ -120,7 +253,7 @@ fn render_avatars(cx: &mut HeadlessAppContext) {
     let w = PAD * 2.0 + grid_w;
     let h = PAD * 2.0 + grid_h + SECTION_GAP + LARGE_SIZE;
 
-    let handle = open_window_sync(cx, w, h, |_, cx| cx.new(|_| AvatarSheet));
+    let (handle, _) = open_window_sync(cx, w, h, |_, cx| cx.new(|_| AvatarSheet));
     cx.simulate_window_scale_factor_change(handle, SCALE_2X);
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
@@ -161,6 +294,221 @@ fn render_avatars(cx: &mut HeadlessAppContext) {
     println!("{}", path.display());
 }
 
+fn assert_layout_and_roster(window: &mut Window, bots: &[BotSummary], selected: &str) {
+    let sidebar_bounds = window.find("sidebar").bounds();
+    assert_eq!(sidebar_bounds.size.width, px(280.0));
+
+    let search_bounds = window.find("sidebar-search").bounds();
+    assert_eq!(search_bounds.size.height, px(32.0));
+
+    let mut row_bounds = Vec::new();
+    for bot in bots {
+        let row_id = format!("roster-row-{}", bot.profile);
+        let row = window.find(row_id.clone());
+        assert_eq!(row.bounds().size.height, px(52.0));
+        assert_eq!(row.selected(), Some(bot.profile == selected));
+
+        let avatar = window.within(row_id.clone()).find("roster-avatar");
+        assert_eq!(avatar.bounds().size.width, px(36.0));
+        assert_eq!(avatar.bounds().size.height, px(36.0));
+        assert_eq!(avatar.bounds().origin.x - row.bounds().origin.x, px(8.0));
+        assert_eq!(avatar.bounds().origin.y - row.bounds().origin.y, px(8.0));
+
+        let unread = window.within(row_id).try_find("roster-unread");
+        match bot.attention {
+            Attention::None => assert!(unread.is_none()),
+            Attention::Unread | Attention::NeedsAnswer => assert!(unread.is_some()),
+        }
+        row_bounds.push(row.bounds());
+    }
+
+    for pair in row_bounds.windows(2) {
+        let gap = pair[1].origin.y - (pair[0].origin.y + pair[0].size.height);
+        assert_eq!(gap, px(4.0));
+    }
+}
+
+fn assert_transcript_tools_and_banner(window: &mut Window, view: &Entity<BotWindow>, cx: &mut App) {
+    assert_eq!(window.find_all("transcript-user").len(), 1);
+    assert_eq!(window.find_all("transcript-tools").len(), 1);
+    assert_eq!(window.find_all("transcript-assistant").len(), 1);
+
+    assert_eq!(window.find("transcript-tools").expanded(), Some(false));
+    assert!(window.find_all("transcript-tool-call").is_empty());
+
+    window.click("transcript-tools", cx);
+    assert_eq!(window.find("transcript-tools").expanded(), Some(true));
+    let calls = window.find_all("transcript-tool-call");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].label(), Some("terminal"));
+
+    assert!(window.try_find("link-banner").is_none());
+    view.update(cx, |this, cx| this.set_link(Link::Connecting, cx));
+    window.render_frame(cx);
+    assert!(window.try_find("link-banner").is_some());
+
+    view.update(cx, |this, cx| this.set_link(Link::Offline, cx));
+    window.render_frame(cx);
+    assert!(window.try_find("link-banner").is_some());
+
+    view.update(cx, |this, cx| this.set_link(Link::Online, cx));
+    window.render_frame(cx);
+    assert!(window.try_find("link-banner").is_none());
+}
+
+fn assert_composer_submit(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    sent: &Rc<RefCell<Vec<String>>>,
+) {
+    cx.update_window(handle, |_, window, cx| {
+        window.click("composer-input", cx);
+        assert_eq!(window.find("composer-input").focused(), Some(true));
+        window.input("Ship the release", cx);
+        assert_eq!(
+            window.find("composer-input").value(),
+            Some("Ship the release")
+        );
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(sent.borrow().as_slice(), ["Ship the release"]);
+}
+
+fn render_window_and_assert(cx: &mut HeadlessAppContext) {
+    let session = replay_tool_session();
+    let bots = five_bots();
+    let sent: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let sent_capture = sent.clone();
+    let initial_bots = bots.clone();
+    let initial_rows = session.rows().to_vec();
+
+    let (handle, view) = open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
+        cx.new(|cx| {
+            BotWindow::new(
+                WindowState {
+                    bots: initial_bots,
+                    selected: Some("kenny".to_owned()),
+                    rows: initial_rows,
+                    link: Link::Online,
+                    appearance: Appearance::Light,
+                    now_unix: NOW_UNIX,
+                    avatar_t: SAMPLE_T,
+                },
+                move |text, _, _| sent_capture.borrow_mut().push(text),
+                window,
+                cx,
+            )
+        })
+    });
+
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    let light_shot = cx.capture_screenshot(handle).unwrap();
+    let light_path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("window.png");
+    light_shot.save(&light_path).unwrap();
+    println!("{}", light_path.display());
+
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| this.set_appearance(Appearance::Dark, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let dark_shot = cx.capture_screenshot(handle).unwrap();
+    let dark_path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("window-dark.png");
+    dark_shot.save(&dark_path).unwrap();
+    println!("{}", dark_path.display());
+
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| this.set_appearance(Appearance::Light, cx));
+        window.render_frame(cx);
+        assert_layout_and_roster(window, &bots, "kenny");
+        assert_transcript_tools_and_banner(window, &view, cx);
+    })
+    .unwrap();
+
+    assert_composer_submit(cx, handle, &sent);
+}
+
+fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
+    let bots = vec![
+        BotSummary {
+            profile: "rest-bot".to_owned(),
+            name: "Rest".to_owned(),
+            preview: "Plain".to_owned(),
+            last_active_unix: None,
+            activity: Activity::Idle,
+            attention: Attention::None,
+            pinned: false,
+            section: None,
+        },
+        BotSummary {
+            profile: "sec-bot".to_owned(),
+            name: "Section Bot".to_owned(),
+            preview: "In section".to_owned(),
+            last_active_unix: None,
+            activity: Activity::Idle,
+            attention: Attention::None,
+            pinned: false,
+            section: Some("Work".to_owned()),
+        },
+        BotSummary {
+            profile: "pin-bot".to_owned(),
+            name: "Pinned".to_owned(),
+            preview: "Pinned".to_owned(),
+            last_active_unix: None,
+            activity: Activity::Idle,
+            attention: Attention::None,
+            pinned: true,
+            section: None,
+        },
+    ];
+    let streaming = streaming_overflow_session();
+    let rows = streaming.rows().to_vec();
+
+    let (handle, view) = open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
+        cx.new(|cx| {
+            BotWindow::new(
+                WindowState {
+                    bots,
+                    selected: Some("pin-bot".to_owned()),
+                    rows,
+                    link: Link::Online,
+                    appearance: Appearance::Light,
+                    now_unix: NOW_UNIX,
+                    avatar_t: SAMPLE_T,
+                },
+                |_, _, _| {},
+                window,
+                cx,
+            )
+        })
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        let pin_y = window.find("roster-row-pin-bot").bounds().origin.y;
+        let sec_header_y = window.find("roster-section-Work").bounds().origin.y;
+        let sec_y = window.find("roster-row-sec-bot").bounds().origin.y;
+        let rest_y = window.find("roster-row-rest-bot").bounds().origin.y;
+        assert!(pin_y < sec_header_y);
+        assert!(sec_header_y < sec_y);
+        assert!(sec_y < rest_y);
+
+        let scrolled_to_end = view
+            .read(cx)
+            .transcript()
+            .read(cx)
+            .list_state()
+            .is_scrolled_to_end();
+        assert_eq!(scrolled_to_end, Some(true));
+    })
+    .unwrap();
+}
+
 fn main() {
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
@@ -170,4 +518,6 @@ fn main() {
     cx.update(gpui_kit::init);
     render_shell(&mut cx);
     render_avatars(&mut cx);
+    render_window_and_assert(&mut cx);
+    assert_roster_ordering_and_streaming_tail(&mut cx);
 }

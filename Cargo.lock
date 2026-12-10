@@ -3344,6 +3344,8 @@ dependencies = [
  "gpui-kit",
  "hermes-avatar",
  "hermes-core",
+ "hermes-proto",
+ "serde_json",
 ]
 
 [[package]]
