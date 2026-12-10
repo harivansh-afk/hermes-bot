@@ -35,9 +35,10 @@ fn main() {
     let setup = setup(
         &cache_dir,
         std::process::id().into(),
+        || None,
         &Rc::new(Cell::new(false)),
     );
-    let opening = cx.update(|cx| hermes_bot::open(Some(endpoint), setup, cx));
+    let opening = cx.update(|cx| hermes_bot::open(endpoint, setup, cx));
     let handle = opened(&mut cx, opening);
     wait_until(&mut cx, handle, "the hosted roster", |window| {
         window.try_find("link-banner").is_none()

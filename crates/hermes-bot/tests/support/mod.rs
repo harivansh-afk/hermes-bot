@@ -23,7 +23,12 @@ pub(crate) fn headless() -> HeadlessAppContext {
     cx
 }
 
-pub(crate) fn setup(cache_dir: &Path, seed: u64, forgotten: &Rc<Cell<bool>>) -> Setup {
+pub(crate) fn setup(
+    cache_dir: &Path,
+    seed: u64,
+    recall: impl Fn() -> Option<Endpoint> + Send + Sync + 'static,
+    forgotten: &Rc<Cell<bool>>,
+) -> Setup {
     let forgotten = forgotten.clone();
     Setup {
         cache_dir: cache_dir.to_owned(),
@@ -32,6 +37,7 @@ pub(crate) fn setup(cache_dir: &Path, seed: u64, forgotten: &Rc<Cell<bool>>) -> 
             remember: Rc::new(|server, token| {
                 Endpoint::new(server, token.to_owned()).map_err(|err| err.to_string())
             }),
+            recall: Arc::new(recall),
             forget: Rc::new(move || forgotten.set(true)),
         },
     }

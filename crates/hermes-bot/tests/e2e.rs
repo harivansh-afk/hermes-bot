@@ -5,6 +5,8 @@ mod support;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Instant;
 
@@ -13,6 +15,7 @@ use gpui_kit::{
     *,
 };
 use harness::{DropProxy, spawn_hermes};
+use hermes_net::Endpoint;
 use support::{POLL, STEP_TIMEOUT, counts, headless, opened, screenshot, send, setup, wait_until};
 
 const HELLO: &str = "Hello from the end to end test.";
@@ -24,6 +27,16 @@ const STREAMED: &str =
     "This stream survives a dropped socket and still ends with every word in place.";
 const BAD_SERVER: &str = "ftp://x";
 const READY: &str = "The new bot is ready.";
+const HOST: &str = "127.0.0.1";
+const UNREACHABLE: &str = "ws://127.0.0.1:1";
+const OFFLINE: &str = "Offline. Showing saved messages.";
+const SIGN_IN_AGAIN: &str = "The session token is missing or was refused.";
+
+fn banner_is(window: &Window, label: &str) -> bool {
+    window
+        .try_find("link-banner")
+        .is_some_and(|banner| banner.label() == Some(label))
+}
 
 fn shows(window: &Window, label: &str) -> bool {
     window.try_find_by_label(label).is_some()
@@ -164,7 +177,7 @@ fn main() {
         })
         .detach();
     });
-    let asking = cx.update(|cx| hermes_bot::ask(setup(&cache_dir, 1, &forgotten), cx));
+    let asking = cx.update(|cx| hermes_bot::ask(setup(&cache_dir, 1, || None, &forgotten), cx));
     let connect = opened(&mut cx, asking);
     cx.update_window(connect, |_, window, cx| {
         window.click("connect-url", cx);
@@ -183,9 +196,7 @@ fn main() {
         },
     );
     wait_until(&mut cx, stranger, "the refused token", |window| {
-        window
-            .try_find("link-banner")
-            .is_some_and(|banner| banner.label() == Some("Hermes refused the session token."))
+        banner_is(window, SIGN_IN_AGAIN)
     });
     click(&mut cx, stranger, "sidebar-account");
     wait_until(&mut cx, stranger, "the settings page", |window| {
@@ -194,7 +205,7 @@ fn main() {
     cx.update_window(stranger, |_, window, cx| {
         assert_eq!(
             window.find("settings-status").label(),
-            Some("Token refused")
+            Some("Sign-in needed")
         );
         window.click("settings-sign-out", cx);
     })
@@ -340,12 +351,18 @@ fn main() {
         assert!(Instant::now() < deadline, "the cache was never written");
         thread::sleep(POLL);
     }
-    let reopening = cx.update(|cx| hermes_bot::open(None, setup(&cache_dir, 2, &forgotten), cx));
+    let unreachable = Endpoint::new(UNREACHABLE, "token".to_owned()).expect("endpoint builds");
+    let reopening = cx.update(|cx| {
+        let recall = move || Some(unreachable.clone());
+        let setup = setup(&cache_dir, 2, recall, &forgotten);
+        hermes_bot::reopen(HOST.to_owned(), setup, cx)
+    });
     let offline = opened(&mut cx, reopening);
-    wait_until(&mut cx, offline, "the cached window", |window| {
+    wait_until(&mut cx, offline, "the cached window offline", |window| {
         window.try_find("roster-row-default").is_some()
             && window.try_find("roster-row-helper").is_some()
             && shows(window, "stream and stop")
+            && banner_is(window, OFFLINE)
     });
     cx.update_window(offline, |_, window, _| {
         assert!(shows(window, STREAMED));
@@ -358,13 +375,30 @@ fn main() {
             newest.top() > px(0.0) && newest.bottom() < composer.top(),
             "the saved chat opens at its newest row: {newest:?} above {composer:?}"
         );
-        assert_eq!(
-            window.find("link-banner").label(),
-            Some("Offline. Showing saved messages.")
-        );
         window.remove_window();
     })
     .expect("window is open");
+
+    let asked_keychain = Arc::new(AtomicBool::new(false));
+    let reopening = cx.update(|cx| {
+        let asked = asked_keychain.clone();
+        let recall = move || {
+            asked.store(true, Ordering::SeqCst);
+            None
+        };
+        let setup = setup(&cache_dir, 3, recall, &forgotten);
+        hermes_bot::reopen(HOST.to_owned(), setup, cx)
+    });
+    assert!(
+        !asked_keychain.load(Ordering::SeqCst),
+        "reopening waited for the Keychain"
+    );
+    let tokenless = opened(&mut cx, reopening);
+    wait_until(&mut cx, tokenless, "the missing token banner", |window| {
+        shows(window, "stream and stop") && banner_is(window, SIGN_IN_AGAIN)
+    });
+    cx.update_window(tokenless, |_, window, _| window.remove_window())
+        .expect("window is open");
 
     cx.update_window(handle, |_, window, cx| window.click("sidebar-account", cx))
         .expect("window is open");
@@ -372,7 +406,7 @@ fn main() {
         window.try_find("settings-sign-out").is_some()
     });
     cx.update_window(handle, |_, window, cx| {
-        assert_eq!(window.find("settings-server").label(), Some("127.0.0.1"));
+        assert_eq!(window.find("settings-server").label(), Some(HOST));
         window.click("settings-sign-out", cx);
     })
     .expect("window is open");

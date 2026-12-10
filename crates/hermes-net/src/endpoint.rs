@@ -28,25 +28,15 @@ impl Endpoint {
         if token.trim().is_empty() {
             return Err(EndpointError::EmptyToken);
         }
-        let mut parsed = Url::parse(base_url)?;
-        let ws_scheme = match parsed.scheme() {
-            "http" | "ws" => "ws",
-            "https" | "wss" => "wss",
-            other => return Err(EndpointError::UnsupportedScheme(other.to_owned())),
-        };
-        if parsed.host_str().is_none() {
-            return Err(EndpointError::MissingHost);
-        }
-        parsed
-            .set_scheme(ws_scheme)
-            .map_err(|()| EndpointError::UnsupportedScheme(ws_scheme.to_owned()))?;
-        parsed.set_path(WS_PATH);
-        parsed.set_query(None);
-        parsed.set_fragment(None);
         Ok(Self {
-            base: parsed,
+            base: socket_url(base_url)?,
             token,
         })
+    }
+
+    pub fn host_of(base_url: &str) -> Result<String, EndpointError> {
+        let url = socket_url(base_url)?;
+        Ok(url.host_str().unwrap_or_default().to_owned())
     }
 
     pub fn host(&self) -> &str {
@@ -58,6 +48,25 @@ impl Endpoint {
         url.query_pairs_mut().append_pair("token", &self.token);
         url.into()
     }
+}
+
+fn socket_url(base_url: &str) -> Result<Url, EndpointError> {
+    let mut parsed = Url::parse(base_url)?;
+    let ws_scheme = match parsed.scheme() {
+        "http" | "ws" => "ws",
+        "https" | "wss" => "wss",
+        other => return Err(EndpointError::UnsupportedScheme(other.to_owned())),
+    };
+    if parsed.host_str().is_none() {
+        return Err(EndpointError::MissingHost);
+    }
+    parsed
+        .set_scheme(ws_scheme)
+        .map_err(|()| EndpointError::UnsupportedScheme(ws_scheme.to_owned()))?;
+    parsed.set_path(WS_PATH);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Ok(parsed)
 }
 
 impl fmt::Debug for Endpoint {

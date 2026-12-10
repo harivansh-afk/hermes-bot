@@ -72,7 +72,7 @@ pub(crate) fn settings_page(
         Link::Online => "Connected",
         Link::Connecting => "Connecting",
         Link::Offline => "Offline",
-        Link::Refused => "Token refused",
+        Link::Refused => "Sign-in needed",
     };
     page_body(
         "settings-page",

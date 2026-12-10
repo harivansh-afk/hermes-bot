@@ -23,8 +23,8 @@ use crate::transcript::{AnswerHandler, Transcript};
 
 const EMPTY_SUBTITLE: &str = "Send a message to start chatting.";
 const SEARCH_PLACEHOLDER: &str = "Search";
-const REFUSED: &str = "Hermes refused the session token.";
-const REFUSED_ADVICE: &str = "Sign out in Settings and enter a new one.";
+const REFUSED: &str = "The session token is missing or was refused.";
+const REFUSED_ADVICE: &str = "Sign out in Settings and sign in again.";
 
 pub struct WindowState {
     pub bots: Vec<BotSummary>,

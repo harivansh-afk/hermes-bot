@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_channel::{Receiver, Sender, bounded, unbounded};
@@ -18,13 +19,13 @@ const IDLE_FRAME: Duration = Duration::from_secs(1);
 const RPC_ERR_CLOSED: i64 = -32000;
 const RPC_ERR_METHOD_NOT_FOUND: i64 = -32601;
 
-const NOT_CONNECTED: &str = "Not connected";
-
 type Remember = Rc<dyn Fn(&str, &str) -> Result<Endpoint, String>>;
+type Recall = Arc<dyn Fn() -> Option<Endpoint> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Account {
     pub remember: Remember,
+    pub recall: Recall,
     pub forget: Rc<dyn Fn()>,
 }
 
@@ -88,7 +89,7 @@ pub fn ask(setup: Setup, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
                     }
                     let endpoint = (setup.account.remember)(server, token)?;
                     connecting.set(true);
-                    let opened = open(Some(endpoint), setup.clone(), cx);
+                    let opened = open(endpoint, setup.clone(), cx);
                     let connect = window.window_handle();
                     cx.spawn(async move |cx| {
                         if opened.await.is_ok() {
@@ -107,8 +108,19 @@ pub fn ask(setup: Setup, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
     cx.spawn(async move |_| Ok(opening.await?.0))
 }
 
-pub fn open(
-    endpoint: Option<Endpoint>,
+pub fn open(endpoint: Endpoint, setup: Setup, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
+    let host = endpoint.host().to_owned();
+    show(host, async move { Some(endpoint) }, setup, cx)
+}
+
+pub fn reopen(host: String, setup: Setup, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
+    let recall = setup.account.recall.clone();
+    show(host, async move { recall() }, setup, cx)
+}
+
+fn show(
+    host: String,
+    endpoint: impl Future<Output = Option<Endpoint>> + Send + 'static,
     setup: Setup,
     cx: &mut App,
 ) -> Task<Result<AnyWindowHandle>> {
@@ -121,45 +133,31 @@ pub fn open(
 
     let (commands, command_queue) = bounded(COMMAND_CAPACITY);
     let (output_queue, outputs) = bounded(OUTPUT_CAPACITY);
-    let server = endpoint
-        .as_ref()
-        .map_or(NOT_CONNECTED, Endpoint::host)
-        .to_owned();
-    match endpoint {
-        Some(endpoint) => cx
-            .background_executor()
-            .spawn(hermes_net::run(endpoint, command_queue, output_queue))
-            .detach(),
-        None => {
-            client.step(Input::Conn(ConnState::Backoff), now_unix());
-        }
-    }
+    cx.background_executor()
+        .spawn(async move {
+            match endpoint.await {
+                Some(endpoint) => hermes_net::run(endpoint, command_queue, output_queue).await,
+                None => {
+                    let _ = output_queue.send(Output::State(ConnState::Refused)).await;
+                }
+            }
+        })
+        .detach();
 
     let state = WindowState {
         bots: client.bots(),
         selected: client.selected().map(str::to_owned),
         rows: client.rows(),
         link: client.link(),
-        server,
+        server: host,
         now_unix: now_unix(),
         utc_offset: utc_offset(),
         avatar_t: 0.0,
     };
     let (saves, pending) = unbounded::<Save>();
-    let writer = cx.background_executor().spawn({
-        let cache = cache.clone();
-        async move {
-            while let Ok((roster, chats)) = pending.recv().await {
-                let Some(cache) = &cache else {
-                    continue;
-                };
-                let _ = cache.store_roster(&roster);
-                for (profile, rows) in chats {
-                    let _ = cache.store_chat(&profile, &rows);
-                }
-            }
-        }
-    });
+    let writer = cx
+        .background_executor()
+        .spawn(write(cache.clone(), pending));
     let (sign_out, signed_out) = bounded::<()>(1);
     let (ask, asked) = bounded::<Input>(COMMAND_CAPACITY);
     let opening = gpui_kit::open_window(window_options(), cx, {
@@ -175,52 +173,7 @@ pub fn open(
                     window,
                     cx,
                 );
-                let select = ask.clone();
-                view.set_on_select(Rc::new(move |profile, _, _| {
-                    let _ = select.try_send(Input::Select(profile.to_owned()));
-                }));
-                let answer = ask.clone();
-                let interrupt = ask.clone();
-                view.set_on_interrupt(
-                    Rc::new(move |_, _| {
-                        let _ = interrupt.try_send(Input::Interrupt);
-                    }),
-                    cx,
-                );
-                view.set_on_answer(
-                    Rc::new(move |prompt_id, choice, _, _| {
-                        let _ = answer.try_send(Input::Answer {
-                            prompt_id: prompt_id.to_owned(),
-                            choice: choice.to_owned(),
-                        });
-                    }),
-                    cx,
-                );
-                view.set_on_sign_out(Rc::new(move |_, _| {
-                    let _ = sign_out.try_send(());
-                }));
-                let create = ask.clone();
-                view.set_on_create(Rc::new(move |name, description, _, _| {
-                    let _ = create.try_send(Input::Create {
-                        name: name.to_owned(),
-                        description: description.to_owned(),
-                    });
-                }));
-                for (wire, input) in [
-                    (
-                        BotWindow::set_on_inspect as fn(&mut BotWindow, _),
-                        Input::Inspect,
-                    ),
-                    (BotWindow::set_on_plugins, Input::Plugins),
-                ] {
-                    let ask = ask.clone();
-                    wire(
-                        &mut view,
-                        Rc::new(move |_, _| {
-                            let _ = ask.try_send(input.clone());
-                        }),
-                    );
-                }
+                wire(&mut view, &ask, sign_out, cx);
                 view
             })
         }
@@ -250,41 +203,120 @@ pub fn open(
             saved,
             busy: false,
         });
-        cx.spawn({
-            let shell = shell.clone();
-            async move |cx| {
-                while let Ok(output) = outputs.recv().await {
-                    shell.update(cx, |shell, cx| shell.output(output, cx));
-                }
+        run(&shell, outputs, asked, signed_out, cx);
+        Ok(handle)
+    })
+}
+
+async fn write(cache: Option<Cache>, pending: Receiver<Save>) {
+    while let Ok((roster, chats)) = pending.recv().await {
+        let Some(cache) = &cache else {
+            continue;
+        };
+        let _ = cache.store_roster(&roster);
+        for (profile, rows) in chats {
+            let _ = cache.store_chat(&profile, &rows);
+        }
+    }
+}
+
+fn wire(
+    view: &mut BotWindow,
+    ask: &Sender<Input>,
+    sign_out: Sender<()>,
+    cx: &mut Context<BotWindow>,
+) {
+    let select = ask.clone();
+    view.set_on_select(Rc::new(move |profile, _, _| {
+        let _ = select.try_send(Input::Select(profile.to_owned()));
+    }));
+    let interrupt = ask.clone();
+    view.set_on_interrupt(
+        Rc::new(move |_, _| {
+            let _ = interrupt.try_send(Input::Interrupt);
+        }),
+        cx,
+    );
+    let answer = ask.clone();
+    view.set_on_answer(
+        Rc::new(move |prompt_id, choice, _, _| {
+            let _ = answer.try_send(Input::Answer {
+                prompt_id: prompt_id.to_owned(),
+                choice: choice.to_owned(),
+            });
+        }),
+        cx,
+    );
+    view.set_on_sign_out(Rc::new(move |_, _| {
+        let _ = sign_out.try_send(());
+    }));
+    let create = ask.clone();
+    view.set_on_create(Rc::new(move |name, description, _, _| {
+        let _ = create.try_send(Input::Create {
+            name: name.to_owned(),
+            description: description.to_owned(),
+        });
+    }));
+    for (set, input) in [
+        (
+            BotWindow::set_on_inspect as fn(&mut BotWindow, _),
+            Input::Inspect,
+        ),
+        (BotWindow::set_on_plugins, Input::Plugins),
+    ] {
+        let ask = ask.clone();
+        set(
+            view,
+            Rc::new(move |_, _| {
+                let _ = ask.try_send(input.clone());
+            }),
+        );
+    }
+}
+
+fn run(
+    shell: &Entity<Shell>,
+    outputs: Receiver<Output>,
+    asked: Receiver<Input>,
+    signed_out: Receiver<()>,
+    cx: &mut AsyncApp,
+) {
+    cx.spawn({
+        let shell = shell.clone();
+        async move |cx| {
+            while let Ok(output) = outputs.recv().await {
+                shell.update(cx, |shell, cx| shell.output(output, cx));
             }
-        })
-        .detach();
-        cx.spawn({
-            let shell = shell.clone();
-            async move |cx| {
-                while let Ok(input) = asked.recv().await {
-                    shell.update(cx, |shell, cx| shell.input(input, cx));
-                }
+        }
+    })
+    .detach();
+    cx.spawn({
+        let shell = shell.clone();
+        async move |cx| {
+            while let Ok(input) = asked.recv().await {
+                shell.update(cx, |shell, cx| shell.input(input, cx));
             }
-        })
-        .detach();
-        cx.spawn({
-            let shell = shell.clone();
-            async move |cx| {
-                if signed_out.recv().await.is_ok() {
-                    shell.update(cx, |shell, cx| shell.sign_out(cx));
-                }
+        }
+    })
+    .detach();
+    cx.spawn({
+        let shell = shell.clone();
+        async move |cx| {
+            if signed_out.recv().await.is_ok() {
+                shell.update(cx, |shell, cx| shell.sign_out(cx));
             }
-        })
-        .detach();
-        cx.spawn(async move |cx| {
+        }
+    })
+    .detach();
+    cx.spawn({
+        let shell = shell.clone();
+        async move |cx| {
             while let Some(frame) = shell.update(cx, |shell, cx| shell.tick(cx)) {
                 cx.background_executor().timer(frame).await;
             }
-        })
-        .detach();
-        Ok(handle)
+        }
     })
+    .detach();
 }
 
 impl Shell {

@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::*;
@@ -25,8 +26,7 @@ fn main() {
                 }
             })
             .detach();
-            let known = saved_endpoint(&support);
-            let first_run = known.is_none() && !cache_dir.join("roster.json").exists();
+            let host = saved_server(&support).and_then(|server| Endpoint::host_of(&server).ok());
             let setup = Setup {
                 cache_dir,
                 seed: seed(),
@@ -35,13 +35,16 @@ fn main() {
                         let support = support.clone();
                         move |server, token| remember(&support, server, token)
                     }),
+                    recall: Arc::new({
+                        let support = support.clone();
+                        move || saved_endpoint(&support)
+                    }),
                     forget: Rc::new(move || forget(&support)),
                 },
             };
-            let opening = if first_run {
-                hermes_bot::ask(setup, cx)
-            } else {
-                hermes_bot::open(known, setup, cx)
+            let opening = match host {
+                Some(host) => hermes_bot::reopen(host, setup, cx),
+                None => hermes_bot::ask(setup, cx),
             };
             cx.spawn(async move |cx| {
                 let Ok(handle) = opening.await else {
@@ -57,10 +60,14 @@ fn main() {
         });
 }
 
-fn saved_endpoint(support: &Path) -> Option<Endpoint> {
+fn saved_server(support: &Path) -> Option<String> {
     let server = std::fs::read_to_string(support.join(SERVER_FILE)).ok()?;
-    let server = server.trim();
-    Endpoint::new(server, session_token(server)?).ok()
+    Some(server.trim().to_owned())
+}
+
+fn saved_endpoint(support: &Path) -> Option<Endpoint> {
+    let server = saved_server(support)?;
+    Endpoint::new(&server, session_token(&server)?).ok()
 }
 
 fn remember(support: &Path, server: &str, token: &str) -> Result<Endpoint, String> {
@@ -74,11 +81,10 @@ fn remember(support: &Path, server: &str, token: &str) -> Result<Endpoint, Strin
 }
 
 fn forget(support: &Path) {
-    let file = support.join(SERVER_FILE);
-    if let Ok(server) = std::fs::read_to_string(&file) {
-        delete_token(server.trim());
+    if let Some(server) = saved_server(support) {
+        delete_token(&server);
     }
-    let _ = std::fs::remove_file(file);
+    let _ = std::fs::remove_file(support.join(SERVER_FILE));
 }
 
 #[cfg(target_os = "macos")]

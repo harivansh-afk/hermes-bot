@@ -15,9 +15,11 @@ report=$(mktemp)
 home=$(mktemp -d)
 trap 'rm -rf "$report" "$home"' EXIT
 
-# === 2. Seed a cache of CACHED_BOTS bots with CACHED_ROWS rows each ===
+# === 2. Seed a signed-in home with a cache of CACHED_BOTS bots and CACHED_ROWS rows each ===
+support="$home/Library/Application Support/hermes-bot"
 cache="$home/Library/Caches/hermes-bot"
-mkdir -p "$cache/bots"
+mkdir -p "$support" "$cache/bots"
+printf 'http://127.0.0.1:9' >"$support/server"
 printf 2 >"$cache/schema_version"
 jq -n --argjson bots "$CACHED_BOTS" '
   {selected: "bot-0", bots: [range($bots) | {profile: "bot-\(.)", name: "Bot \(.)",
