@@ -175,8 +175,6 @@ fn search_field(palette: Palette) -> impl IntoElement {
                 .items_center()
                 .gap(px(tokens::SEARCH_GAP))
                 .bg(rgba(palette.control_fill))
-                .border(px(tokens::SUBTLE_BORDER))
-                .border_color(rgba(palette.ink_10))
                 .child(magnifier_glyph(
                     px(tokens::SEARCH_ICON_SIZE),
                     rgba(palette.ink_40),
