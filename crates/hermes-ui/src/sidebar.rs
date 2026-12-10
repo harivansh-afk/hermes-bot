@@ -134,22 +134,6 @@ fn ordered_entries(bots: &[BotSummary]) -> Vec<RosterEntry<'_>> {
 }
 
 fn title_bar(palette: Palette) -> impl IntoElement {
-    let lights = [
-        tokens::TRAFFIC_CLOSE,
-        tokens::TRAFFIC_MINIMIZE,
-        tokens::TRAFFIC_ZOOM,
-    ]
-    .into_iter()
-    .map(|fill| {
-        div()
-            .w(px(tokens::TRAFFIC_LIGHT_SIZE))
-            .h(px(tokens::TRAFFIC_LIGHT_SIZE))
-            .rounded_full()
-            .bg(rgb(fill))
-            .border(px(tokens::SUBTLE_BORDER))
-            .border_color(rgba(tokens::TRAFFIC_BORDER))
-    });
-
     div()
         .id("sidebar-titlebar")
         .test_support()
@@ -159,15 +143,7 @@ fn title_bar(palette: Palette) -> impl IntoElement {
         .flex()
         .flex_row()
         .items_center()
-        .justify_between()
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(tokens::TRAFFIC_LIGHT_GAP))
-                .children(lights),
-        )
+        .justify_end()
         .child(
             div()
                 .w(px(tokens::ICON_BUTTON_SIZE))

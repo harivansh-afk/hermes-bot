@@ -3345,12 +3345,17 @@ version = "0.1.0"
 name = "hermes-bot"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "async-net",
+ "futures-lite",
  "gpui-kit",
  "hermes-cache",
  "hermes-core",
  "hermes-net",
  "hermes-proto",
  "hermes-ui",
+ "security-framework",
+ "serde_json",
 ]
 
 [[package]]

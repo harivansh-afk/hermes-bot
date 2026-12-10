@@ -8,9 +8,23 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+async-channel.workspace = true
 gpui-kit.workspace = true
 hermes-cache.workspace = true
 hermes-core.workspace = true
 hermes-net.workspace = true
 hermes-proto.workspace = true
 hermes-ui.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework.workspace = true
+
+[dev-dependencies]
+async-net.workspace = true
+futures-lite.workspace = true
+gpui-kit = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
+
+[[test]]
+name = "e2e"
+harness = false

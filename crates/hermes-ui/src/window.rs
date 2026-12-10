@@ -95,6 +95,9 @@ impl BotWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.selected == selected {
+            return;
+        }
         self.selected = selected;
         let placeholder = composer_placeholder(&self.bots, self.selected.as_deref());
         self.composer.update(cx, |composer, cx| {

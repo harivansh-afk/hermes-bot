@@ -183,6 +183,22 @@ SCENARIOS = {
         provider=lambda _req: Error(status=400, message="scripted failure"),
         steps=DEFAULT_STEPS,
     ),
+    "e2e": Scenario(
+        provider=[
+            Text("Hello from the end to end test."),
+            ToolCall("terminal", {"command": "echo e2e"}),
+            Text("The command printed e2e."),
+            ToolCall("terminal", {"command": "rm -rf /tmp/hermes-fixture-nonexistent"}),
+            Text("The approved command finished."),
+            Text(
+                "This stream survives a dropped socket and still ends with every word in place.",
+                chunk_chars=3,
+                delay_per_chunk=0.08,
+            ),
+        ],
+        steps=DEFAULT_STEPS,
+        extra_config="approvals:\n  mode: 'manual'\n",
+    ),
     "live_net": Scenario(
         provider=[
             Text("Hello over a real socket from the fake provider."),

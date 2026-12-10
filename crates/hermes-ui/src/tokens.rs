@@ -104,11 +104,6 @@ pub const DARK: Palette = Palette {
     banner_offline_ink: 0xe78f8a,
 };
 
-pub const TRAFFIC_CLOSE: u32 = 0xff5f57;
-pub const TRAFFIC_MINIMIZE: u32 = 0xfebc2e;
-pub const TRAFFIC_ZOOM: u32 = 0x28c840;
-pub const TRAFFIC_BORDER: u32 = 0x00000033;
-
 pub const SHADOW_RING: u32 = 0xe4e4e40a;
 pub const SHADOW_COMPOSER_NEAR: u32 = 0x0000000f;
 pub const SHADOW_COMPOSER_FAR: u32 = 0x0000000d;
@@ -120,8 +115,8 @@ pub const WINDOW_RADIUS: f32 = 16.0;
 pub const SIDEBAR_WIDTH: f32 = 280.0;
 pub const TITLE_BAR_HEIGHT: f32 = 44.0;
 pub const TITLE_BAR_PAD_X: f32 = 12.0;
-pub const TRAFFIC_LIGHT_SIZE: f32 = 14.0;
-pub const TRAFFIC_LIGHT_GAP: f32 = 9.0;
+pub const TRAFFIC_LIGHT_X: f32 = 14.0;
+pub const TRAFFIC_LIGHT_Y: f32 = 15.0;
 pub const ICON_BUTTON_SIZE: f32 = 28.0;
 pub const PLUS_ICON_SIZE: f32 = 12.0;
 

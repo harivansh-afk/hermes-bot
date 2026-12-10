@@ -51,12 +51,14 @@
   "hermes-bot": {
     "owns": "the .app: Keychain, wiring and menus",
     "deps": [
+      "async-channel",
       "gpui-kit",
       "hermes-cache",
       "hermes-core",
       "hermes-net",
       "hermes-proto",
-      "hermes-ui"
+      "hermes-ui",
+      "security-framework"
     ]
   }
 }

@@ -1,124 +1,21 @@
-use std::env;
-use std::io::{BufRead as _, BufReader};
-use std::path::PathBuf;
-use std::process::{Child, Command as ProcessCommand, Stdio};
+#[path = "../../../fixtures/harness.rs"]
+mod harness;
+
 use std::thread;
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender, bounded};
 use async_io::Timer;
-use async_net::{TcpListener, TcpStream};
 use futures_lite::future::{block_on, race};
-use futures_lite::io;
+use harness::{DropProxy, spawn_hermes};
 use hermes_net::{Command, Endpoint, run};
 use hermes_proto::{
     Call, CallId, ConnState, Event, Output, PromptSubmitParams, Reply, SessionCreateParams,
     SessionResumeParams,
 };
-use serde_json::Value;
 
 const EXPECTED_TURN_ONE: &str = "Hello over a real socket from the fake provider.";
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
-
-struct ChildGuard(Child);
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        drop(self.0.stdin.take());
-        for _ in 0..20 {
-            if self.0.try_wait().ok().flatten().is_some() {
-                return;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-struct LaunchInfo {
-    port: u16,
-    token: String,
-    model: String,
-}
-
-fn launcher_env() -> Option<(String, String, String)> {
-    let bin = env::var("HERMES_BIN").ok().filter(|s| !s.is_empty())?;
-    let python = env::var("HERMES_PYTHON").ok().filter(|s| !s.is_empty())?;
-    let src = env::var("HERMES_SRC").ok().filter(|s| !s.is_empty())?;
-    Some((bin, python, src))
-}
-
-fn spawn_hermes(bin: &str, python: &str, src: &str) -> (ChildGuard, LaunchInfo) {
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/record.py");
-    let mut child = ProcessCommand::new(python)
-        .arg(script)
-        .arg("--serve")
-        .arg("live_net")
-        .env("HERMES_BIN", bin)
-        .env("PYTHONPATH", src)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .expect("spawn hermes fixture launcher");
-    let stdout = child.stdout.take().expect("launcher stdout");
-    let mut line = String::new();
-    BufReader::new(stdout)
-        .read_line(&mut line)
-        .expect("read launcher startup json");
-    let parsed: Value = serde_json::from_str(&line).expect("parse launcher startup json");
-    let info = LaunchInfo {
-        port: parsed["port"].as_u64().expect("launcher port") as u16,
-        token: parsed["token"].as_str().expect("launcher token").to_owned(),
-        model: parsed["model"].as_str().expect("launcher model").to_owned(),
-    };
-    (ChildGuard(child), info)
-}
-
-fn start_drop_proxy(target_port: u16) -> (u16, Sender<()>, Sender<()>) {
-    let listener = block_on(TcpListener::bind("127.0.0.1:0")).expect("bind drop proxy");
-    let proxy_port = listener.local_addr().expect("proxy addr").port();
-    let (drop_tx, drop_rx) = bounded::<()>(4);
-    let (stop_tx, stop_rx) = bounded::<()>(1);
-    thread::spawn(move || {
-        block_on(run_proxy(listener, target_port, drop_rx, stop_rx));
-    });
-    (proxy_port, drop_tx, stop_tx)
-}
-
-async fn run_proxy(
-    listener: TcpListener,
-    target_port: u16,
-    drop_rx: Receiver<()>,
-    stop_rx: Receiver<()>,
-) {
-    loop {
-        let accepted = race(async { Some(listener.accept().await) }, async {
-            let _ = stop_rx.recv().await;
-            None
-        })
-        .await;
-        let Some(Ok((client, _))) = accepted else {
-            return;
-        };
-        let Ok(upstream) = TcpStream::connect(("127.0.0.1", target_port)).await else {
-            continue;
-        };
-        let c2u = io::copy(client.clone(), upstream.clone());
-        let u2c = io::copy(upstream, client);
-        let bridge = async {
-            let _ = race(c2u, u2c).await;
-        };
-        let drop_signal = async {
-            let _ = drop_rx.recv().await;
-        };
-        let stop_signal = async {
-            let _ = stop_rx.recv().await;
-        };
-        race(bridge, race(drop_signal, stop_signal)).await;
-    }
-}
 
 async fn next_output(rx: &Receiver<Output>) -> Output {
     race(
@@ -192,15 +89,17 @@ async fn wait_first_delta(rx: &Receiver<Output>) {
 
 #[test]
 fn live_socket_pump_connects_streams_reconnects_and_shuts_down() {
-    let Some((bin, python, src)) = launcher_env() else {
+    let Some(info) = spawn_hermes("live_net") else {
         eprintln!("SKIPPED: live test requires HERMES_BIN, HERMES_PYTHON, and HERMES_SRC");
         return;
     };
-    let (_hermes, info) = spawn_hermes(&bin, &python, &src);
-    let (proxy_port, drop_tx, stop_proxy) = start_drop_proxy(info.port);
+    let proxy = DropProxy::start(info.port);
 
-    let endpoint = Endpoint::new(&format!("ws://127.0.0.1:{proxy_port}"), info.token.clone())
-        .expect("build endpoint");
+    let endpoint = Endpoint::new(
+        &format!("ws://127.0.0.1:{}", proxy.port),
+        info.token.clone(),
+    )
+    .expect("build endpoint");
     assert!(
         !format!("{endpoint:?}").contains(&info.token),
         "Endpoint Debug must redact token"
@@ -279,7 +178,7 @@ fn live_socket_pump_connects_streams_reconnects_and_shuts_down() {
         ));
         wait_first_delta(&out_rx).await;
 
-        drop_tx.send(()).await.expect("drop server side socket");
+        proxy.drop_socket();
         let reconnect_states = collect_states_until_ready(&out_rx).await;
         assert_eq!(
             reconnect_states,
@@ -309,6 +208,5 @@ fn live_socket_pump_connects_streams_reconnects_and_shuts_down() {
     });
 
     pump_thread.join().expect("pump thread exited cleanly");
-    let _ = stop_proxy.try_send(());
     eprintln!("LIVE NET TEST PASSED");
 }

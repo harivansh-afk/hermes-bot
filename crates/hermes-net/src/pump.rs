@@ -36,7 +36,6 @@ impl Command {
 }
 
 pub async fn run(endpoint: Endpoint, commands: Receiver<Command>, outputs: Sender<Output>) {
-    let _ = rustls::crypto::CryptoProvider::get_default();
     let mut pump = Pump::new(endpoint, commands, outputs);
     pump.execute().await;
 }

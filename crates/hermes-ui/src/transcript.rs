@@ -146,12 +146,12 @@ impl Transcript {
                 let expanded = self.expanded_tools.contains(&row.id);
                 render_tools_row(row.id, index, calls, expanded, palette, cx).into_any_element()
             }
-            RowBody::Assistant { .. } => {
+            RowBody::Assistant { text, .. } => {
                 let state = self
                     .text_views
                     .get(&row.id)
                     .expect("assistant row has a TextViewState");
-                render_assistant_row(state, self.appearance, palette).into_any_element()
+                render_assistant_row(text, state, self.appearance, palette).into_any_element()
             }
             RowBody::Failed { text } => render_failed_row(text, palette).into_any_element(),
             RowBody::Ask {
@@ -239,6 +239,7 @@ fn render_user_row(text: &str, palette: Palette) -> impl IntoElement {
 }
 
 fn render_assistant_row(
+    text: &str,
     state: &Entity<TextViewState>,
     appearance: Appearance,
     palette: Palette,
@@ -247,6 +248,8 @@ fn render_assistant_row(
         div()
             .id("transcript-assistant")
             .test_support()
+            .role(Role::Group)
+            .aria_label(text.to_owned())
             .max_w(px(tokens::BUBBLE_MAX_WIDTH))
             .rounded(px(tokens::BUBBLE_RADIUS))
             .bg(rgb(palette.bubble_bot))
