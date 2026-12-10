@@ -1,18 +1,16 @@
-use gpui_kit::component::label::Label;
-use gpui_kit::component::*;
 use gpui_kit::*;
 
 pub struct Shell;
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .v_flex()
+            .flex()
             .size_full()
             .items_center()
             .justify_center()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(Label::new("hermes-bot"))
+            .bg(rgb(0xfefefc))
+            .text_color(rgb(0x2c2c2b))
+            .child("hermes-bot")
     }
 }

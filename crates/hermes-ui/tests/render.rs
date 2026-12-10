@@ -1,4 +1,3 @@
-use gpui_kit::assets::Assets;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::*;
 use hermes_ui::Shell;
@@ -10,7 +9,7 @@ use std::sync::Arc;
 fn main() {
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
-        Arc::new(Assets),
+        Arc::new(()),
         gpui_kit::platform::current_headless_renderer,
     );
     cx.update(gpui_kit::init);

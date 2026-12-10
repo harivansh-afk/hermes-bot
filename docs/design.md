@@ -124,4 +124,8 @@ The cache directory holds `schema_version`, `roster.json`, `bots/<profile>.json`
 
 ## Dependencies
 
-`gpui-kit` is pinned to `=0.13.0`. That release builds on Longbridge's `gpui-pre` snapshot. The app moves to the official `gpui` crate when `gpui-kit` releases on it. There is no `tokio` and no SQLite.
+`gpui-kit` is pinned to `=0.13.0` with default features off and only `gpui-pre` on. That selects its unstyled base layer, `gpui-base`, which provides the IME text input, `TextViewState` for streaming markdown, and the virtual list. The styled `gpui-component` layer is left out, because the app draws its own controls. Leaving it out cut the stripped macOS hello-world binary from 22 MB to 12 MB and the macOS dependency graph from 514 crates to 436.
+
+That release builds on Longbridge's `gpui-pre` snapshot. The app moves to the official `gpui` crate when `gpui-kit` releases on it.
+
+Async work runs on GPUI's executors: the foreground executor on the main thread and a background thread pool. Network I/O uses `smol`, which GPUI already depends on. There is no `tokio` runtime and no SQLite.

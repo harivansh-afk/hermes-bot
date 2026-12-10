@@ -8,7 +8,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-gpui-kit = "=0.13.0"
+gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre"] }
 hermes-avatar = { path = "crates/hermes-avatar" }
 hermes-cache = { path = "crates/hermes-cache" }
 hermes-core = { path = "crates/hermes-core" }
