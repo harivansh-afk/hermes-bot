@@ -27,6 +27,8 @@ const SCALE_2X: f32 = 2.0;
 const NOW_UNIX: i64 = 1_796_930_000;
 const LIGHT_CHANNEL: u8 = 0xe0;
 const LIGHT_BLOCK_PX: usize = 10;
+const FILL_INSET: f32 = 8.0;
+const PRIMARY_CONTRAST: u8 = 0x60;
 
 const TOOL_RECORDING: &str = include_str!("../../../fixtures/tool.jsonl");
 const APPROVAL_RECORDING: &str = include_str!("../../../fixtures/approval.jsonl");
@@ -978,6 +980,16 @@ fn save<V: 'static>(
     }
 }
 
+fn fill(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, id: &'static str) -> u8 {
+    let bounds = cx
+        .update_window(handle, |_, window, _| window.find(id).bounds())
+        .unwrap();
+    let x = (f32::from(bounds.origin.x) + FILL_INSET) * SCALE_2X;
+    let y = f32::from(bounds.center().y) * SCALE_2X;
+    let shot = cx.capture_screenshot(handle).unwrap();
+    shot.get_pixel(x as u32, y as u32).0[0]
+}
+
 fn labels(window: &Window, id: &'static str) -> Vec<String> {
     (0..)
         .map_while(|index: usize| window.try_find((id, index)))
@@ -1123,6 +1135,16 @@ fn assert_new_bot_dialog(
         assert_eq!(window.find("new-bot-error").label(), Some(TAKEN));
         assert_eq!(window.find("new-bot-create").label(), Some("Create"));
     });
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        drive(cx, handle, |_, cx| {
+            view.update(cx, |this, cx| this.set_appearance(appearance, cx));
+        });
+        let [create, cancel] = ["new-bot-create", "new-bot-cancel"].map(|id| fill(cx, handle, id));
+        assert!(
+            create.abs_diff(cancel) >= PRIMARY_CONTRAST,
+            "{appearance:?}: create {create:#x} reads like cancel {cancel:#x}"
+        );
+    }
     save(cx, handle, view, BotWindow::set_appearance, "dialog");
 
     drive(cx, handle, |window, cx| {

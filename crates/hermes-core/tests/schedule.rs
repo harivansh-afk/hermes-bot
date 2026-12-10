@@ -1,6 +1,6 @@
 use hermes_core::schedule_words;
 
-const HERMES_DESKTOP_CASES: [(&str, &str); 12] = [
+const HERMES_DESKTOP_CASES: [(&str, &str); 14] = [
     ("0 7 * * *", "Every day at 7:00 AM"),
     ("0 7 * * 1-5", "Monday to Friday at 7:00 AM"),
     ("0 16 * * 5", "Every Friday at 4:00 PM"),
@@ -13,6 +13,8 @@ const HERMES_DESKTOP_CASES: [(&str, &str); 12] = [
     ("15 * * * *", "Every hour at :15"),
     ("every 60m", "Every 1 hour"),
     ("30 0 * * 7", "Every Sunday at 12:30 AM"),
+    ("0 12 * * *", "Every day at 12:00 PM"),
+    ("5 * * * *", "Every hour at :05"),
 ];
 
 const UNREADABLE: [(&str, &str); 5] = [

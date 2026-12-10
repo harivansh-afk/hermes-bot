@@ -115,7 +115,7 @@ fn live_socket_pump_connects_streams_reconnects_and_shuts_down() {
     let stranger_thread = thread::spawn(move || block_on(run(stranger, stranger_rx, refused_tx)));
     block_on(async {
         let mut states = Vec::new();
-        while states.last() != Some(&ConnState::Refused) {
+        while states.len() < 2 {
             if let Output::State(state) = next_output(&refused_rx).await {
                 states.push(state);
             }
