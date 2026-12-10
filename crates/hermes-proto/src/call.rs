@@ -8,6 +8,7 @@ use crate::frame::RpcError;
 
 const JSONRPC_VERSION: &str = "2.0";
 const RPC_ERR_DECODE: i64 = -32001;
+const CRON_ACTION_LIST: &str = "list";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
@@ -16,6 +17,9 @@ pub enum Call {
     GatewayPing,
     RuntimeDescribe,
     ProfilesList,
+    ProfilesCreate(ProfilesCreateParams),
+    CronList(CronListParams),
+    PluginsList,
     SessionCreate(SessionCreateParams),
     SessionResume(SessionResumeParams),
     SessionEventsSince(SessionEventsSinceParams),
@@ -33,6 +37,9 @@ pub(crate) enum CallKind {
     GatewayPing,
     RuntimeDescribe,
     ProfilesList,
+    ProfilesCreate,
+    CronList,
+    PluginsList,
     SessionCreate,
     SessionResume,
     SessionEventsSince,
@@ -51,6 +58,9 @@ impl Call {
             Self::GatewayPing => "gateway.ping",
             Self::RuntimeDescribe => "runtime.describe",
             Self::ProfilesList => "profiles.list",
+            Self::ProfilesCreate(_) => "profiles.create",
+            Self::CronList(_) => "cron.manage",
+            Self::PluginsList => "plugins.list",
             Self::SessionCreate(_) => "session.create",
             Self::SessionResume(_) => "session.resume",
             Self::SessionEventsSince(_) => "session.events.since",
@@ -66,7 +76,15 @@ impl Call {
         match self {
             Self::ClientHello(p) => to_json(p),
             Self::ClientCapabilities(p) => to_json(p),
-            Self::GatewayPing | Self::RuntimeDescribe | Self::ProfilesList => json!({}),
+            Self::GatewayPing | Self::RuntimeDescribe | Self::ProfilesList | Self::PluginsList => {
+                json!({})
+            }
+            Self::ProfilesCreate(p) => to_json(p),
+            Self::CronList(p) => json!({
+                "action": CRON_ACTION_LIST,
+                "include_disabled": true,
+                "profile": p.profile,
+            }),
             Self::SessionCreate(p) => to_json(p),
             Self::SessionResume(p) => to_json(p),
             Self::SessionEventsSince(p) => to_json(p),
@@ -85,6 +103,9 @@ impl Call {
             Self::GatewayPing => CallKind::GatewayPing,
             Self::RuntimeDescribe => CallKind::RuntimeDescribe,
             Self::ProfilesList => CallKind::ProfilesList,
+            Self::ProfilesCreate(_) => CallKind::ProfilesCreate,
+            Self::CronList(_) => CallKind::CronList,
+            Self::PluginsList => CallKind::PluginsList,
             Self::SessionCreate(_) => CallKind::SessionCreate,
             Self::SessionResume(_) => CallKind::SessionResume,
             Self::SessionEventsSince(_) => CallKind::SessionEventsSince,
@@ -154,6 +175,19 @@ impl ClientHelloParams {
             session_profiles: BTreeMap::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProfilesCreateParams {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clone_from: Option<String>,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CronListParams {
+    pub profile: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -231,6 +265,9 @@ pub enum Reply {
     GatewayPing,
     RuntimeDescribe(RuntimeDescribeReply),
     ProfilesList(ProfilesListReply),
+    ProfilesCreate(ProfilesCreateReply),
+    CronList(CronListReply),
+    PluginsList(PluginsListReply),
     SessionCreate(Box<SessionSnapshot>),
     SessionResume(Box<SessionSnapshot>),
     SessionEventsSince(SessionEventsSinceReply),
@@ -318,6 +355,40 @@ pub struct ProfileRow {
 pub struct ProfilesListReply {
     #[serde(default)]
     pub profiles: Vec<ProfileRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ProfilesCreateReply {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CronJob {
+    pub job_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub schedule: String,
+    pub enabled: bool,
+    pub next_run_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CronListReply {
+    pub jobs: Option<Vec<CronJob>>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PluginRow {
+    pub name: String,
+    pub version: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PluginsListReply {
+    pub plugins: Vec<PluginRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -475,6 +546,9 @@ pub(crate) fn decode_reply(kind: CallKind, value: Value) -> Result<Reply, RpcErr
         CallKind::GatewayPing => Ok(Reply::GatewayPing),
         CallKind::RuntimeDescribe => from_value(value).map(Reply::RuntimeDescribe),
         CallKind::ProfilesList => from_value(value).map(Reply::ProfilesList),
+        CallKind::ProfilesCreate => from_value(value).map(Reply::ProfilesCreate),
+        CallKind::CronList => from_value(value).map(Reply::CronList),
+        CallKind::PluginsList => from_value(value).map(Reply::PluginsList),
         CallKind::SessionCreate => from_value(value).map(|s| Reply::SessionCreate(Box::new(s))),
         CallKind::SessionResume => from_value(value).map(|s| Reply::SessionResume(Box::new(s))),
         CallKind::SessionEventsSince => decode_events_since(value).map(Reply::SessionEventsSince),

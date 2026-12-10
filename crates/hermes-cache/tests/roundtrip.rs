@@ -20,6 +20,8 @@ fn roster() -> SavedRoster {
             last_active_unix: Some(1),
             stored_session: Some("s1".to_owned()),
             unread: true,
+            description: "Escapes".to_owned(),
+            model: "fake-model".to_owned(),
         }],
     }
 }
@@ -56,4 +58,18 @@ fn a_torn_file_reads_as_absent() {
     let cache = Cache::open(&dir).expect("cache opens");
     fs::write(dir.join("roster.json"), "{\"selected\":").expect("torn write");
     assert_eq!(cache.roster(), None);
+}
+
+#[test]
+fn a_roster_written_before_bots_had_descriptions_still_loads() {
+    let dir = scratch("older");
+    Cache::open(&dir).expect("cache opens");
+    fs::write(
+        dir.join("roster.json"),
+        r#"{"selected":"default","bots":[{"profile":"default","name":"default","preview":"hi","last_active_unix":1,"stored_session":null,"unread":false}]}"#,
+    )
+    .expect("roster writes");
+    let roster = Cache::open(&dir).expect("reopens").roster().expect("loads");
+    assert_eq!(roster.bots[0].profile, "default");
+    assert_eq!(roster.bots[0].description, "");
 }

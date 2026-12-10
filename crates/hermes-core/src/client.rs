@@ -1,18 +1,24 @@
 use std::collections::BTreeMap;
 
 use hermes_proto::{
-    ApprovalRespondParams, Call, ClarifyRespondParams, ConnState, Envelope, ProfileRow,
-    ProfilesListReply, PromptSubmitParams, Reply, RpcError, SessionCreateParams,
-    SessionEventsSinceParams, SessionEventsSinceReply, SessionInterruptParams, SessionResumeParams,
-    SessionSnapshot,
+    ApprovalRespondParams, Call, ClarifyRespondParams, ConnState, CronJob, CronListParams,
+    Envelope, PluginRow, ProfileRow, ProfilesCreateParams, ProfilesListReply, PromptSubmitParams,
+    Reply, RpcError, SessionCreateParams, SessionEventsSinceParams, SessionEventsSinceReply,
+    SessionInterruptParams, SessionResumeParams, SessionSnapshot,
 };
 
-use crate::roster::{Attention, BotSummary, Link, SavedBot, SavedRoster};
+use crate::plain::plain_text;
+use crate::roster::{
+    Attention, BotSummary, Creation, Link, Plugin, Routine, SavedBot, SavedRoster,
+};
 use crate::row::{Question, Row, RowBody, RowId};
 use crate::session::{Activity, Applied, Session};
 
 const CHAT_TITLE: &str = "Bot Chat";
 const SAVED_ROWS: usize = 200;
+const PREVIEW_SOURCE_CHARS: usize = 400;
+const CREATE_OFFLINE: &str = "Hermes is offline. Try again when it reconnects.";
+const CREATE_DROPPED: &str = "The connection dropped before Hermes answered.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Tag(pub u64);
@@ -32,6 +38,12 @@ pub enum Input {
         choice: String,
     },
     Interrupt,
+    Create {
+        name: String,
+        description: String,
+    },
+    Inspect,
+    Plugins,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +66,13 @@ enum Purpose {
         submission_id: String,
     },
     Fire,
+    Create {
+        name: String,
+    },
+    Routines {
+        profile: String,
+    },
+    Plugins,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +100,9 @@ struct Outgoing {
 struct Bot {
     profile: String,
     name: String,
+    description: String,
+    model: String,
+    is_default: bool,
     stored_session: Option<String>,
     preview: String,
     last_active_unix: Option<i64>,
@@ -89,6 +111,7 @@ struct Bot {
     saved_rows: Vec<Row>,
     outbox: Vec<Outgoing>,
     unread: bool,
+    routines: Option<Vec<Routine>>,
 }
 
 #[derive(Debug)]
@@ -101,6 +124,8 @@ pub struct Client {
     next_tag: u64,
     next_submission: u64,
     effects: Vec<Effect>,
+    creation: Creation,
+    plugins: Option<Vec<Plugin>>,
 }
 
 impl Client {
@@ -114,6 +139,8 @@ impl Client {
             next_tag: 0,
             next_submission: 0,
             effects: Vec::new(),
+            creation: Creation::Idle,
+            plugins: None,
         }
     }
 
@@ -167,6 +194,18 @@ impl Client {
         self.bots.iter().map(Bot::summary).collect()
     }
 
+    pub fn creation(&self) -> &Creation {
+        &self.creation
+    }
+
+    pub fn routines(&self) -> Option<&[Routine]> {
+        self.selected_bot()?.routines.as_deref()
+    }
+
+    pub fn plugins(&self) -> Option<&[Plugin]> {
+        self.plugins.as_deref()
+    }
+
     pub fn rows(&self) -> Vec<Row> {
         let Some(bot) = self.selected_bot() else {
             return Vec::new();
@@ -206,6 +245,9 @@ impl Client {
             Input::Send(text) => self.send(text),
             Input::Answer { prompt_id, choice } => self.answer(&prompt_id, choice),
             Input::Interrupt => self.interrupt(),
+            Input::Create { name, description } => self.create(name, description),
+            Input::Inspect => self.inspect(),
+            Input::Plugins => self.list_plugins(),
         }
         std::mem::take(&mut self.effects)
     }
@@ -233,6 +275,12 @@ impl Client {
             ConnState::Backoff => Link::Offline,
         };
         self.calls.clear();
+        if let Creation::Pending { name } = &self.creation {
+            self.creation = Creation::Failed {
+                name: name.clone(),
+                message: CREATE_DROPPED.to_owned(),
+            };
+        }
         for bot in &mut self.bots {
             bot.attach = Attach::Detached;
             for outgoing in &mut bot.outbox {
@@ -266,6 +314,11 @@ impl Client {
                 },
                 Err(_),
             ) => self.submit_failed(&profile, &submission_id),
+            (Purpose::Create { name }, reply) => self.created(name, reply),
+            (Purpose::Routines { profile }, reply) => self.routines_listed(&profile, reply),
+            (Purpose::Plugins, Ok(Reply::PluginsList(list))) => {
+                self.plugins = Some(list.plugins.into_iter().map(plugin).collect());
+            }
             _ => {}
         }
     }
@@ -345,6 +398,7 @@ impl Client {
                     id: snapshot.session_id.clone(),
                     session: Session::from_snapshot(snapshot),
                 });
+                bot.refresh_preview();
                 self.live(profile);
             }
         }
@@ -402,6 +456,7 @@ impl Client {
         for envelope in &replay.events {
             chat.session.apply(envelope);
         }
+        bot.refresh_preview();
         self.live(profile);
     }
 
@@ -476,6 +531,7 @@ impl Client {
                     bot.last_active_unix = Some(now_unix);
                     bot.unread = selected.as_deref() != Some(profile.as_str());
                 }
+                bot.refresh_preview();
             }
             Applied::Duplicate => {}
             Applied::Gap { last_seen } => self.catch_up(&profile, last_seen),
@@ -569,19 +625,139 @@ impl Client {
         });
         self.call(Purpose::Fire, call);
     }
+
+    fn create(&mut self, name: String, description: String) {
+        if matches!(self.creation, Creation::Pending { .. }) {
+            return;
+        }
+        if self.link != Link::Online {
+            self.creation = Creation::Failed {
+                name,
+                message: CREATE_OFFLINE.to_owned(),
+            };
+            return;
+        }
+        let clone_from = self
+            .bots
+            .iter()
+            .find(|bot| bot.is_default)
+            .map(|bot| bot.profile.clone());
+        self.creation = Creation::Pending { name: name.clone() };
+        self.call(
+            Purpose::Create { name: name.clone() },
+            Call::ProfilesCreate(ProfilesCreateParams {
+                name,
+                clone_from,
+                description,
+            }),
+        );
+    }
+
+    fn created(&mut self, name: String, reply: Result<Reply, RpcError>) {
+        match reply {
+            Ok(Reply::ProfilesCreate(created)) => {
+                self.selected = Some(created.name);
+                self.creation = Creation::Idle;
+                self.call(Purpose::Profiles, Call::ProfilesList);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                self.creation = Creation::Failed {
+                    name,
+                    message: error.message,
+                };
+            }
+        }
+    }
+
+    fn inspect(&mut self) {
+        if self.link != Link::Online {
+            return;
+        }
+        let Some(profile) = self.selected_bot().map(|bot| bot.profile.clone()) else {
+            return;
+        };
+        self.call(
+            Purpose::Routines {
+                profile: profile.clone(),
+            },
+            Call::CronList(CronListParams { profile }),
+        );
+    }
+
+    fn routines_listed(&mut self, profile: &str, reply: Result<Reply, RpcError>) {
+        let Some(bot) = self.bot_mut(profile) else {
+            return;
+        };
+        match reply {
+            Ok(Reply::CronList(list)) => {
+                let jobs = list.jobs.unwrap_or_default();
+                bot.routines = Some(jobs.into_iter().map(routine).collect());
+            }
+            _ => {
+                bot.routines.get_or_insert_default();
+            }
+        }
+    }
+
+    fn list_plugins(&mut self) {
+        if self.link != Link::Online {
+            return;
+        }
+        self.call(Purpose::Plugins, Call::PluginsList);
+    }
+}
+
+fn routine(job: CronJob) -> Routine {
+    Routine {
+        id: job.job_id,
+        name: job.name,
+        schedule: job.schedule,
+        enabled: job.enabled,
+        next_run: job.next_run_at,
+    }
+}
+
+fn plugin(row: PluginRow) -> Plugin {
+    Plugin {
+        name: row.name,
+        version: row.version,
+        enabled: row.enabled,
+    }
+}
+
+fn preview_of(text: &str) -> String {
+    let end = text
+        .char_indices()
+        .nth(PREVIEW_SOURCE_CHARS)
+        .map_or(text.len(), |(index, _)| index);
+    plain_text(&text[..end])
 }
 
 impl Bot {
+    fn blank(profile: String) -> Self {
+        Self {
+            profile,
+            name: String::new(),
+            description: String::new(),
+            model: String::new(),
+            is_default: false,
+            stored_session: None,
+            preview: String::new(),
+            last_active_unix: None,
+            attach: Attach::Detached,
+            chat: None,
+            saved_rows: Vec::new(),
+            outbox: Vec::new(),
+            unread: false,
+            routines: None,
+        }
+    }
+
     fn merged(existing: Option<Self>, row: ProfileRow) -> Self {
         let summary = row.canonical_session;
-        let stored_session = summary
-            .as_ref()
-            .and_then(|session| session.resolved_id.clone().or_else(|| session.id.clone()));
-        let preview = summary
-            .as_ref()
-            .and_then(|session| session.preview.clone())
-            .unwrap_or_default();
         let listed_active = summary
+            .as_ref()
             .and_then(|session| session.last_active)
             .map(|seconds| seconds as i64);
         let name = if row.display_name.is_empty() {
@@ -589,41 +765,37 @@ impl Bot {
         } else {
             row.display_name
         };
-        match existing {
-            Some(bot) => Self {
-                name,
-                stored_session,
-                preview,
-                last_active_unix: bot.last_active_unix.max(listed_active),
-                ..bot
-            },
-            None => Self {
-                profile: row.name,
-                name,
-                stored_session,
-                preview,
-                last_active_unix: listed_active,
-                attach: Attach::Detached,
-                chat: None,
-                saved_rows: Vec::new(),
-                outbox: Vec::new(),
-                unread: false,
-            },
-        }
+        let known = existing.unwrap_or_else(|| Self::blank(row.name));
+        let mut bot = Self {
+            name,
+            description: row.description,
+            model: row.model.unwrap_or_default(),
+            is_default: row.is_default,
+            stored_session: summary
+                .as_ref()
+                .and_then(|session| session.resolved_id.clone().or_else(|| session.id.clone())),
+            preview: summary
+                .as_ref()
+                .and_then(|session| session.preview.as_deref())
+                .map(preview_of)
+                .unwrap_or_default(),
+            last_active_unix: known.last_active_unix.max(listed_active),
+            ..known
+        };
+        bot.refresh_preview();
+        bot
     }
 
     fn restored(saved: SavedBot) -> Self {
         Self {
-            profile: saved.profile,
             name: saved.name,
+            description: saved.description,
+            model: saved.model,
             stored_session: saved.stored_session,
             preview: saved.preview,
             last_active_unix: saved.last_active_unix,
-            attach: Attach::Detached,
-            chat: None,
-            saved_rows: Vec::new(),
-            outbox: Vec::new(),
             unread: saved.unread,
+            ..Self::blank(saved.profile)
         }
     }
 
@@ -631,10 +803,12 @@ impl Bot {
         SavedBot {
             profile: self.profile.clone(),
             name: self.name.clone(),
-            preview: self.latest_text().unwrap_or(&self.preview).to_owned(),
+            preview: self.preview.clone(),
             last_active_unix: self.last_active_unix,
             stored_session: self.stored_session.clone(),
             unread: self.unread,
+            description: self.description.clone(),
+            model: self.model.clone(),
         }
     }
 
@@ -651,22 +825,35 @@ impl Bot {
         BotSummary {
             profile: self.profile.clone(),
             name: self.name.clone(),
-            preview: self.latest_text().unwrap_or(&self.preview).to_owned(),
+            preview: self.preview.clone(),
             last_active_unix: self.last_active_unix,
             activity,
             attention,
             pinned: false,
             section: None,
+            description: self.description.clone(),
+            model: self.model.clone(),
+            is_default: self.is_default,
         }
     }
 
-    fn latest_text(&self) -> Option<&str> {
-        let rows = self.chat.as_ref()?.session.rows();
-        rows.iter().rev().find_map(|row| match &row.body {
-            RowBody::Assistant { text, .. }
-            | RowBody::User { text, .. }
-            | RowBody::Failed { text } => Some(text.as_str()),
-            _ => None,
-        })
+    fn refresh_preview(&mut self) {
+        let Some(chat) = &self.chat else {
+            return;
+        };
+        let latest = chat
+            .session
+            .rows()
+            .iter()
+            .rev()
+            .find_map(|row| match &row.body {
+                RowBody::Assistant { text, .. }
+                | RowBody::User { text, .. }
+                | RowBody::Failed { text } => Some(text.as_str()),
+                _ => None,
+            });
+        if let Some(text) = latest {
+            self.preview = preview_of(text);
+        }
     }
 }

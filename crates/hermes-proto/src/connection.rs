@@ -349,12 +349,12 @@ mod tests {
 
     use super::*;
     use crate::call::{
-        ApprovalRespondParams, ClarifyRespondParams, PromptSubmitParams, SessionCreateParams,
-        SessionEventsSinceParams, SessionInterruptParams, SessionResumeParams,
-        SessionTranscriptParams,
+        ApprovalRespondParams, ClarifyRespondParams, CronListParams, ProfilesCreateParams,
+        PromptSubmitParams, SessionCreateParams, SessionEventsSinceParams, SessionInterruptParams,
+        SessionResumeParams, SessionTranscriptParams,
     };
 
-    const FIXTURES: [(&str, &str); 10] = [
+    const FIXTURES: [(&str, &str); 11] = [
         ("text", include_str!("../../../fixtures/text.jsonl")),
         (
             "reasoning",
@@ -377,6 +377,7 @@ mod tests {
             include_str!("../../../fixtures/parallel_tools.jsonl"),
         ),
         ("error", include_str!("../../../fixtures/error.jsonl")),
+        ("admin", include_str!("../../../fixtures/admin.jsonl")),
     ];
 
     const ALLOWED_UNKNOWN_EVENTS: [&str; 3] =
@@ -414,6 +415,15 @@ mod tests {
             "gateway.ping" => Call::GatewayPing,
             "runtime.describe" => Call::RuntimeDescribe,
             "profiles.list" => Call::ProfilesList,
+            "profiles.create" => Call::ProfilesCreate(ProfilesCreateParams {
+                name: req_str(&params["name"]),
+                clone_from: opt_str(&params["clone_from"]),
+                description: req_str(&params["description"]),
+            }),
+            "cron.manage" => Call::CronList(CronListParams {
+                profile: req_str(&params["profile"]),
+            }),
+            "plugins.list" => Call::PluginsList,
             "session.create" => Call::SessionCreate(SessionCreateParams {
                 profile: req_str(&params["profile"]),
                 title: req_str(&params["title"]),

@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 hermes-proto.workspace = true
+markdown.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
