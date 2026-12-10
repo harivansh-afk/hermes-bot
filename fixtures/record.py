@@ -65,6 +65,13 @@ class Transcript:
 
 
 @dataclass(frozen=True)
+class Rpc:
+    method: str
+    params: dict
+    recorded: bool = True
+
+
+@dataclass(frozen=True)
 class Scenario:
     provider: object
     steps: list
@@ -218,6 +225,58 @@ SCENARIOS = {
             Transcript(),
         ],
     ),
+    "admin": Scenario(
+        provider=[],
+        steps=[
+            Rpc(
+                "cron.manage",
+                {
+                    "action": "add",
+                    "name": "morning brief",
+                    "schedule": "0 9 * * *",
+                    "prompt": "Write the morning brief.",
+                    "profile": PROFILE,
+                },
+                recorded=False,
+            ),
+            Rpc(
+                "cron.manage",
+                {
+                    "action": "add",
+                    "name": "weekly review",
+                    "schedule": "0 17 * * 5",
+                    "prompt": "Review the week.",
+                    "profile": PROFILE,
+                },
+                recorded=False,
+            ),
+            Rpc(
+                "cron.manage",
+                {"action": "pause", "name": "weekly review", "profile": PROFILE},
+                recorded=False,
+            ),
+            Rpc("plugins.list", {}),
+            Rpc("cron.manage", {"action": "list", "include_disabled": True, "profile": PROFILE}),
+            Rpc(
+                "profiles.create",
+                {"name": "helper", "clone_from": PROFILE, "description": "Helps with fixtures"},
+            ),
+            Rpc("profiles.list", {}),
+            Rpc("cron.manage", {"action": "list", "include_disabled": True, "profile": "helper"}),
+        ],
+    ),
+    "admin_refused": Scenario(
+        provider=[],
+        steps=[
+            Rpc(
+                "profiles.create",
+                {"name": "helper", "clone_from": PROFILE, "description": ""},
+                recorded=False,
+            ),
+            Rpc("profiles.create", {"name": "helper", "clone_from": PROFILE, "description": ""}),
+            Rpc("profiles.create", {"name": "sudo", "clone_from": PROFILE, "description": ""}),
+        ],
+    ),
     "e2e": Scenario(
         provider=[
             Text("Hello from the end to end test."),
@@ -267,8 +326,11 @@ class Recorder:
         self.turns_ended = 0
         self.last_event_by_type = {}
         self.pre_resume_events = 0
+        self.muted = False
 
     def write(self, direction, frame):
+        if self.muted:
+            return
         self.out.write(json.dumps({"dir": direction, "frame": frame}, sort_keys=True) + "\n")
 
     def observe(self, frame):
@@ -443,6 +505,10 @@ async def run_step(step, recorder, port):
             "session.transcript",
             {"profile": PROFILE, "session_id": recorder.session_id},
         )
+    elif isinstance(step, Rpc):
+        recorder.muted = not step.recorded
+        await recorder.call(step.method, step.params)
+        recorder.muted = False
 
 
 async def record(port, out, scenario):

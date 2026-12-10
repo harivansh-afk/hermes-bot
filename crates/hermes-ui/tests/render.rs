@@ -138,6 +138,9 @@ fn five_bots() -> Vec<BotSummary> {
             attention: Attention::None,
             pinned: true,
             section: None,
+            description: String::new(),
+            model: String::new(),
+            is_default: false,
         },
         BotSummary {
             profile: "ada".to_owned(),
@@ -150,6 +153,9 @@ fn five_bots() -> Vec<BotSummary> {
             attention: Attention::Unread,
             pinned: false,
             section: None,
+            description: String::new(),
+            model: String::new(),
+            is_default: false,
         },
         BotSummary {
             profile: "tyler".to_owned(),
@@ -162,6 +168,9 @@ fn five_bots() -> Vec<BotSummary> {
             attention: Attention::NeedsAnswer,
             pinned: false,
             section: None,
+            description: String::new(),
+            model: String::new(),
+            is_default: false,
         },
         BotSummary {
             profile: "jenny".to_owned(),
@@ -172,6 +181,9 @@ fn five_bots() -> Vec<BotSummary> {
             attention: Attention::None,
             pinned: false,
             section: None,
+            description: String::new(),
+            model: String::new(),
+            is_default: false,
         },
         BotSummary {
             profile: "milo".to_owned(),
@@ -182,6 +194,9 @@ fn five_bots() -> Vec<BotSummary> {
             attention: Attention::None,
             pinned: false,
             section: None,
+            description: String::new(),
+            model: String::new(),
+            is_default: false,
         },
     ]
 }
@@ -437,6 +452,9 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
             attention: Attention::None,
             pinned: false,
             section: None,
+            description: String::new(),
+            model: String::new(),
+            is_default: false,
         },
         BotSummary {
             profile: "sec-bot".to_owned(),
@@ -447,6 +465,9 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
             attention: Attention::None,
             pinned: false,
             section: Some("Work".to_owned()),
+            description: String::new(),
+            model: String::new(),
+            is_default: false,
         },
         BotSummary {
             profile: "pin-bot".to_owned(),
@@ -457,6 +478,9 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
             attention: Attention::None,
             pinned: true,
             section: None,
+            description: String::new(),
+            model: String::new(),
+            is_default: false,
         },
     ];
     let streaming = streaming_overflow_session();

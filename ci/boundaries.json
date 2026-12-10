@@ -11,6 +11,7 @@
     "owns": "the reducer and the presentation rules",
     "deps": [
       "hermes-proto",
+      "markdown",
       "serde"
     ]
   },

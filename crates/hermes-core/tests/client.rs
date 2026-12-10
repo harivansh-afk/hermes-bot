@@ -1,4 +1,6 @@
-use hermes_core::{Activity, Attention, Client, Effect, Input, Link, Row, RowBody, Session};
+use hermes_core::{
+    Activity, Attention, Client, Creation, Effect, Input, Link, Row, RowBody, Session,
+};
 use hermes_proto::{
     Call, ConnState, Envelope, Inbound, Json, ProfilesListReply, Reply, RpcError,
     SessionEventsSinceReply, SessionSnapshot, decode,
@@ -11,6 +13,8 @@ const APPROVAL: &str = include_str!("../../../fixtures/approval.jsonl");
 const CLARIFY: &str = include_str!("../../../fixtures/clarify.jsonl");
 const QUEUE: &str = include_str!("../../../fixtures/queue.jsonl");
 const RECONNECT: &str = include_str!("../../../fixtures/reconnect.jsonl");
+const ADMIN: &str = include_str!("../../../fixtures/admin.jsonl");
+const ADMIN_REFUSED: &str = include_str!("../../../fixtures/admin_refused.jsonl");
 const NOW: i64 = 1_796_930_000;
 const SEED: u64 = 7;
 const FIRST_SUBMISSION: &str = "hb-0000000000000007-1";
@@ -45,6 +49,24 @@ impl Recording {
             .find(|line| line["dir"] == "in" && line["frame"]["id"] == *id)
             .map(|line| line["frame"]["result"].clone())
             .unwrap_or_else(|| panic!("recording has no {method} reply"))
+    }
+
+    fn calls(&self, method: &str) -> Vec<(&Json, Result<Json, RpcError>)> {
+        self.lines
+            .iter()
+            .filter(|line| line["dir"] == "out" && line["frame"]["method"] == method)
+            .map(|sent| {
+                let answer = self
+                    .lines
+                    .iter()
+                    .find(|line| line["dir"] == "in" && line["frame"]["id"] == sent["frame"]["id"])
+                    .unwrap_or_else(|| panic!("recording has no reply to a {method} call"));
+                match decode(&answer["frame"].to_string()).expect("recorded frame decodes") {
+                    Inbound::Reply { outcome, .. } => (&sent["frame"]["params"], outcome),
+                    other => panic!("expected a reply, got {other:?}"),
+                }
+            })
+            .collect()
     }
 
     fn events(&self) -> Vec<Envelope> {
@@ -119,6 +141,18 @@ fn closed(client: &mut Client, effect: &Effect) -> Vec<Effect> {
         },
         NOW,
     )
+}
+
+fn typed<T: serde::de::DeserializeOwned>(outcome: &Result<Json, RpcError>) -> T {
+    let result = outcome.clone().expect("recorded call succeeded");
+    serde_json::from_value(result).expect("recorded result decodes")
+}
+
+fn create(name: &str, description: &str) -> Input {
+    Input::Create {
+        name: name.to_owned(),
+        description: description.to_owned(),
+    }
 }
 
 fn list_bots(client: &mut Client, recording: &Recording) -> Vec<Effect> {
@@ -200,6 +234,10 @@ fn a_drop_before_any_frame_ends_in_the_same_rows() {
         let recording = Recording::new(text);
         let events = recording.events();
         let total = events.len() as u64;
+        let mut undisturbed = open_chat(&recording);
+        feed(&mut undisturbed, &events);
+        let preview = undisturbed.bots()[0].preview.clone();
+        assert!(!preview.is_empty());
         for drop_at in 0..=events.len() {
             let mut client = open_chat(&recording);
             feed(&mut client, &events[..drop_at]);
@@ -224,6 +262,7 @@ fn a_drop_before_any_frame_ends_in_the_same_rows() {
                 assert!(later.is_empty(), "{later:?}");
             }
             assert_eq!(bodies(&client.rows()), bodies(&reduced(&events)));
+            assert_eq!(client.bots()[0].preview, preview);
         }
     }
 }
@@ -250,6 +289,7 @@ fn a_stale_epoch_rebuilds_the_chat_from_the_snapshot() {
     assert!(
         matches!(bodies(&rows)[..], [RowBody::User { text, .. }] if text == "stream across reconnect")
     );
+    assert_eq!(client.bots()[0].preview, "stream across reconnect");
     assert!(matches!(
         client.bots()[0].activity,
         Activity::Thinking { .. }
@@ -312,6 +352,7 @@ fn a_restored_client_shows_the_saved_roster_and_rows_before_the_socket_connects(
     assert_eq!(second.link(), Link::Connecting);
     assert_eq!(second.selected(), Some("default"));
     assert_eq!(second.bots()[0].preview, "The command printed fixture.");
+    assert_eq!(second.bots()[0].model, "fake-model");
     assert_eq!(bodies(&second.rows()), bodies(&first.rows()));
 }
 
@@ -351,4 +392,228 @@ fn answers_go_out_as_the_recorded_calls() {
         assert_eq!(answer.call.method(), respond);
         assert_eq!(answer.call.params(), recording.sent(respond)["params"]);
     }
+}
+
+#[test]
+fn a_created_bot_is_cloned_from_the_default_and_selected_once_listed() {
+    let admin = Recording::new(ADMIN);
+    let creates = admin.calls("profiles.create");
+    let (sent, created) = &creates[0];
+    let lists = admin.calls("profiles.list");
+    let mut client = Client::new(SEED);
+    assert!(list_bots(&mut client, &admin).is_empty());
+
+    let call = one(client.step(create("helper", "Helps with fixtures"), NOW));
+    assert_eq!(call.call.method(), "profiles.create");
+    assert_eq!(call.call.params(), **sent);
+    let pending = Creation::Pending {
+        name: "helper".to_owned(),
+    };
+    assert_eq!(client.creation(), &pending);
+    assert!(client.step(create("second", ""), NOW).is_empty());
+    assert_eq!(client.creation(), &pending);
+
+    let relist = one(ok(
+        &mut client,
+        &call,
+        Reply::ProfilesCreate(typed(created)),
+    ));
+    assert_eq!(relist.call, Call::ProfilesList);
+    assert_eq!(client.creation(), &Creation::Idle);
+    assert_eq!(client.selected(), Some("helper"));
+
+    ok(
+        &mut client,
+        &relist,
+        Reply::ProfilesList(typed(&lists[1].1)),
+    );
+    assert_eq!(client.selected(), Some("helper"));
+    let bots = client.bots();
+    let helper = bots
+        .iter()
+        .find(|bot| bot.profile == "helper")
+        .expect("the roster lists the new bot");
+    assert_eq!(helper.description, "Helps with fixtures");
+    assert!(!helper.is_default);
+    assert!(
+        bots.iter()
+            .any(|bot| bot.is_default && bot.model == "fake-model")
+    );
+    assert!(client.rows().is_empty());
+}
+
+#[test]
+fn a_refused_name_fails_with_the_words_hermes_sent() {
+    let refused = Recording::new(ADMIN_REFUSED);
+    let mut client = Client::new(SEED);
+    list_bots(&mut client, &refused);
+    for (sent, outcome) in refused.calls("profiles.create") {
+        let name = sent["name"].as_str().expect("create names the bot");
+        let error = outcome.expect_err("hermes refused this name");
+        let call = one(client.step(create(name, ""), NOW));
+        assert_eq!(call.call.params(), *sent);
+        let after = client.step(
+            Input::Reply {
+                tag: call.tag,
+                reply: Err(error.clone()),
+            },
+            NOW,
+        );
+        assert!(after.is_empty(), "{after:?}");
+        assert!(error.message.contains(name));
+        assert_eq!(
+            client.creation(),
+            &Creation::Failed {
+                name: name.to_owned(),
+                message: error.message,
+            }
+        );
+        assert_eq!(client.selected(), Some("default"));
+    }
+}
+
+#[test]
+fn a_create_without_a_connection_fails_instead_of_waiting() {
+    let admin = Recording::new(ADMIN);
+    let mut client = Client::new(SEED);
+    assert!(client.step(create("helper", ""), NOW).is_empty());
+    assert!(matches!(
+        client.creation(),
+        Creation::Failed { name, message } if name == "helper" && !message.is_empty()
+    ));
+
+    list_bots(&mut client, &admin);
+    one(client.step(create("helper", ""), NOW));
+    client.step(Input::Conn(ConnState::Backoff), NOW);
+    assert!(matches!(
+        client.creation(),
+        Creation::Failed { name, message } if name == "helper" && !message.is_empty()
+    ));
+}
+
+#[test]
+fn inspecting_lists_the_routines_of_the_selected_bot_only() {
+    let admin = Recording::new(ADMIN);
+    let lists = admin.calls("profiles.list");
+    let crons = admin.calls("cron.manage");
+    let mut client = Client::new(SEED);
+    let listing = one(client.step(Input::Conn(ConnState::Ready), NOW));
+    ok(
+        &mut client,
+        &listing,
+        Reply::ProfilesList(typed(&lists[1].1)),
+    );
+    assert_eq!(client.selected(), Some("default"));
+    assert_eq!(client.routines(), None);
+
+    let (sent, listed) = &crons[0];
+    let inspect = one(client.step(Input::Inspect, NOW));
+    assert_eq!(inspect.call.method(), "cron.manage");
+    assert_eq!(inspect.call.params(), **sent);
+    ok(&mut client, &inspect, Reply::CronList(typed(listed)));
+    let seen: Vec<_> = client
+        .routines()
+        .expect("routines arrived")
+        .iter()
+        .map(|routine| {
+            (
+                routine.name.as_str(),
+                routine.schedule.as_str(),
+                routine.enabled,
+                routine.next_run.is_some(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("morning brief", "0 9 * * *", true, true),
+            ("weekly review", "0 17 * * 5", false, true),
+        ]
+    );
+    let again = one(client.step(Input::Inspect, NOW));
+    closed(&mut client, &again);
+    assert_eq!(client.routines().map(<[_]>::len), Some(2));
+
+    client.step(Input::Select("helper".to_owned()), NOW);
+    assert_eq!(client.routines(), None);
+    let inspect = one(client.step(Input::Inspect, NOW));
+    assert_eq!(inspect.call.params(), *crons[1].0);
+    closed(&mut client, &inspect);
+    assert_eq!(client.routines(), Some(&[][..]));
+
+    client.step(Input::Select("default".to_owned()), NOW);
+    assert_eq!(client.routines().map(<[_]>::len), Some(2));
+
+    client.step(Input::Conn(ConnState::Backoff), NOW);
+    assert!(client.step(Input::Inspect, NOW).is_empty());
+    assert_eq!(client.routines().map(<[_]>::len), Some(2));
+}
+
+#[test]
+fn plugins_are_listed_once_asked_while_online() {
+    let admin = Recording::new(ADMIN);
+    let plugins = admin.calls("plugins.list");
+    let (sent, listed) = &plugins[0];
+    let mut client = Client::new(SEED);
+    assert!(client.step(Input::Plugins, NOW).is_empty());
+    list_bots(&mut client, &admin);
+    assert_eq!(client.plugins(), None);
+
+    let call = one(client.step(Input::Plugins, NOW));
+    assert_eq!(call.call, Call::PluginsList);
+    assert_eq!(call.call.params(), **sent);
+    ok(&mut client, &call, Reply::PluginsList(typed(listed)));
+    let rows = client.plugins().expect("plugins arrived");
+    let recorded = listed.as_ref().expect("recorded call succeeded")["plugins"]
+        .as_array()
+        .expect("plugins is a list")
+        .len();
+    assert_eq!(rows.len(), recorded);
+    assert!(
+        rows.iter()
+            .any(|row| row.name == "disk-cleanup" && row.version == "2.0.0" && !row.enabled)
+    );
+    assert!(rows.iter().any(|row| row.enabled));
+}
+
+#[test]
+fn previews_are_one_plain_line_from_the_server_and_from_live_rows() {
+    let admin = Recording::new(ADMIN);
+    let mut listed = admin.calls("profiles.list")[1]
+        .1
+        .clone()
+        .expect("recorded call succeeded");
+    listed["profiles"][0]["canonical_session"]["preview"] =
+        json!("- **Fri Dec 11, 1pm:** Dex x `Bu");
+    let mut client = Client::new(SEED);
+    let listing = one(client.step(Input::Conn(ConnState::Ready), NOW));
+    ok(
+        &mut client,
+        &listing,
+        Reply::ProfilesList(typed(&Ok(listed))),
+    );
+    assert_eq!(client.bots()[0].preview, "Fri Dec 11, 1pm: Dex x Bu");
+    assert_eq!(
+        client.saved_roster().bots[0].preview,
+        "Fri Dec 11, 1pm: Dex x Bu"
+    );
+
+    let mut long = admin.calls("profiles.list")[1]
+        .1
+        .clone()
+        .expect("recorded call succeeded");
+    long["profiles"][0]["canonical_session"]["preview"] = json!("word ".repeat(500));
+    let listing = one(client.step(Input::Conn(ConnState::Ready), NOW));
+    ok(&mut client, &listing, Reply::ProfilesList(typed(&Ok(long))));
+    let shown = client.bots()[0].preview.chars().count();
+    assert!((1..=400).contains(&shown), "{shown}");
+
+    let text = Recording::new(TEXT);
+    let mut client = open_chat(&text);
+    feed(&mut client, &text.events());
+    assert_eq!(
+        client.bots()[0].preview,
+        "Hello from the fixture provider. This reply has markdown and two sentences."
+    );
 }
