@@ -1,13 +1,22 @@
 use std::rc::Rc;
 
-use gpui_kit::{prelude::FluentBuilder as _, *};
+use gpui_kit::{
+    base::{
+        RoleOverride,
+        input::{InputBase, InputState},
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
 use hermes_avatar::{Identity, State, pose};
 use hermes_core::{Activity, Attention, BotSummary};
 
 use crate::avatar::Avatar;
+use crate::icon::{Icon, icon};
 use crate::tokens::{self, Appearance, Palette};
 
 pub type SelectBotHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+pub(crate) type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 const SECONDS_PER_DAY: i64 = 86_400;
 const SECONDS_PER_HOUR: i64 = 3_600;
@@ -23,10 +32,33 @@ const WEEKDAYS: [&str; 7] = [
     "Tuesday",
     "Wednesday",
 ];
+const NO_MATCHES: &str = "No Bots found";
 
 enum RosterEntry<'a> {
     Section(&'a str),
     Bot(&'a BotSummary),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FooterRow {
+    Plugins,
+    Account,
+}
+
+pub(crate) struct Sidebar<'a> {
+    pub bots: &'a [BotSummary],
+    pub selected: Option<&'a str>,
+    pub active_footer: Option<FooterRow>,
+    pub search: &'a Entity<InputState>,
+    pub account: &'a str,
+    pub appearance: Appearance,
+    pub now_unix: i64,
+    pub utc_offset: i64,
+    pub avatar_t: f32,
+    pub on_select: SelectBotHandler,
+    pub on_new_bot: ClickHandler,
+    pub on_plugins: ClickHandler,
+    pub on_account: ClickHandler,
 }
 
 pub(crate) fn activity_to_avatar_state(activity: &Activity) -> State {
@@ -38,28 +70,32 @@ pub(crate) fn activity_to_avatar_state(activity: &Activity) -> State {
     }
 }
 
-pub fn sidebar(
-    bots: &[BotSummary],
-    selected: Option<&str>,
-    appearance: Appearance,
-    now_unix: i64,
-    avatar_t: f32,
-    on_select: Option<SelectBotHandler>,
-) -> impl IntoElement {
-    let palette = tokens::palette(appearance);
-    let entries = ordered_entries(bots);
-    let rows = entries.into_iter().map(|entry| match entry {
-        RosterEntry::Section(name) => section_header(name, palette).into_any_element(),
-        RosterEntry::Bot(bot) => roster_row(
-            bot,
-            selected == Some(bot.profile.as_str()),
-            palette,
-            now_unix,
-            avatar_t,
-            on_select.clone(),
-        )
-        .into_any_element(),
-    });
+pub(crate) fn sidebar(props: Sidebar<'_>, window: &Window, cx: &App) -> impl IntoElement {
+    let palette = tokens::palette(props.appearance);
+    let query = props.search.read(cx).value().trim().to_lowercase();
+    let matching: Vec<BotSummary> = props
+        .bots
+        .iter()
+        .filter(|bot| matches_query(bot, &query))
+        .cloned()
+        .collect();
+    let rows: Vec<AnyElement> = ordered_entries(&matching)
+        .into_iter()
+        .map(|entry| match entry {
+            RosterEntry::Section(name) => section_header(name, palette).into_any_element(),
+            RosterEntry::Bot(bot) => roster_row(
+                bot,
+                props.selected == Some(bot.profile.as_str()),
+                palette,
+                props.now_unix + props.utc_offset,
+                props.utc_offset,
+                props.avatar_t,
+                props.on_select.clone(),
+            )
+            .into_any_element(),
+        })
+        .collect();
+    let no_matches = rows.is_empty() && !query.is_empty();
 
     div()
         .id("sidebar")
@@ -71,8 +107,8 @@ pub fn sidebar(
         .flex()
         .flex_col()
         .bg(rgb(palette.sidebar))
-        .child(title_bar(palette))
-        .child(search_field(palette))
+        .child(title_bar(palette, props.on_new_bot))
+        .child(search_field(props.search, palette, window, cx))
         .child(
             div()
                 .id("sidebar-roster")
@@ -86,7 +122,57 @@ pub fn sidebar(
                 .flex()
                 .flex_col()
                 .gap(px(tokens::ROSTER_ROW_GAP))
-                .children(rows),
+                .children(rows)
+                .when(no_matches, |d| {
+                    d.child(
+                        div()
+                            .id("sidebar-no-matches")
+                            .test_support()
+                            .px(px(tokens::ROSTER_ROW_PAD))
+                            .py(px(tokens::ROSTER_ROW_PAD))
+                            .text_size(px(tokens::FONT_SIZE_SUB))
+                            .line_height(px(tokens::LINE_HEIGHT_SUB))
+                            .text_color(rgba(palette.ink_40))
+                            .child(NO_MATCHES),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .id("sidebar-footer")
+                .test_support()
+                .px(px(tokens::FOOTER_PAD))
+                .pb(px(tokens::FOOTER_PAD))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap(px(tokens::FOOTER_GAP))
+                .child(footer_row(
+                    "sidebar-plugins",
+                    "Plugins",
+                    icon(
+                        Icon::Plug,
+                        tokens::PLUG_ICON_WIDTH,
+                        tokens::PLUG_ICON_HEIGHT,
+                        rgb(palette.ink),
+                    ),
+                    props.active_footer == Some(FooterRow::Plugins),
+                    palette,
+                    props.on_plugins,
+                ))
+                .child(footer_row(
+                    "sidebar-account",
+                    props.account,
+                    icon(
+                        Icon::Person,
+                        tokens::PERSON_ICON_SIZE,
+                        tokens::PERSON_ICON_SIZE,
+                        rgba(palette.ink_60),
+                    ),
+                    props.active_footer == Some(FooterRow::Account),
+                    palette,
+                    props.on_account,
+                )),
         )
         .child(
             div()
@@ -97,6 +183,12 @@ pub fn sidebar(
                 .w(px(tokens::HAIRLINE))
                 .bg(rgba(palette.ink_10)),
         )
+}
+
+fn matches_query(bot: &BotSummary, query: &str) -> bool {
+    query.is_empty()
+        || bot.name.to_lowercase().contains(query)
+        || bot.preview.to_lowercase().contains(query)
 }
 
 fn ordered_entries(bots: &[BotSummary]) -> Vec<RosterEntry<'_>> {
@@ -133,7 +225,7 @@ fn ordered_entries(bots: &[BotSummary]) -> Vec<RosterEntry<'_>> {
     entries
 }
 
-fn title_bar(palette: Palette) -> impl IntoElement {
+fn title_bar(palette: Palette, on_new_bot: ClickHandler) -> impl IntoElement {
     div()
         .id("sidebar-titlebar")
         .test_support()
@@ -144,19 +236,53 @@ fn title_bar(palette: Palette) -> impl IntoElement {
         .flex_row()
         .items_center()
         .justify_end()
-        .child(
-            div()
-                .w(px(tokens::ICON_BUTTON_SIZE))
-                .h(px(tokens::ICON_BUTTON_SIZE))
-                .rounded(px(tokens::SEARCH_RADIUS))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(plus_glyph(px(tokens::PLUS_ICON_SIZE), rgba(palette.ink_60))),
-        )
+        .child(icon_button(
+            "sidebar-new-bot",
+            "New Bot",
+            icon(
+                Icon::Plus,
+                tokens::PLUS_ICON_SIZE,
+                tokens::PLUS_ICON_SIZE,
+                rgba(palette.ink_60),
+            ),
+            palette,
+            on_new_bot,
+        ))
 }
 
-fn search_field(palette: Palette) -> impl IntoElement {
+pub(crate) fn icon_button(
+    id: &'static str,
+    label: &'static str,
+    glyph: Svg,
+    palette: Palette,
+    on_click: ClickHandler,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label)
+        .w(px(tokens::ICON_BUTTON_SIZE))
+        .h(px(tokens::ICON_BUTTON_SIZE))
+        .rounded(px(tokens::ICON_BUTTON_RADIUS))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|s| s.bg(rgba(palette.hover)))
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(glyph)
+}
+
+fn search_field(
+    search: &Entity<InputState>,
+    palette: Palette,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
+    let focused = search.read(cx).focus_handle(cx).is_focused(window);
+    let input = search.clone();
     div()
         .px(px(tokens::SEARCH_OUTER_PAD_X))
         .pt(px(tokens::SEARCH_OUTER_PAD_TOP))
@@ -175,17 +301,81 @@ fn search_field(palette: Palette) -> impl IntoElement {
                 .items_center()
                 .gap(px(tokens::SEARCH_GAP))
                 .bg(rgba(palette.control_fill))
-                .child(magnifier_glyph(
-                    px(tokens::SEARCH_ICON_SIZE),
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    let handle = input.read(cx).focus_handle(cx);
+                    window.focus(&handle, cx);
+                })
+                .child(icon(
+                    Icon::Search,
+                    tokens::SEARCH_ICON_SIZE,
+                    tokens::SEARCH_ICON_SIZE,
                     rgba(palette.ink_40),
                 ))
                 .child(
-                    div()
+                    InputBase::new("sidebar-search-input")
+                        .semantic_owner(search.entity_id())
+                        .role(RoleOverride::Presentational)
+                        .focused(focused)
+                        .flex_1()
+                        .min_w_0()
                         .text_size(px(tokens::FONT_SIZE_BODY))
                         .line_height(px(tokens::LINE_HEIGHT_BODY))
-                        .text_color(rgba(palette.ink_40))
-                        .child("Search"),
+                        .text_color(rgb(palette.ink))
+                        .child(search.clone()),
                 ),
+        )
+}
+
+fn footer_row(
+    id: &'static str,
+    label: &str,
+    glyph: Svg,
+    selected: bool,
+    palette: Palette,
+    on_click: ClickHandler,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label.to_owned())
+        .aria_selected(selected)
+        .w_full()
+        .p(px(tokens::FOOTER_ROW_PAD))
+        .rounded(px(tokens::ROSTER_ROW_RADIUS))
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(tokens::FOOTER_ROW_GAP))
+        .cursor_pointer()
+        .when(selected, |d| d.bg(rgba(palette.selected)))
+        .when(!selected, |d| d.hover(|s| s.bg(rgba(palette.hover))))
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(
+            div()
+                .w(px(tokens::FOOTER_ICON_SIZE))
+                .h(px(tokens::FOOTER_ICON_SIZE))
+                .rounded_full()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(palette.panel))
+                .border(px(tokens::SUBTLE_BORDER))
+                .border_color(rgba(palette.ink_10))
+                .child(glyph),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(tokens::FONT_SIZE_SUB))
+                .line_height(px(tokens::LINE_HEIGHT_SUB))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(palette.ink))
+                .child(label.to_owned()),
         )
 }
 
@@ -206,9 +396,10 @@ fn roster_row(
     bot: &BotSummary,
     selected: bool,
     palette: Palette,
-    now_unix: i64,
+    local_now: i64,
+    utc_offset: i64,
     avatar_t: f32,
-    on_select: Option<SelectBotHandler>,
+    on_select: SelectBotHandler,
 ) -> impl IntoElement {
     let avatar_pose = pose(
         Identity::from_name(&bot.profile),
@@ -217,7 +408,7 @@ fn roster_row(
     );
     let time_label = bot
         .last_active_unix
-        .map(|ts| format_timestamp(ts, now_unix))
+        .map(|ts| format_timestamp(ts + utc_offset, local_now))
         .unwrap_or_default();
     let attention_color = match bot.attention {
         Attention::None => None,
@@ -244,9 +435,7 @@ fn roster_row(
         .cursor_pointer()
         .when(selected, |d| d.bg(rgba(palette.selected)))
         .when(!selected, |d| d.hover(|s| s.bg(rgba(palette.hover))))
-        .when_some(on_select, |d, handler| {
-            d.on_click(move |_, window, cx| handler(&profile, window, cx))
-        })
+        .on_click(move |_, window, cx| on_select(&profile, window, cx))
         .child(
             div()
                 .id("roster-avatar")
@@ -327,9 +516,10 @@ fn roster_row(
         )
 }
 
-fn format_timestamp(unix: i64, now_unix: i64) -> String {
+fn format_timestamp(local: i64, local_now: i64) -> String {
+    let unix = local;
     let day = unix.div_euclid(SECONDS_PER_DAY);
-    let now_day = now_unix.div_euclid(SECONDS_PER_DAY);
+    let now_day = local_now.div_euclid(SECONDS_PER_DAY);
     let delta_days = now_day - day;
     if delta_days == 0 {
         let sec = unix.rem_euclid(SECONDS_PER_DAY);
@@ -347,88 +537,4 @@ fn format_timestamp(unix: i64, now_unix: i64) -> String {
     }
     let idx = day.rem_euclid(DAYS_IN_WEEK) as usize;
     WEEKDAYS[idx].to_owned()
-}
-
-const PLUS_HALF_SPAN: f32 = 0.4;
-const MAGNIFIER_CENTER: f32 = 0.42;
-const MAGNIFIER_RADIUS: f32 = 0.30;
-const CIRCLE_KAPPA: f32 = 0.5523;
-const MAGNIFIER_HANDLE_START: f32 = 0.64;
-const MAGNIFIER_HANDLE_END: f32 = 0.88;
-
-pub(crate) fn plus_glyph(size: Pixels, color: Rgba) -> impl IntoElement {
-    canvas(
-        move |bounds, _, _| {
-            let mut builder = PathBuilder::stroke(px(tokens::ICON_STROKE));
-            let cx = bounds.center().x;
-            let cy = bounds.center().y;
-            let half = bounds.size.width * PLUS_HALF_SPAN;
-            builder.move_to(point(cx - half, cy));
-            builder.line_to(point(cx + half, cy));
-            builder.move_to(point(cx, cy - half));
-            builder.line_to(point(cx, cy + half));
-            builder.build().ok()
-        },
-        move |_, path, window, _| {
-            if let Some(path) = path {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .w(size)
-    .h(size)
-    .flex_shrink_0()
-}
-
-fn magnifier_glyph(size: Pixels, color: Rgba) -> impl IntoElement {
-    canvas(
-        move |bounds, _, _| {
-            let mut builder = PathBuilder::stroke(px(tokens::ICON_STROKE));
-            let w: f32 = bounds.size.width.into();
-            let ox = bounds.origin.x;
-            let oy = bounds.origin.y;
-            let cx = MAGNIFIER_CENTER * w;
-            let cy = MAGNIFIER_CENTER * w;
-            let r = MAGNIFIER_RADIUS * w;
-            let k = r * CIRCLE_KAPPA;
-            builder.move_to(point(ox + px(cx), oy + px(cy - r)));
-            builder.cubic_bezier_to(
-                point(ox + px(cx + r), oy + px(cy)),
-                point(ox + px(cx + k), oy + px(cy - r)),
-                point(ox + px(cx + r), oy + px(cy - k)),
-            );
-            builder.cubic_bezier_to(
-                point(ox + px(cx), oy + px(cy + r)),
-                point(ox + px(cx + r), oy + px(cy + k)),
-                point(ox + px(cx + k), oy + px(cy + r)),
-            );
-            builder.cubic_bezier_to(
-                point(ox + px(cx - r), oy + px(cy)),
-                point(ox + px(cx - k), oy + px(cy + r)),
-                point(ox + px(cx - r), oy + px(cy + k)),
-            );
-            builder.cubic_bezier_to(
-                point(ox + px(cx), oy + px(cy - r)),
-                point(ox + px(cx - r), oy + px(cy - k)),
-                point(ox + px(cx - k), oy + px(cy - r)),
-            );
-            builder.move_to(point(
-                ox + px(MAGNIFIER_HANDLE_START * w),
-                oy + px(MAGNIFIER_HANDLE_START * w),
-            ));
-            builder.line_to(point(
-                ox + px(MAGNIFIER_HANDLE_END * w),
-                oy + px(MAGNIFIER_HANDLE_END * w),
-            ));
-            builder.build().ok()
-        },
-        move |_, path, window, _| {
-            if let Some(path) = path {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .w(size)
-    .h(size)
-    .flex_shrink_0()
 }

@@ -58,6 +58,7 @@
       "hermes-net",
       "hermes-proto",
       "hermes-ui",
+      "jiff",
       "security-framework"
     ]
   }

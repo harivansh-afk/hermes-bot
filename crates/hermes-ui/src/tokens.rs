@@ -124,7 +124,11 @@ pub const TITLE_BAR_PAD_X: f32 = 12.0;
 pub const TRAFFIC_LIGHT_X: f32 = 14.0;
 pub const TRAFFIC_LIGHT_Y: f32 = 15.0;
 pub const ICON_BUTTON_SIZE: f32 = 28.0;
+pub const ICON_BUTTON_RADIUS: f32 = 8.0;
 pub const PLUS_ICON_SIZE: f32 = 12.0;
+pub const MONITOR_ICON_WIDTH: f32 = 13.0;
+pub const MONITOR_ICON_HEIGHT: f32 = 12.0;
+pub const CLOSE_ICON_SIZE: f32 = 10.0;
 
 pub const SEARCH_OUTER_PAD_X: f32 = 12.0;
 pub const SEARCH_OUTER_PAD_TOP: f32 = 4.0;
@@ -147,6 +151,39 @@ pub const ROSTER_SECTION_PAD_TOP: f32 = 8.0;
 pub const ROSTER_SECTION_PAD_BOTTOM: f32 = 6.0;
 pub const UNREAD_MARK_SIZE: f32 = 8.0;
 
+pub const FOOTER_PAD: f32 = 12.0;
+pub const FOOTER_GAP: f32 = 2.0;
+pub const FOOTER_ROW_PAD: f32 = 6.0;
+pub const FOOTER_ROW_GAP: f32 = 8.0;
+pub const FOOTER_ICON_SIZE: f32 = 28.0;
+pub const PLUG_ICON_WIDTH: f32 = 9.0;
+pub const PLUG_ICON_HEIGHT: f32 = 14.0;
+pub const PERSON_ICON_SIZE: f32 = 14.0;
+
+pub const INSPECTOR_WIDTH: f32 = 320.0;
+pub const INSPECTOR_PAD_X: f32 = 12.0;
+pub const INSPECTOR_AVATAR_SIZE: f32 = 64.0;
+pub const INSPECTOR_IDENTITY_GAP: f32 = 8.0;
+pub const INSPECTOR_IDENTITY_PAD_Y: f32 = 16.0;
+pub const ROUTINE_ROW_PAD_X: f32 = 8.0;
+pub const ROUTINE_ROW_PAD_Y: f32 = 6.0;
+pub const ROUTINE_ROW_GAP: f32 = 8.0;
+pub const ROUTINE_ROW_RADIUS: f32 = 8.0;
+pub const ROUTINE_ICON_SIZE: f32 = 14.0;
+
+pub const PAGE_PAD_X: f32 = 20.0;
+pub const PAGE_PAD_Y: f32 = 16.0;
+pub const PAGE_MAX_WIDTH: f32 = 560.0;
+pub const PAGE_ROW_HEIGHT: f32 = 44.0;
+pub const PAGE_ROW_PAD_X: f32 = 12.0;
+pub const PAGE_ROW_GAP: f32 = 12.0;
+pub const PAGE_GROUP_RADIUS: f32 = 10.0;
+pub const PILL_PAD_X: f32 = 8.0;
+pub const PILL_PAD_Y: f32 = 2.0;
+
+pub const DIALOG_SCRIM: u32 = 0x00000033;
+pub const DIALOG_BUTTON_GAP: f32 = 8.0;
+
 pub const CHAT_HEADER_HEIGHT: f32 = 44.0;
 pub const CHAT_HEADER_PAD_X: f32 = 8.0;
 pub const CHAT_HEADER_PILL_PAD_X: f32 = 6.0;
@@ -160,16 +197,21 @@ pub const BANNER_GAP: f32 = 6.0;
 pub const BANNER_DOT_SIZE: f32 = 6.0;
 
 pub const TRANSCRIPT_PAD_X: f32 = 20.0;
-pub const TRANSCRIPT_PAD_TOP: f32 = 16.0;
-pub const TRANSCRIPT_PAD_BOTTOM: f32 = 20.0;
+pub const TRANSCRIPT_PAD_TOP: f32 = 20.0;
+pub const TRANSCRIPT_PAD_BOTTOM: f32 = 24.0;
 pub const TRANSCRIPT_ROW_GAP: f32 = 16.0;
+pub const TRANSCRIPT_STACK_GAP: f32 = 4.0;
 pub const TRANSCRIPT_OVERDRAW: f32 = 200.0;
 
 pub const BUBBLE_PAD_X: f32 = 12.0;
 pub const BUBBLE_PAD_Y: f32 = 8.0;
 pub const BUBBLE_RADIUS: f32 = 16.0;
 pub const BUBBLE_RADIUS_SINGLE: f32 = 18.0;
-pub const BUBBLE_MAX_WIDTH: f32 = 520.0;
+pub const BUBBLE_RADIUS_STACKED: f32 = 6.0;
+pub const BUBBLE_MAX_FRACTION: f32 = 0.78;
+pub const BUBBLE_MAX_WIDTH: f32 = 680.0;
+pub const DELIVERED_CAPTION_PAD_X: f32 = 4.0;
+pub const DELIVERED_CAPTION_GAP: f32 = 4.0;
 
 pub const FOLD_ROW_RADIUS: f32 = 8.0;
 pub const FOLD_ROW_PAD_X: f32 = 10.0;

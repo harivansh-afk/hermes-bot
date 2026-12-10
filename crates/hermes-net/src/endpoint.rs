@@ -49,6 +49,10 @@ impl Endpoint {
         })
     }
 
+    pub fn host(&self) -> &str {
+        self.base.host_str().unwrap_or_default()
+    }
+
     pub(crate) fn ws_url(&self) -> String {
         let mut url = self.base.clone();
         url.query_pairs_mut().append_pair("token", &self.token);

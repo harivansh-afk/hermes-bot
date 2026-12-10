@@ -8,18 +8,11 @@ use gpui_kit::{
     *,
 };
 
-use crate::sidebar::plus_glyph;
+use crate::icon::{Icon, icon};
 use crate::tokens::{self, Appearance, Palette};
 
 pub type SendHandler = Box<dyn Fn(String, &mut Window, &mut App)>;
 pub type InterruptHandler = Rc<dyn Fn(&mut Window, &mut App)>;
-
-const ARROW_CENTER_X: f32 = 0.5;
-const ARROW_SHAFT_TOP: f32 = 0.24;
-const ARROW_SHAFT_BOTTOM: f32 = 0.78;
-const ARROW_HEAD_Y: f32 = 0.48;
-const ARROW_HEAD_LEFT: f32 = 0.26;
-const ARROW_HEAD_RIGHT: f32 = 0.74;
 
 pub struct Composer {
     input: Entity<TextareaState>,
@@ -103,6 +96,11 @@ impl Composer {
     ) {
         let placeholder = placeholder.into();
         self.input.update(cx, |state, cx| {
+            state.set_accessibility(
+                InputAccessibility::new(Some(Role::TextInput))
+                    .with_placeholder(Some(placeholder.clone()))
+                    .with_value_exposed(true),
+            );
             state.set_placeholder(placeholder, window, cx);
         });
     }
@@ -164,11 +162,15 @@ impl Render for Composer {
                             .rounded_full()
                             .flex_shrink_0()
                             .bg(rgba(palette.control_fill))
+                            .border(px(tokens::SUBTLE_BORDER))
+                            .border_color(rgba(palette.ink_10))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(plus_glyph(
-                                px(tokens::COMPOSER_PLUS_SIZE),
+                            .child(icon(
+                                Icon::Plus,
+                                tokens::COMPOSER_PLUS_SIZE,
+                                tokens::COMPOSER_PLUS_SIZE,
                                 rgba(palette.ink_60),
                             )),
                     )
@@ -235,8 +237,10 @@ fn action_button(show_stop: bool, palette: Palette, cx: &mut Context<Composer>) 
         .items_center()
         .justify_center()
         .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
-        .child(send_arrow_glyph(
-            px(tokens::COMPOSER_SEND_ICON_SIZE),
+        .child(icon(
+            Icon::ArrowUp,
+            tokens::COMPOSER_SEND_ICON_SIZE,
+            tokens::COMPOSER_SEND_ICON_SIZE,
             rgb(palette.on_ink),
         ))
         .into_any_element()
@@ -253,37 +257,4 @@ fn editor_style(appearance: Appearance) -> InputEditorStyle {
         caret: rgb(palette.ink).into(),
         ..Default::default()
     }
-}
-
-fn send_arrow_glyph(size: Pixels, color: Rgba) -> impl IntoElement {
-    canvas(
-        move |bounds, _, _| {
-            let mut builder = PathBuilder::stroke(px(tokens::ICON_STROKE));
-            let ox = bounds.origin.x;
-            let oy = bounds.origin.y;
-            let w: f32 = bounds.size.width.into();
-            let h: f32 = bounds.size.height.into();
-            let cx = ox + px(w * ARROW_CENTER_X);
-            builder.move_to(point(cx, oy + px(h * ARROW_SHAFT_BOTTOM)));
-            builder.line_to(point(cx, oy + px(h * ARROW_SHAFT_TOP)));
-            builder.move_to(point(
-                ox + px(w * ARROW_HEAD_LEFT),
-                oy + px(h * ARROW_HEAD_Y),
-            ));
-            builder.line_to(point(cx, oy + px(h * ARROW_SHAFT_TOP)));
-            builder.line_to(point(
-                ox + px(w * ARROW_HEAD_RIGHT),
-                oy + px(h * ARROW_HEAD_Y),
-            ));
-            builder.build().ok()
-        },
-        move |_, path, window, _| {
-            if let Some(path) = path {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .w(size)
-    .h(size)
-    .flex_shrink_0()
 }

@@ -1,37 +1,66 @@
 use std::rc::Rc;
 
-use gpui_kit::{prelude::FluentBuilder as _, *};
+use gpui_kit::{
+    base::input::{InputAccessibility, InputEvent, InputState},
+    prelude::FluentBuilder as _,
+    *,
+};
 use hermes_avatar::{Identity, pose};
 use hermes_core::{Activity, BotSummary, Link, Row};
 
 use crate::avatar::Avatar;
 use crate::composer::{Composer, InterruptHandler};
-use crate::sidebar::{SelectBotHandler, activity_to_avatar_state, sidebar};
+use crate::field::field_editor_style;
+use crate::header::{chat_header, page_header, panel_header};
+use crate::inspector::inspector;
+use crate::pages::settings_page;
+use crate::sidebar::{
+    ClickHandler, FooterRow, SelectBotHandler, Sidebar, activity_to_avatar_state, sidebar,
+};
 use crate::tokens::{self, Appearance, Palette};
 use crate::transcript::{AnswerHandler, Transcript};
 
 const EMPTY_SUBTITLE: &str = "Send a message to start chatting.";
+const SEARCH_PLACEHOLDER: &str = "Search";
 
 pub struct WindowState {
     pub bots: Vec<BotSummary>,
     pub selected: Option<String>,
     pub rows: Vec<Row>,
     pub link: Link,
+    pub server: String,
     pub appearance: Appearance,
     pub now_unix: i64,
+    pub utc_offset: i64,
     pub avatar_t: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Chat,
+    Plugins,
+    Settings,
 }
 
 pub struct BotWindow {
     bots: Vec<BotSummary>,
     selected: Option<String>,
     link: Link,
+    server: String,
     appearance: Appearance,
     now_unix: i64,
+    utc_offset: i64,
     avatar_t: f32,
+    pane: Pane,
+    inspector_open: bool,
     transcript: Entity<Transcript>,
     composer: Entity<Composer>,
+    search: Entity<InputState>,
     on_select: Option<SelectBotHandler>,
+    on_inspect: Option<ClickHandler>,
+    on_plugins: Option<ClickHandler>,
+    on_sign_out: Option<ClickHandler>,
+    _search_changed: Subscription,
 }
 
 impl BotWindow {
@@ -55,16 +84,43 @@ impl BotWindow {
             composer.set_running(running, cx);
             composer
         });
+        let search = cx.new(|cx| {
+            let mut input = InputState::new(window, cx)
+                .placeholder(SEARCH_PLACEHOLDER)
+                .clean_on_escape();
+            input.set_editor_style(field_editor_style(state.appearance));
+            input.set_accessibility(
+                InputAccessibility::new(Some(Role::SearchInput))
+                    .with_label(Some(SEARCH_PLACEHOLDER.into()))
+                    .with_placeholder(Some(SEARCH_PLACEHOLDER.into()))
+                    .with_value_exposed(true),
+            );
+            input
+        });
+        let search_changed = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         Self {
             bots: state.bots,
             selected: state.selected,
             link: state.link,
+            server: state.server,
             appearance: state.appearance,
             now_unix: state.now_unix,
+            utc_offset: state.utc_offset,
             avatar_t: state.avatar_t,
+            pane: Pane::Chat,
+            inspector_open: false,
             transcript,
             composer,
+            search,
             on_select: None,
+            on_inspect: None,
+            on_plugins: None,
+            on_sign_out: None,
+            _search_changed: search_changed,
         }
     }
 
@@ -82,14 +138,33 @@ impl BotWindow {
         self.on_select = Some(handler);
     }
 
+    pub fn set_on_inspect(&mut self, handler: Rc<dyn Fn(&mut Window, &mut App)>) {
+        self.on_inspect = Some(handler);
+    }
+
+    pub fn set_on_plugins(&mut self, handler: Rc<dyn Fn(&mut Window, &mut App)>) {
+        self.on_plugins = Some(handler);
+    }
+
+    pub fn set_on_sign_out(&mut self, handler: Rc<dyn Fn(&mut Window, &mut App)>) {
+        self.on_sign_out = Some(handler);
+    }
+
     pub fn set_bots(&mut self, bots: &[BotSummary], cx: &mut Context<Self>) {
         self.bots = bots.to_vec();
         self.sync_active_activity(cx);
         cx.notify();
     }
 
-    pub fn set_clock(&mut self, now_unix: i64, avatar_t: f32, cx: &mut Context<Self>) {
+    pub fn set_clock(
+        &mut self,
+        now_unix: i64,
+        utc_offset: i64,
+        avatar_t: f32,
+        cx: &mut Context<Self>,
+    ) {
         self.now_unix = now_unix;
+        self.utc_offset = utc_offset;
         self.avatar_t = avatar_t;
         self.transcript
             .update(cx, |transcript, cx| transcript.set_avatar_t(avatar_t, cx));
@@ -125,6 +200,11 @@ impl BotWindow {
             composer.set_placeholder(placeholder, window, cx);
         });
         self.sync_active_activity(cx);
+        if self.inspector_open
+            && let Some(inspect) = self.on_inspect.clone()
+        {
+            inspect(window, cx);
+        }
         cx.notify();
     }
 
@@ -135,6 +215,10 @@ impl BotWindow {
         });
         self.composer
             .update(cx, |composer, cx| composer.set_appearance(appearance, cx));
+        self.search.update(cx, |search, cx| {
+            search.set_editor_style(field_editor_style(appearance));
+            cx.notify();
+        });
         cx.notify();
     }
 
@@ -159,28 +243,155 @@ impl BotWindow {
         self.transcript
             .update(cx, |transcript, cx| transcript.set_activity(&activity, cx));
     }
+
+    fn select(&mut self, profile: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.pane = Pane::Chat;
+        self.set_selected(Some(profile.to_owned()), window, cx);
+        if let Some(handler) = self.on_select.clone() {
+            handler(profile, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.inspector_open = !self.inspector_open;
+        if self.inspector_open
+            && let Some(inspect) = self.on_inspect.clone()
+        {
+            inspect(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn show_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pane = Pane::Plugins;
+        if let Some(plugins) = self.on_plugins.clone() {
+            plugins(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn show_settings(&mut self, cx: &mut Context<Self>) {
+        self.pane = Pane::Settings;
+        cx.notify();
+    }
+
+    fn handler(
+        cx: &mut Context<Self>,
+        act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> ClickHandler {
+        let entity = cx.entity();
+        Rc::new(move |window, cx| entity.update(cx, |this, cx| act(this, window, cx)))
+    }
+
+    fn chat_pane(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let active_bot = self.active_bot();
+        let body = match active_bot {
+            Some(bot) if self.transcript.read(cx).is_empty() => {
+                chat_empty(bot, self.avatar_t, palette).into_any_element()
+            }
+            Some(_) => self.transcript.clone().into_any_element(),
+            None => no_bot(self.link, &self.server, palette).into_any_element(),
+        };
+        let toggle = Self::handler(cx, |this, window, cx| this.toggle_inspector(window, cx));
+
+        div()
+            .id("chat-pane")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_row()
+            .bg(rgb(palette.panel))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(chat_header(
+                        active_bot,
+                        self.avatar_t,
+                        self.inspector_open,
+                        palette,
+                        toggle.clone(),
+                    ))
+                    .when_some(link_banner(self.link, palette), |d, banner| d.child(banner))
+                    .child(body)
+                    .when(active_bot.is_some(), |d| d.child(self.composer.clone())),
+            )
+            .when_some(active_bot.filter(|_| self.inspector_open), |d, bot| {
+                d.child(inspector(
+                    bot,
+                    self.avatar_t,
+                    palette,
+                    panel_header(palette, toggle),
+                ))
+            })
+            .into_any_element()
+    }
+
+    fn page(&self, palette: Palette) -> AnyElement {
+        let (name, body) = match self.pane {
+            Pane::Plugins => ("Plugins", div().into_any_element()),
+            Pane::Chat | Pane::Settings => (
+                "Settings",
+                settings_page(&self.server, self.link, palette, self.on_sign_out.clone())
+                    .into_any_element(),
+            ),
+        };
+        div()
+            .id("page")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(palette.panel))
+            .child(page_header(name, palette))
+            .child(body)
+            .into_any_element()
+    }
 }
 
 impl Render for BotWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = tokens::palette(self.appearance);
         let entity = cx.entity();
-        let external_select = self.on_select.clone();
-        let select_handler: SelectBotHandler = Rc::new(move |profile, window, cx| {
-            entity.update(cx, |this, cx| {
-                this.set_selected(Some(profile.to_owned()), window, cx);
-            });
-            if let Some(handler) = &external_select {
-                handler(profile, window, cx);
-            }
+        let on_select: SelectBotHandler = Rc::new(move |profile, window, cx| {
+            entity.update(cx, |this, cx| this.select(profile, window, cx));
         });
-        let active_bot = self.active_bot();
-        let body = if let Some(bot) = active_bot
-            && self.transcript.read(cx).is_empty()
-        {
-            chat_empty(bot, self.avatar_t, palette).into_any_element()
-        } else {
-            self.transcript.clone().into_any_element()
+        let active_footer = match self.pane {
+            Pane::Chat => None,
+            Pane::Plugins => Some(FooterRow::Plugins),
+            Pane::Settings => Some(FooterRow::Account),
+        };
+        let side = sidebar(
+            Sidebar {
+                bots: &self.bots,
+                selected: self.selected.as_deref().filter(|_| self.pane == Pane::Chat),
+                active_footer,
+                search: &self.search,
+                account: &self.server,
+                appearance: self.appearance,
+                now_unix: self.now_unix,
+                utc_offset: self.utc_offset,
+                avatar_t: self.avatar_t,
+                on_select,
+                on_new_bot: Self::handler(cx, |_, _, _| {}),
+                on_plugins: Self::handler(cx, |this, window, cx| this.show_plugins(window, cx)),
+                on_account: Self::handler(cx, |this, _, cx| this.show_settings(cx)),
+            },
+            window,
+            cx,
+        )
+        .into_any_element();
+        let main = match self.pane {
+            Pane::Chat => self.chat_pane(palette, cx),
+            Pane::Plugins | Pane::Settings => self.page(palette),
         };
 
         div()
@@ -191,29 +402,8 @@ impl Render for BotWindow {
             .flex_row()
             .bg(rgb(palette.panel))
             .text_color(rgb(palette.ink))
-            .child(sidebar(
-                &self.bots,
-                self.selected.as_deref(),
-                self.appearance,
-                self.now_unix,
-                self.avatar_t,
-                Some(select_handler),
-            ))
-            .child(
-                div()
-                    .id("chat-pane")
-                    .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .bg(rgb(palette.panel))
-                    .child(chat_header(active_bot, self.avatar_t, palette))
-                    .when_some(link_banner(self.link, palette), |d, banner| d.child(banner))
-                    .child(body)
-                    .child(self.composer.clone()),
-            )
+            .child(side)
+            .child(main)
     }
 }
 
@@ -289,71 +479,46 @@ fn chat_empty(bot: &BotSummary, avatar_t: f32, palette: Palette) -> impl IntoEle
         )
 }
 
-fn chat_header(bot: Option<&BotSummary>, avatar_t: f32, palette: Palette) -> impl IntoElement {
-    let identity = bot.map(|bot| {
-        let avatar_pose = pose(
-            Identity::from_name(&bot.profile),
-            activity_to_avatar_state(&bot.activity),
-            avatar_t,
-        );
-        (avatar_pose, bot.name.clone())
-    });
-
+fn no_bot(link: Link, server: &str, palette: Palette) -> impl IntoElement {
+    let (headline, detail) = match link {
+        Link::Connecting => ("Connecting".to_owned(), server.to_owned()),
+        Link::Offline => (
+            "You're offline".to_owned(),
+            "Your Bots will appear when the connection is back.".to_owned(),
+        ),
+        Link::Online => (
+            "No Bots yet".to_owned(),
+            "Create one with the + button.".to_owned(),
+        ),
+    };
     div()
-        .id("chat-header")
+        .id("chat-blank")
         .test_support()
-        .h(px(tokens::CHAT_HEADER_HEIGHT))
+        .role(Role::Status)
+        .aria_label(headline.clone())
+        .flex_1()
+        .min_h_0()
         .w_full()
-        .px(px(tokens::CHAT_HEADER_PAD_X))
-        .flex_shrink_0()
         .flex()
-        .flex_row()
+        .flex_col()
         .items_center()
-        .justify_between()
-        .bg(rgb(palette.panel))
-        .when_some(identity, |d, (avatar_pose, name)| {
-            d.child(
-                div()
-                    .id("chat-header-identity")
-                    .test_support()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(tokens::CHAT_HEADER_PILL_GAP))
-                    .px(px(tokens::CHAT_HEADER_PILL_PAD_X))
-                    .py(px(tokens::CHAT_HEADER_PILL_PAD_Y))
-                    .child(
-                        div()
-                            .id("chat-header-avatar")
-                            .test_support()
-                            .w(px(tokens::CHAT_HEADER_AVATAR_SIZE))
-                            .h(px(tokens::CHAT_HEADER_AVATAR_SIZE))
-                            .flex_shrink_0()
-                            .child(Avatar::new(
-                                avatar_pose,
-                                px(tokens::CHAT_HEADER_AVATAR_SIZE),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("chat-header-name")
-                            .test_support()
-                            .text_size(px(tokens::FONT_SIZE_SUB))
-                            .line_height(px(tokens::LINE_HEIGHT_SUB))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(palette.ink))
-                            .child(name),
-                    ),
-            )
-        })
-        .when(bot.is_none(), |d| {
-            let empty_pose = pose(
-                Identity::from_name("default"),
-                activity_to_avatar_state(&Activity::Idle),
-                avatar_t,
-            );
-            d.child(Avatar::new(empty_pose, px(tokens::CHAT_HEADER_AVATAR_SIZE)))
-        })
+        .justify_center()
+        .gap(px(tokens::EMPTY_TEXT_GAP))
+        .child(
+            div()
+                .text_size(px(tokens::FONT_SIZE_BODY))
+                .line_height(px(tokens::LINE_HEIGHT_BODY))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(palette.ink))
+                .child(headline),
+        )
+        .child(
+            div()
+                .text_size(px(tokens::FONT_SIZE_SUB))
+                .line_height(px(tokens::LINE_HEIGHT_SUB))
+                .text_color(rgba(palette.ink_60))
+                .child(detail),
+        )
 }
 
 fn link_banner(link: Link, palette: Palette) -> Option<impl IntoElement> {

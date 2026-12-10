@@ -1,14 +1,15 @@
 mod support;
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui_kit::{
     test::{TestQueryExt as _, TestWindowExt as _},
     *,
 };
-use hermes_bot::Config;
 use hermes_net::Endpoint;
-use support::{counts, headless, open, screenshot, send, wait_until};
+use support::{counts, headless, opened, screenshot, send, setup, wait_until};
 
 const URL: &str = "HERMES_BOT_HOSTED_URL";
 const TOKEN_FILE: &str = "HERMES_BOT_HOSTED_TOKEN_FILE";
@@ -31,14 +32,13 @@ fn main() {
     let _ = std::fs::remove_dir_all(&cache_dir);
 
     let mut cx = headless();
-    let handle = open(
-        &mut cx,
-        Config {
-            endpoint: Some(endpoint),
-            cache_dir,
-            seed: std::process::id().into(),
-        },
+    let setup = setup(
+        &cache_dir,
+        std::process::id().into(),
+        &Rc::new(Cell::new(false)),
     );
+    let opening = cx.update(|cx| hermes_bot::open(Some(endpoint), setup, cx));
+    let handle = opened(&mut cx, opening);
     wait_until(&mut cx, handle, "the hosted roster", |window| {
         window.try_find("link-banner").is_none()
             && expected

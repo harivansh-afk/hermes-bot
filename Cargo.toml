@@ -14,6 +14,7 @@ async-net = "2"
 async-tungstenite = { version = "0.35", default-features = false, features = ["smol-runtime", "futures-03-sink", "futures-rustls-platform-verifier"] }
 fastrand = "2"
 futures-lite = "2"
+jiff = "1"
 futures-util = { version = "0.3", default-features = false, features = ["async-await-macro", "sink", "std"] }
 security-framework = "3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "std"] }

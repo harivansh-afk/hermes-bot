@@ -30,6 +30,14 @@ pub enum RowBody {
     Failed {
         text: String,
     },
+    Routine {
+        name: String,
+        text: String,
+    },
+    Relay {
+        from: String,
+        text: String,
+    },
     Ask {
         prompt_id: String,
         generation: u64,

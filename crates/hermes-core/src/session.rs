@@ -1,9 +1,12 @@
+use std::collections::BTreeSet;
+
 use hermes_proto::{
     ApprovalRequest, ClarifyRequest, Envelope, Event, MessageComplete, MessageDelta, PendingPrompt,
     SessionInfo, SessionSnapshot, SnapshotPrompt, ToolComplete, ToolStart, TranscriptRow,
 };
 
 use crate::row::{Question, Row, RowBody, RowId, ToolCall, ToolOutcome};
+use crate::spoken::{Spoken, classify};
 
 const FAILED_STATUS: &str = "error";
 const FAILED_DISPLAY_KIND: &str = "failed_turn";
@@ -37,6 +40,7 @@ pub struct Session {
     status: String,
     pending: Vec<PendingPrompt>,
     admitted: Vec<PendingPrompt>,
+    inputs: BTreeSet<String>,
 }
 
 impl Session {
@@ -181,10 +185,7 @@ impl Session {
                     .and_then(|meta| meta["submission_id"].as_str())
                     .unwrap_or_default()
                     .to_owned();
-                self.push(RowBody::User {
-                    submission_id,
-                    text,
-                });
+                self.said(submission_id, text, row.display_kind.as_deref());
             }
             "tool" => self.history_tool(row),
             "assistant" if row.display_kind.as_deref() == Some(FAILED_DISPLAY_KIND) => {
@@ -270,9 +271,25 @@ impl Session {
     }
 
     fn has_row_for(&self, input_id: &str) -> bool {
-        self.rows.iter().any(|row| {
-            matches!(&row.body, RowBody::User { submission_id, .. } if submission_id == input_id)
-        })
+        self.inputs.contains(input_id)
+    }
+
+    fn said(&mut self, submission_id: String, text: String, display_kind: Option<&str>) {
+        let body = match classify(&text, display_kind) {
+            Spoken::Words => Some(RowBody::User {
+                submission_id: submission_id.clone(),
+                text,
+            }),
+            Spoken::Routine { name, text } => Some(RowBody::Routine { name, text }),
+            Spoken::Relay { from, text } => Some(RowBody::Relay { from, text }),
+            Spoken::Plumbing => None,
+        };
+        if !submission_id.is_empty() {
+            self.inputs.insert(submission_id);
+        }
+        if let Some(body) = body {
+            self.push(body);
+        }
     }
 
     fn turn_started(&mut self, admission_id: Option<&str>) {
@@ -286,10 +303,7 @@ impl Session {
         let prompt = self.admitted.remove(index);
         self.pending
             .retain(|queued| queued.admission_id != prompt.admission_id);
-        self.push(RowBody::User {
-            submission_id: prompt.input_id,
-            text: prompt.text,
-        });
+        self.said(prompt.input_id, prompt.text, None);
     }
 
     fn approval(&mut self, request: &ApprovalRequest) {

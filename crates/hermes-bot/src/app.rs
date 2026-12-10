@@ -1,14 +1,15 @@
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use async_channel::{Receiver, Sender, bounded};
+use async_channel::{Receiver, Sender, bounded, unbounded};
 use gpui_kit::*;
 use hermes_cache::Cache;
-use hermes_core::{Activity, Client, Effect, Input, SavedRoster, Tag};
+use hermes_core::{Activity, Client, Effect, Input, Row, SavedRoster, Tag};
 use hermes_net::{Command, Endpoint};
 use hermes_proto::{CallId, ConnState, Output, Reply, RpcError};
-use hermes_ui::{Appearance, BotWindow, WindowState, tokens};
+use hermes_ui::{Appearance, BotWindow, ConnectView, WindowState, tokens};
 
 const COMMAND_CAPACITY: usize = 256;
 const OUTPUT_CAPACITY: usize = 1024;
@@ -17,16 +18,32 @@ const IDLE_FRAME: Duration = Duration::from_secs(1);
 const RPC_ERR_CLOSED: i64 = -32000;
 const RPC_ERR_METHOD_NOT_FOUND: i64 = -32601;
 
-pub struct Config {
-    pub endpoint: Option<Endpoint>,
+const NOT_CONNECTED: &str = "Not connected";
+
+#[derive(Clone)]
+pub struct Account {
+    pub remember: Rc<dyn Fn(&str, &str) -> Result<Endpoint, String>>,
+    pub forget: Rc<dyn Fn()>,
+}
+
+#[derive(Clone)]
+pub struct Setup {
     pub cache_dir: PathBuf,
     pub seed: u64,
+    pub account: Account,
 }
+
+type Save = (SavedRoster, Vec<(String, Vec<Row>)>);
 
 struct Shell {
     client: Client,
     cache: Option<Cache>,
+    saves: Sender<Save>,
+    writer: Option<Task<()>>,
+    setup: Setup,
     commands: Sender<Command>,
+    asks: Sender<Input>,
+    signed_out: bool,
     awaiting: Vec<(Receiver<CallId>, Tag)>,
     view: Entity<BotWindow>,
     window: AnyWindowHandle,
@@ -35,9 +52,43 @@ struct Shell {
     busy: bool,
 }
 
-pub fn open(config: Config, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
-    let cache = Cache::open(&config.cache_dir).ok();
-    let mut client = Client::new(config.seed);
+pub fn ask(setup: Setup, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
+    let opening = gpui_kit::open_window(window_options(), cx, move |window, cx| {
+        cx.new(|cx| {
+            let connecting = Cell::new(false);
+            ConnectView::new(
+                move |server, token, window, cx| {
+                    if connecting.get() {
+                        return Ok(());
+                    }
+                    let endpoint = (setup.account.remember)(server, token)?;
+                    connecting.set(true);
+                    let opened = open(Some(endpoint), setup.clone(), cx);
+                    let connect = window.window_handle();
+                    cx.spawn(async move |cx| {
+                        if opened.await.is_ok() {
+                            let _ =
+                                cx.update_window(connect, |_, window, _| window.remove_window());
+                        }
+                    })
+                    .detach();
+                    Ok(())
+                },
+                window,
+                cx,
+            )
+        })
+    });
+    cx.spawn(async move |_| Ok(opening.await?.0.into()))
+}
+
+pub fn open(
+    endpoint: Option<Endpoint>,
+    setup: Setup,
+    cx: &mut App,
+) -> Task<Result<AnyWindowHandle>> {
+    let cache = Cache::open(&setup.cache_dir).ok();
+    let mut client = Client::new(setup.seed);
     if let Some(roster) = cache.as_ref().and_then(Cache::roster) {
         client.restore(roster);
     }
@@ -45,7 +96,11 @@ pub fn open(config: Config, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
 
     let (commands, command_queue) = bounded(COMMAND_CAPACITY);
     let (output_queue, outputs) = bounded(OUTPUT_CAPACITY);
-    match config.endpoint {
+    let server = endpoint
+        .as_ref()
+        .map_or(NOT_CONNECTED, Endpoint::host)
+        .to_owned();
+    match endpoint {
         Some(endpoint) => cx
             .background_executor()
             .spawn(hermes_net::run(endpoint, command_queue, output_queue))
@@ -60,10 +115,28 @@ pub fn open(config: Config, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
         selected: client.selected().map(str::to_owned),
         rows: client.rows(),
         link: client.link(),
+        server,
         appearance: Appearance::Light,
         now_unix: now_unix(),
+        utc_offset: utc_offset(),
         avatar_t: 0.0,
     };
+    let (saves, pending) = unbounded::<Save>();
+    let writer = cx.background_executor().spawn({
+        let cache = cache.clone();
+        async move {
+            while let Ok((roster, chats)) = pending.recv().await {
+                let Some(cache) = &cache else {
+                    continue;
+                };
+                let _ = cache.store_roster(&roster);
+                for (profile, rows) in chats {
+                    let _ = cache.store_chat(&profile, &rows);
+                }
+            }
+        }
+    });
+    let (sign_out, signed_out) = bounded::<()>(1);
     let (ask, asked) = bounded::<Input>(COMMAND_CAPACITY);
     let opening = gpui_kit::open_window(window_options(), cx, {
         let ask = ask.clone();
@@ -99,6 +172,9 @@ pub fn open(config: Config, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
                     }),
                     cx,
                 );
+                view.set_on_sign_out(Rc::new(move |_, _| {
+                    let _ = sign_out.try_send(());
+                }));
                 view
             })
         }
@@ -110,7 +186,12 @@ pub fn open(config: Config, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
         let shell = cx.new(|_| Shell {
             client,
             cache,
+            saves,
+            writer: Some(writer),
+            setup,
             commands,
+            asks: ask,
+            signed_out: false,
             awaiting: Vec::new(),
             view,
             window: handle,
@@ -136,9 +217,17 @@ pub fn open(config: Config, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
             }
         })
         .detach();
+        cx.spawn({
+            let shell = shell.clone();
+            async move |cx| {
+                if signed_out.recv().await.is_ok() {
+                    shell.update(cx, |shell, cx| shell.sign_out(cx));
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |cx| {
-            loop {
-                let frame = shell.update(cx, |shell, cx| shell.tick(cx));
+            while let Some(frame) = shell.update(cx, |shell, cx| shell.tick(cx)) {
                 cx.background_executor().timer(frame).await;
             }
         })
@@ -232,35 +321,54 @@ impl Shell {
         let roster = self.client.saved_roster();
         if (was_busy && !self.busy) || roster != self.saved {
             self.saved = roster;
-            self.store(cx);
+            self.store();
         }
     }
 
-    fn store(&self, cx: &mut Context<Self>) {
-        let Some(cache) = self.cache.clone() else {
-            return;
-        };
+    fn store(&self) {
         let roster = self.saved.clone();
-        let chats: Vec<_> = roster
+        let chats = roster
             .bots
             .iter()
             .filter_map(|bot| Some((bot.profile.clone(), self.client.saved_chat(&bot.profile)?)))
             .collect();
-        cx.background_executor()
-            .spawn(async move {
-                let _ = cache.store_roster(&roster);
-                for (profile, rows) in chats {
-                    let _ = cache.store_chat(&profile, &rows);
-                }
-            })
-            .detach();
+        let _ = self.saves.try_send((roster, chats));
     }
 
-    fn tick(&mut self, cx: &mut Context<Self>) -> Duration {
+    fn tick(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
+        if self.signed_out {
+            return None;
+        }
         let avatar_t = self.started.elapsed().as_secs_f32();
-        self.view
-            .update(cx, |view, cx| view.set_clock(now_unix(), avatar_t, cx));
-        if self.busy { ACTIVE_FRAME } else { IDLE_FRAME }
+        self.view.update(cx, |view, cx| {
+            view.set_clock(now_unix(), utc_offset(), avatar_t, cx);
+        });
+        Some(if self.busy { ACTIVE_FRAME } else { IDLE_FRAME })
+    }
+
+    fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.signed_out = true;
+        self.commands.close();
+        self.asks.close();
+        self.saves.close();
+        let cache = self.cache.take();
+        let writer = self.writer.take();
+        let setup = self.setup.clone();
+        let window = self.window;
+        cx.spawn(async move |_, cx| {
+            if let Some(writer) = writer {
+                writer.await;
+            }
+            if let Some(cache) = cache {
+                let _ = cache.clear();
+            }
+            (setup.account.forget)();
+            let asking = cx.update(|cx| ask(setup, cx));
+            if asking.await.is_ok() {
+                let _ = cx.update_window(window, |_, window, _| window.remove_window());
+            }
+        })
+        .detach();
     }
 }
 
@@ -290,6 +398,10 @@ pub fn window_options() -> WindowOptions {
         }),
         ..Default::default()
     }
+}
+
+fn utc_offset() -> i64 {
+    jiff::ZonedDateTime::now().offset().seconds().into()
 }
 
 fn now_unix() -> i64 {

@@ -2,7 +2,9 @@
 mod harness;
 mod support;
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::thread;
 use std::time::Instant;
 
@@ -11,9 +13,7 @@ use gpui_kit::{
     *,
 };
 use harness::{DropProxy, spawn_hermes};
-use hermes_bot::Config;
-use hermes_net::Endpoint;
-use support::{POLL, STEP_TIMEOUT, counts, headless, open, screenshot, send, wait_until};
+use support::{POLL, STEP_TIMEOUT, counts, headless, opened, screenshot, send, setup, wait_until};
 
 const HELLO: &str = "Hello from the end to end test.";
 const PRINTED: &str = "The command printed e2e.";
@@ -22,6 +22,7 @@ const STOPPED: &str =
     "This last stream is stopped by the stop button long before it can reach its final word.";
 const STREAMED: &str =
     "This stream survives a dropped socket and still ends with every word in place.";
+const BAD_SERVER: &str = "ftp://x";
 
 fn shows(window: &Window, label: &str) -> bool {
     window.try_find_by_label(label).is_some()
@@ -36,6 +37,23 @@ fn cached(dir: &std::path::Path, text: &str) -> bool {
         .any(|chat| chat.contains(text))
 }
 
+fn wait_for_window(
+    cx: &mut HeadlessAppContext,
+    what: &str,
+    mut wanted: impl FnMut(&[AnyWindowHandle]) -> Option<AnyWindowHandle>,
+) -> AnyWindowHandle {
+    let deadline = Instant::now() + STEP_TIMEOUT;
+    loop {
+        cx.run_until_parked();
+        let windows = cx.update(|cx| cx.windows());
+        if let Some(found) = wanted(&windows) {
+            return found;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        thread::sleep(POLL);
+    }
+}
+
 fn main() {
     let Some(hermes) = spawn_hermes("e2e") else {
         eprintln!("SKIPPED: e2e test requires HERMES_BIN, HERMES_PYTHON, and HERMES_SRC");
@@ -45,21 +63,52 @@ fn main() {
     let proxy = DropProxy::start(hermes.port);
     let cache_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e-cache");
     let _ = std::fs::remove_dir_all(&cache_dir);
-    let endpoint = Endpoint::new(
-        &format!("ws://127.0.0.1:{}", proxy.port),
-        hermes.token.clone(),
-    )
-    .expect("endpoint builds");
+    let server = format!("ws://127.0.0.1:{}", proxy.port);
+    let forgotten = Rc::new(Cell::new(false));
 
     let mut cx = headless();
-    let handle = open(
+    let emptied = Rc::new(Cell::new(false));
+    cx.update(|cx| {
+        let emptied = emptied.clone();
+        cx.on_window_closed(move |cx, _| {
+            if cx.windows().is_empty() {
+                emptied.set(true);
+            }
+        })
+        .detach();
+    });
+    let asking = cx.update(|cx| hermes_bot::ask(setup(&cache_dir, 1, &forgotten), cx));
+    let connect = opened(&mut cx, asking);
+    cx.update_window(connect, |_, window, cx| {
+        window.click("connect-url", cx);
+        window.input(BAD_SERVER, cx);
+        window.click("connect-token", cx);
+        window.input(&hermes.token, cx);
+        window.press("enter", cx);
+    })
+    .expect("window is open");
+    wait_until(&mut cx, connect, "the refused address", |window| {
+        window.try_find("connect-error").is_some()
+    });
+    assert_eq!(cx.update(|cx| cx.windows()), [connect]);
+    cx.update_window(connect, |_, window, cx| {
+        window.click("connect-url", cx);
+        for _ in BAD_SERVER.chars() {
+            window.press("backspace", cx);
+        }
+        window.input(&server, cx);
+        window.press("enter", cx);
+    })
+    .expect("window is open");
+    let handle = wait_for_window(
         &mut cx,
-        Config {
-            endpoint: Some(endpoint),
-            cache_dir: cache_dir.clone(),
-            seed: 1,
+        "the connect window to close",
+        |windows| match windows {
+            [only] if *only != connect => Some(*only),
+            _ => None,
         },
     );
+    assert!(!emptied.get(), "connecting left the app with no window");
 
     wait_until(&mut cx, handle, "the roster", |window| {
         window.try_find("roster-row-default").is_some() && window.try_find("link-banner").is_none()
@@ -151,28 +200,55 @@ fn main() {
         assert!(Instant::now() < deadline, "the cache was never written");
         thread::sleep(POLL);
     }
-    drop(proxy);
-    drop(hermes);
-
-    let offline = open(
-        &mut cx,
-        Config {
-            endpoint: None,
-            cache_dir,
-            seed: 2,
-        },
-    );
+    let reopening = cx.update(|cx| hermes_bot::open(None, setup(&cache_dir, 2, &forgotten), cx));
+    let offline = opened(&mut cx, reopening);
     wait_until(&mut cx, offline, "the cached window", |window| {
         window.try_find("roster-row-default").is_some() && shows(window, "stream and stop")
     });
     cx.update_window(offline, |_, window, _| {
         assert!(shows(window, STREAMED));
-        assert!(!shows(window, HELLO));
+        let newest = window
+            .try_find_by_label("stream and stop")
+            .expect("the newest row is rendered")
+            .bounds();
+        let composer = window.find("composer-input").bounds();
+        assert!(
+            newest.top() > px(0.0) && newest.bottom() < composer.top(),
+            "the saved chat opens at its newest row: {newest:?} above {composer:?}"
+        );
         assert_eq!(
             window.find("link-banner").label(),
             Some("Offline. Showing saved messages.")
         );
+        window.remove_window();
     })
     .expect("window is open");
+
+    cx.update_window(handle, |_, window, cx| window.click("sidebar-account", cx))
+        .expect("window is open");
+    wait_until(&mut cx, handle, "the settings page", |window| {
+        window.try_find("settings-sign-out").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(window.find("settings-server").label(), Some("127.0.0.1"));
+        window.click("settings-sign-out", cx);
+    })
+    .expect("window is open");
+    let connect = wait_for_window(
+        &mut cx,
+        "the app window to close",
+        |windows| match windows {
+            [only] if *only != handle => Some(*only),
+            _ => None,
+        },
+    );
+    wait_until(&mut cx, connect, "the connect view", |window| {
+        window.try_find("connect-url").is_some()
+    });
+    assert!(forgotten.get(), "sign out kept the saved account");
+    assert!(!cache_dir.exists(), "sign out kept the cache");
+    assert!(!emptied.get(), "the app was left with no window");
+    drop(proxy);
+    drop(hermes);
     println!("E2E PASSED");
 }

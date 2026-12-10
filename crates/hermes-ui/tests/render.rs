@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui_kit::{test::TestWindowExt as _, *};
 use hermes_avatar::{Color, Identity, Shape, State, pose, still};
-use hermes_core::{Activity, Attention, BotSummary, Link, Session};
+use hermes_core::{Activity, Attention, BotSummary, Link, Row, Session};
 use hermes_proto::{Envelope, Event, Inbound, Json, MessageComplete, MessageDelta, decode};
 use hermes_ui::{Appearance, Avatar, BotWindow, ConnectView, Shell, WindowState};
 
@@ -25,6 +25,7 @@ const NOW_UNIX: i64 = 1_796_930_000;
 
 const TOOL_RECORDING: &str = include_str!("../../../fixtures/tool.jsonl");
 const APPROVAL_RECORDING: &str = include_str!("../../../fixtures/approval.jsonl");
+const MARKDOWN_SAMPLE: &str = include_str!("markdown.md");
 
 struct AvatarSheet;
 
@@ -388,7 +389,9 @@ fn render_window_and_assert(cx: &mut HeadlessAppContext) {
                     rows: initial_rows,
                     link: Link::Online,
                     appearance: Appearance::Light,
+                    server: "hermes.example.com".to_owned(),
                     now_unix: NOW_UNIX,
+                    utc_offset: 0,
                     avatar_t: SAMPLE_T,
                 },
                 move |text, _, _| sent_capture.borrow_mut().push(text),
@@ -471,7 +474,9 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
                     rows,
                     link: Link::Online,
                     appearance: Appearance::Light,
+                    server: "hermes.example.com".to_owned(),
                     now_unix: NOW_UNIX,
+                    utc_offset: 0,
                     avatar_t: SAMPLE_T,
                 },
                 |_, _, _| {},
@@ -520,7 +525,9 @@ fn assert_approval_card_answers(cx: &mut HeadlessAppContext) {
                     rows,
                     link: Link::Online,
                     appearance: Appearance::Light,
+                    server: "hermes.example.com".to_owned(),
                     now_unix: NOW_UNIX,
+                    utc_offset: 0,
                     avatar_t: SAMPLE_T,
                 },
                 |_, _, _| {},
@@ -605,7 +612,9 @@ fn assert_stop_button_and_working_indicator(cx: &mut HeadlessAppContext) {
                     rows,
                     link: Link::Online,
                     appearance: Appearance::Light,
+                    server: "hermes.example.com".to_owned(),
                     now_unix: NOW_UNIX,
+                    utc_offset: 0,
                     avatar_t: 0.25,
                 },
                 move |text, _, _| sent_capture.borrow_mut().push(text),
@@ -637,7 +646,7 @@ fn assert_stop_button_and_working_indicator(cx: &mut HeadlessAppContext) {
     println!("{}", path.display());
 
     cx.update_window(handle, |_, window, cx| {
-        view.update(cx, |this, cx| this.set_clock(NOW_UNIX, 0.60, cx));
+        view.update(cx, |this, cx| this.set_clock(NOW_UNIX, 0, 0.60, cx));
         window.render_frame(cx);
     })
     .unwrap();
@@ -719,7 +728,9 @@ fn assert_empty_chat(cx: &mut HeadlessAppContext) {
                     rows: Vec::new(),
                     link: Link::Online,
                     appearance: Appearance::Light,
+                    server: "hermes.example.com".to_owned(),
                     now_unix: NOW_UNIX,
+                    utc_offset: 0,
                     avatar_t: SAMPLE_T,
                 },
                 |_, _, _| {},
@@ -759,15 +770,79 @@ fn assert_empty_chat(cx: &mut HeadlessAppContext) {
     .unwrap();
 }
 
+fn render_markdown(cx: &mut HeadlessAppContext) {
+    let rows: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {"id": 1, "body": {"User": {"submission_id": "s-1", "text": "Show me **everything**"}}},
+        {"id": 2, "body": {"Routine": {
+            "name": "Morning brief", "text": "**Today**\n- Standup at 10\n- Ship the release"
+        }}},
+        {"id": 3, "body": {"Relay": {"from": "Ada", "text": "Sync the **calendar** first."}}},
+        {"id": 4, "body": {"Assistant": {
+            "turn_id": "t-1", "segment": 0, "text": "Short first bubble.", "streaming": false
+        }}},
+        {"id": 5, "body": {"Assistant": {
+            "turn_id": "t-1", "segment": 1, "text": MARKDOWN_SAMPLE, "streaming": false
+        }}},
+        {"id": 6, "body": {"Assistant": {
+            "turn_id": "t-2", "segment": 0, "text": "Streaming an **unfinished bold", "streaming": true
+        }}},
+    ]))
+    .unwrap();
+    let bots = five_bots();
+    let (handle, _view) = open_window_sync(cx, 1024.0, 1700.0, move |window, cx| {
+        cx.new(|cx| {
+            BotWindow::new(
+                WindowState {
+                    bots,
+                    selected: Some("kenny".to_owned()),
+                    rows,
+                    link: Link::Online,
+                    appearance: Appearance::Light,
+                    server: "hermes.example.com".to_owned(),
+                    now_unix: NOW_UNIX,
+                    utc_offset: 0,
+                    avatar_t: SAMPLE_T,
+                },
+                |_, _, _| {},
+                window,
+                cx,
+            )
+        })
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("transcript-routine").is_some());
+        assert!(window.try_find("transcript-relay").is_some());
+        let senders: Vec<String> = window
+            .find_all("transcript-sender")
+            .iter()
+            .filter_map(|sender| sender.label().map(str::to_owned))
+            .collect();
+        assert_eq!(senders, ["Morning brief", "Ada"]);
+    })
+    .unwrap();
+    let shot = cx.capture_screenshot(handle).unwrap();
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("markdown.png");
+    shot.save(&path).unwrap();
+    println!("{}", path.display());
+}
+
 fn assert_connect_view(cx: &mut HeadlessAppContext) {
+    const REFUSAL: &str = "Could not connect to server";
     let submitted: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
     let capture = submitted.clone();
 
-    let (handle, view) = open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
+    let (handle, _) = open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
         cx.new(|cx| {
             ConnectView::new(
-                Some("Could not connect to server".to_owned()),
-                move |url, token, _, _| capture.borrow_mut().push((url, token)),
+                move |url, token, _, _| {
+                    let mut seen = capture.borrow_mut();
+                    seen.push((url.to_owned(), token.to_owned()));
+                    if seen.len() == 1 {
+                        return Err(REFUSAL.to_owned());
+                    }
+                    Ok(())
+                },
                 window,
                 cx,
             )
@@ -778,10 +853,7 @@ fn assert_connect_view(cx: &mut HeadlessAppContext) {
         window.render_frame(cx);
         assert_eq!(window.find("connect-submit").label(), Some("Connect"));
         assert_eq!(window.find("connect-submit").role(), Some(Role::Button));
-        assert_eq!(
-            window.find("connect-error").label(),
-            Some("Could not connect to server")
-        );
+        assert!(window.try_find("connect-error").is_none());
         window.click("connect-submit", cx);
     })
     .unwrap();
@@ -804,15 +876,6 @@ fn assert_connect_view(cx: &mut HeadlessAppContext) {
         assert_ne!(token_snap.value(), Some("secret-token-42"));
         assert_eq!(token_snap.value(), None);
         assert_eq!(token_snap.role(), Some(Role::PasswordInput));
-    })
-    .unwrap();
-
-    let shot = cx.capture_screenshot(handle).unwrap();
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("connect.png");
-    shot.save(&path).unwrap();
-    println!("{}", path.display());
-
-    cx.update_window(handle, |_, window, cx| {
         window.press("enter", cx);
     })
     .unwrap();
@@ -824,30 +887,31 @@ fn assert_connect_view(cx: &mut HeadlessAppContext) {
             "secret-token-42".to_owned()
         )]
     );
-
     cx.update_window(handle, |_, window, cx| {
-        window.click("connect-url", cx);
-        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("connect-error").label(), Some(REFUSAL));
     })
     .unwrap();
-    cx.run_until_parked();
-    assert_eq!(submitted.borrow().len(), 2);
+
+    let shot = cx.capture_screenshot(handle).unwrap();
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("connect.png");
+    shot.save(&path).unwrap();
+    println!("{}", path.display());
 
     cx.update_window(handle, |_, window, cx| {
         window.click("connect-submit", cx);
-        view.update(cx, |this, cx| this.set_error(None, cx));
         window.render_frame(cx);
         assert!(window.try_find("connect-error").is_none());
     })
     .unwrap();
     cx.run_until_parked();
-    assert_eq!(submitted.borrow().len(), 3);
+    assert_eq!(submitted.borrow().len(), 2);
 }
 
 fn main() {
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
-        Arc::new(()),
+        Arc::new(hermes_ui::Assets),
         gpui_kit::platform::current_headless_renderer,
     );
     cx.update(gpui_kit::init);
@@ -858,5 +922,6 @@ fn main() {
     assert_approval_card_answers(&mut cx);
     assert_stop_button_and_working_indicator(&mut cx);
     assert_empty_chat(&mut cx);
+    render_markdown(&mut cx);
     assert_connect_view(&mut cx);
 }

@@ -6,8 +6,13 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use hermes_core::{Activity, Question, Row, RowBody, RowId, ToolCall, ToolOutcome};
+use hermes_avatar::{Identity, still};
+use hermes_core::{
+    Activity, Question, Row, RowBody, RowId, ToolCall, ToolOutcome, close_open_markdown,
+};
 
+use crate::avatar::Avatar;
+use crate::icon::{Icon, icon};
 use crate::tokens::{self, Appearance, Palette};
 
 pub type AnswerHandler = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
@@ -52,8 +57,7 @@ impl Transcript {
             avatar_t: 0.0,
         };
         this.sync_text_views(cx);
-        this.sync_follow_mode();
-        this.list_state.scroll_to_end();
+        this.list_state.set_follow_mode(FollowMode::Tail);
         this
     }
 
@@ -66,6 +70,8 @@ impl Transcript {
             .zip(rows)
             .take_while(|(old, new)| old.id == new.id)
             .count();
+        let sent = rows.len() > old_len
+            && matches!(rows.last().map(|row| &row.body), Some(RowBody::User { .. }));
         self.rows = rows.to_vec();
         self.sync_text_views(cx);
         let new_count = self.item_count();
@@ -76,9 +82,8 @@ impl Transcript {
             self.list_state
                 .splice(common..old_count, new_count - common);
         }
-        self.sync_follow_mode();
-        if common == 0 {
-            self.list_state.scroll_to_end();
+        if common == 0 || sent {
+            self.list_state.set_follow_mode(FollowMode::Tail);
         }
         cx.notify();
     }
@@ -92,8 +97,11 @@ impl Transcript {
         self.working_label = next;
         let now_visible = self.working_visible();
         if was_visible != now_visible {
-            self.list_state.reset(self.item_count());
-            self.sync_follow_mode();
+            let rows = self.rows.len();
+            self.list_state.splice(
+                rows..rows + usize::from(was_visible),
+                usize::from(now_visible),
+            );
         }
         cx.notify();
     }
@@ -146,26 +154,30 @@ impl Transcript {
     fn sync_text_views(&mut self, cx: &mut Context<Self>) {
         let mut live_ids = HashSet::new();
         for row in &self.rows {
-            if let RowBody::Assistant { text, .. } = &row.body {
-                live_ids.insert(row.id);
-                if let Some(state) = self.text_views.get(&row.id) {
-                    state.update(cx, |state, cx| state.set_text(text, cx));
-                } else {
-                    let state = cx.new(|cx| TextViewState::markdown(text, cx));
-                    self.text_views.insert(row.id, state);
-                }
+            let text = match &row.body {
+                RowBody::Assistant {
+                    text,
+                    streaming: true,
+                    ..
+                } => close_open_markdown(text),
+                RowBody::Assistant { text, .. }
+                | RowBody::Reasoning { text }
+                | RowBody::Routine { text, .. }
+                | RowBody::Relay { text, .. } => text.into(),
+                RowBody::User { .. }
+                | RowBody::Tools { .. }
+                | RowBody::Failed { .. }
+                | RowBody::Ask { .. } => continue,
+            };
+            live_ids.insert(row.id);
+            if let Some(state) = self.text_views.get(&row.id) {
+                state.update(cx, |state, cx| state.set_text(&text, cx));
+            } else {
+                let state = cx.new(|cx| TextViewState::markdown(&text, cx));
+                self.text_views.insert(row.id, state);
             }
         }
         self.text_views.retain(|id, _| live_ids.contains(id));
-    }
-
-    fn sync_follow_mode(&self) {
-        if self.last_row_streaming() || self.working_visible() {
-            self.list_state.set_follow_mode(FollowMode::Tail);
-            self.list_state.scroll_to_end();
-        } else {
-            self.list_state.set_follow_mode(FollowMode::Normal);
-        }
     }
 
     fn toggle_tools(&mut self, id: RowId, index: usize, cx: &mut Context<Self>) {
@@ -193,34 +205,99 @@ impl Transcript {
             self.render_body(index, palette, cx)
         };
 
+        let gap = if self.is_assistant(index) && index > 0 && self.is_assistant(index - 1) {
+            tokens::TRANSCRIPT_STACK_GAP
+        } else {
+            tokens::TRANSCRIPT_ROW_GAP
+        };
         div()
             .id(("transcript-item", index))
             .w_full()
-            .when(index > 0, |d| d.pt(px(tokens::TRANSCRIPT_ROW_GAP)))
+            .when(index > 0, |d| d.pt(px(gap)))
             .child(body)
             .into_any_element()
+    }
+
+    fn text_view(&self, id: RowId) -> &Entity<TextViewState> {
+        self.text_views
+            .get(&id)
+            .expect("every markdown row has a TextViewState")
+    }
+
+    fn is_assistant(&self, index: usize) -> bool {
+        matches!(
+            self.rows.get(index).map(|row| &row.body),
+            Some(RowBody::Assistant { .. })
+        )
+    }
+
+    fn stack(&self, index: usize) -> Stack {
+        let above = index > 0 && self.is_assistant(index - 1);
+        let below = self.is_assistant(index + 1);
+        match (above, below) {
+            (false, false) => Stack::Single,
+            (false, true) => Stack::First,
+            (true, true) => Stack::Middle,
+            (true, false) => Stack::Last,
+        }
     }
 
     fn render_body(&self, index: usize, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[index];
         match &row.body {
             RowBody::User { text, .. } => render_user_row(text, palette).into_any_element(),
-            RowBody::Reasoning { text } => {
+            RowBody::Reasoning { .. } => {
                 let expanded = self.expanded_reasoning.contains(&row.id);
-                render_reasoning_row(row.id, index, text, expanded, palette, cx).into_any_element()
+                render_reasoning_row(
+                    row.id,
+                    index,
+                    self.text_view(row.id),
+                    expanded,
+                    self.appearance,
+                    cx,
+                )
+                .into_any_element()
             }
             RowBody::Tools { calls } => {
                 let expanded = self.expanded_tools.contains(&row.id);
                 render_tools_row(row.id, index, calls, expanded, palette, cx).into_any_element()
             }
-            RowBody::Assistant { text, .. } => {
-                let state = self
-                    .text_views
-                    .get(&row.id)
-                    .expect("assistant row has a TextViewState");
-                render_assistant_row(text, state, self.appearance, palette).into_any_element()
-            }
+            RowBody::Assistant { text, .. } => render_assistant_row(
+                text,
+                self.text_view(row.id),
+                self.stack(index),
+                self.appearance,
+            )
+            .into_any_element(),
             RowBody::Failed { text } => render_failed_row(text, palette).into_any_element(),
+            RowBody::Routine { name, text } => render_delivered_row(
+                "transcript-routine",
+                icon(
+                    Icon::Clock,
+                    tokens::ROUTINE_ICON_SIZE,
+                    tokens::ROUTINE_ICON_SIZE,
+                    rgba(palette.ink_60),
+                )
+                .into_any_element(),
+                name,
+                text,
+                self.text_view(row.id),
+                self.appearance,
+            )
+            .into_any_element(),
+            RowBody::Relay { from, text } => render_delivered_row(
+                "transcript-relay",
+                Avatar::new(
+                    still(Identity::from_name(from)),
+                    px(tokens::ROUTINE_ICON_SIZE),
+                )
+                .into_any_element(),
+                from,
+                text,
+                self.text_view(row.id),
+                self.appearance,
+            )
+            .into_any_element(),
             RowBody::Ask {
                 prompt_id,
                 question,
@@ -274,13 +351,38 @@ impl Render for Transcript {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stack {
+    Single,
+    First,
+    Middle,
+    Last,
+}
+
+fn bubble_row(align_end: bool, bubble: impl IntoElement) -> impl IntoElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .when(align_end, |d| d.justify_end())
+        .child(
+            div()
+                .max_w(relative(tokens::BUBBLE_MAX_FRACTION))
+                .flex()
+                .flex_row()
+                .when(align_end, |d| d.justify_end())
+                .child(bubble),
+        )
+}
+
 fn render_user_row(text: &str, palette: Palette) -> impl IntoElement {
     let radius = if text.contains('\n') {
         tokens::BUBBLE_RADIUS
     } else {
         tokens::BUBBLE_RADIUS_SINGLE
     };
-    div().w_full().flex().flex_row().justify_end().child(
+    bubble_row(
+        true,
         div()
             .id("transcript-user")
             .test_support()
@@ -301,17 +403,28 @@ fn render_user_row(text: &str, palette: Palette) -> impl IntoElement {
 fn render_assistant_row(
     text: &str,
     state: &Entity<TextViewState>,
+    stack: Stack,
     appearance: Appearance,
-    palette: Palette,
 ) -> impl IntoElement {
-    div().w_full().flex().flex_row().justify_start().child(
+    let palette = tokens::palette(appearance);
+    let (top_left, bottom_left) = match stack {
+        Stack::Single => (tokens::BUBBLE_RADIUS, tokens::BUBBLE_RADIUS),
+        Stack::First => (tokens::BUBBLE_RADIUS, tokens::BUBBLE_RADIUS_STACKED),
+        Stack::Middle => (tokens::BUBBLE_RADIUS_STACKED, tokens::BUBBLE_RADIUS_STACKED),
+        Stack::Last => (tokens::BUBBLE_RADIUS_STACKED, tokens::BUBBLE_RADIUS),
+    };
+    bubble_row(
+        false,
         div()
             .id("transcript-assistant")
             .test_support()
             .role(Role::Group)
             .aria_label(text.to_owned())
             .max_w(px(tokens::BUBBLE_MAX_WIDTH))
-            .rounded(px(tokens::BUBBLE_RADIUS))
+            .rounded_tr(px(tokens::BUBBLE_RADIUS))
+            .rounded_br(px(tokens::BUBBLE_RADIUS))
+            .rounded_tl(px(top_left))
+            .rounded_bl(px(bottom_left))
             .bg(rgb(palette.bubble_bot))
             .px(px(tokens::BUBBLE_PAD_X))
             .py(px(tokens::BUBBLE_PAD_Y))
@@ -320,6 +433,57 @@ fn render_assistant_row(
             .text_color(rgb(palette.ink))
             .child(TextView::new(state).style(text_view_style(appearance))),
     )
+}
+
+fn render_delivered_row(
+    id: &'static str,
+    mark: AnyElement,
+    sender: &str,
+    text: &str,
+    state: &Entity<TextViewState>,
+    appearance: Appearance,
+) -> impl IntoElement {
+    let palette = tokens::palette(appearance);
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(tokens::TRANSCRIPT_STACK_GAP))
+        .child(
+            div()
+                .id("transcript-sender")
+                .test_support()
+                .role(Role::Label)
+                .aria_label(sender.to_owned())
+                .px(px(tokens::DELIVERED_CAPTION_PAD_X))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(tokens::DELIVERED_CAPTION_GAP))
+                .text_size(px(tokens::FONT_SIZE_META))
+                .line_height(px(tokens::LINE_HEIGHT_META))
+                .text_color(rgba(palette.ink_60))
+                .child(mark)
+                .child(sender.to_owned()),
+        )
+        .child(bubble_row(
+            false,
+            div()
+                .id(id)
+                .test_support()
+                .role(Role::Group)
+                .aria_label(text.to_owned())
+                .max_w(px(tokens::BUBBLE_MAX_WIDTH))
+                .rounded(px(tokens::BUBBLE_RADIUS))
+                .bg(rgb(palette.bubble_bot))
+                .px(px(tokens::BUBBLE_PAD_X))
+                .py(px(tokens::BUBBLE_PAD_Y))
+                .text_size(px(tokens::FONT_SIZE_BODY))
+                .line_height(px(tokens::LINE_HEIGHT_BODY))
+                .text_color(rgb(palette.ink))
+                .child(TextView::new(state).style(text_view_style(appearance))),
+        ))
 }
 
 fn render_failed_row(text: &str, palette: Palette) -> impl IntoElement {
@@ -480,11 +644,12 @@ fn approval_label(choice: &str) -> &str {
 fn render_reasoning_row(
     id: RowId,
     index: usize,
-    text: &str,
+    state: &Entity<TextViewState>,
     expanded: bool,
-    palette: Palette,
+    appearance: Appearance,
     cx: &mut Context<Transcript>,
 ) -> impl IntoElement {
+    let palette = tokens::palette(appearance);
     let indicator = if expanded { "▾" } else { "▸" };
     div()
         .w_full()
@@ -531,7 +696,7 @@ fn render_reasoning_row(
                     .text_size(px(tokens::FONT_SIZE_SUB))
                     .line_height(px(tokens::LINE_HEIGHT_SUB))
                     .text_color(rgba(palette.ink_60))
-                    .child(text.to_owned()),
+                    .child(TextView::new(state).style(text_view_style(appearance))),
             )
         })
 }

@@ -15,6 +15,7 @@ hermes-core.workspace = true
 hermes-net.workspace = true
 hermes-proto.workspace = true
 hermes-ui.workspace = true
+jiff.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework.workspace = true

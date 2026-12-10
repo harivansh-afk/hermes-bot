@@ -1,11 +1,14 @@
+use std::cell::Cell;
 use std::future::Future as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{test::TestWindowExt as _, *};
-use hermes_bot::Config;
+use hermes_bot::{Account, Setup};
+use hermes_net::Endpoint;
 
 pub(crate) const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const POLL: Duration = Duration::from_millis(10);
@@ -13,15 +16,31 @@ pub(crate) const POLL: Duration = Duration::from_millis(10);
 pub(crate) fn headless() -> HeadlessAppContext {
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
-        Arc::new(()),
+        Arc::new(hermes_ui::Assets),
         gpui_kit::platform::current_headless_renderer,
     );
     cx.update(gpui_kit::init);
     cx
 }
 
-pub(crate) fn open(cx: &mut HeadlessAppContext, config: Config) -> AnyWindowHandle {
-    let opening = cx.update(|cx| hermes_bot::open(config, cx));
+pub(crate) fn setup(cache_dir: &Path, seed: u64, forgotten: &Rc<Cell<bool>>) -> Setup {
+    let forgotten = forgotten.clone();
+    Setup {
+        cache_dir: cache_dir.to_owned(),
+        seed,
+        account: Account {
+            remember: Rc::new(|server, token| {
+                Endpoint::new(server, token.to_owned()).map_err(|err| err.to_string())
+            }),
+            forget: Rc::new(move || forgotten.set(true)),
+        },
+    }
+}
+
+pub(crate) fn opened(
+    cx: &mut HeadlessAppContext,
+    opening: Task<Result<AnyWindowHandle>>,
+) -> AnyWindowHandle {
     let mut opening = std::pin::pin!(opening);
     let deadline = Instant::now() + STEP_TIMEOUT;
     loop {

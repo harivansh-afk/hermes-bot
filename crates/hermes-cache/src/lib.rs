@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use hermes_core::{Row, SavedRoster};
 
-const SCHEMA_VERSION: &str = "1";
+const SCHEMA_VERSION: &str = "2";
 const VERSION_FILE: &str = "schema_version";
 const ROSTER_FILE: &str = "roster.json";
 const BOTS_DIR: &str = "bots";
@@ -54,6 +54,11 @@ impl Cache {
 
     pub fn store_chat(&self, profile: &str, rows: &[Row]) -> Result<(), CacheError> {
         self.replace(&self.chat_path(profile), &serde_json::to_vec(rows)?)
+    }
+
+    pub fn clear(self) -> Result<(), CacheError> {
+        fs::remove_dir_all(self.dir)?;
+        Ok(())
     }
 
     fn chat_path(&self, profile: &str) -> PathBuf {

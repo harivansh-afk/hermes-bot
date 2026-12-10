@@ -1,87 +1,59 @@
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::*;
-use hermes_bot::Config;
+use hermes_bot::{Account, Setup};
 use hermes_net::Endpoint;
-use hermes_ui::ConnectView;
 
 const EXIT_AFTER_FIRST_FRAME: &str = "HERMES_BOT_EXIT_AFTER_FIRST_FRAME";
 const APP_DIR: &str = "hermes-bot";
 const SERVER_FILE: &str = "server";
 
-#[derive(Clone)]
-struct Paths {
-    support: PathBuf,
-    cache: PathBuf,
-}
-
 fn main() {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let paths = Paths {
-        support: home.join("Library/Application Support").join(APP_DIR),
-        cache: home.join("Library/Caches").join(APP_DIR),
-    };
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        let known = saved_endpoint(&paths.support);
-        if known.is_none() && !paths.cache.join("roster.json").exists() {
-            ask(paths, cx);
-            return;
-        }
-        launch(known, &paths, cx);
-    });
-}
-
-fn launch(endpoint: Option<Endpoint>, paths: &Paths, cx: &mut App) {
-    let config = Config {
-        endpoint,
-        cache_dir: paths.cache.clone(),
-        seed: seed(),
-    };
-    let opening = hermes_bot::open(config, cx);
-    cx.spawn(async move |cx| {
-        let Ok(handle) = opening.await else {
-            return;
-        };
-        if std::env::var_os(EXIT_AFTER_FIRST_FRAME).is_some() {
-            let _ = cx.update_window(handle, |_, window, _| {
-                window.on_next_frame(|window, _| window.on_next_frame(|_, cx| cx.quit()));
-            });
-        }
-    })
-    .detach();
-}
-
-fn ask(paths: Paths, cx: &mut App) {
-    gpui_kit::open_window(hermes_bot::window_options(), cx, move |window, cx| {
-        cx.new(|cx| {
-            let view = cx.weak_entity();
-            ConnectView::new(
-                None,
-                move |server, token, window, cx| match remember(&paths.support, &server, &token) {
-                    Ok(endpoint) => {
-                        launch(Some(endpoint), &paths, cx);
-                        window.remove_window();
-                    }
-                    Err(message) => {
-                        let _ = view.update(cx, |view: &mut ConnectView, cx| {
-                            view.set_error(Some(message), cx);
-                        });
-                    }
+    let support = home.join("Library/Application Support").join(APP_DIR);
+    let cache_dir = home.join("Library/Caches").join(APP_DIR);
+    gpui_kit::application()
+        .with_assets(hermes_ui::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let known = saved_endpoint(&support);
+            let first_run = known.is_none() && !cache_dir.join("roster.json").exists();
+            let setup = Setup {
+                cache_dir,
+                seed: seed(),
+                account: Account {
+                    remember: Rc::new({
+                        let support = support.clone();
+                        move |server, token| remember(&support, server, token)
+                    }),
+                    forget: Rc::new(move || forget(&support)),
                 },
-                window,
-                cx,
-            )
-        })
-    })
-    .detach();
+            };
+            if first_run {
+                hermes_bot::ask(setup, cx).detach();
+                return;
+            }
+            let opening = hermes_bot::open(known, setup, cx);
+            cx.spawn(async move |cx| {
+                let Ok(handle) = opening.await else {
+                    return;
+                };
+                if std::env::var_os(EXIT_AFTER_FIRST_FRAME).is_some() {
+                    let _ = cx.update_window(handle, |_, window, _| {
+                        window.on_next_frame(|window, _| window.on_next_frame(|_, cx| cx.quit()));
+                    });
+                }
+            })
+            .detach();
+        });
 }
 
 fn saved_endpoint(support: &Path) -> Option<Endpoint> {
@@ -100,6 +72,14 @@ fn remember(support: &Path, server: &str, token: &str) -> Result<Endpoint, Strin
     Ok(endpoint)
 }
 
+fn forget(support: &Path) {
+    let file = support.join(SERVER_FILE);
+    if let Ok(server) = std::fs::read_to_string(&file) {
+        delete_token(server.trim());
+    }
+    let _ = std::fs::remove_file(file);
+}
+
 #[cfg(target_os = "macos")]
 fn session_token(server: &str) -> Option<String> {
     let secret = security_framework::passwords::get_generic_password(APP_DIR, server).ok()?;
@@ -111,6 +91,14 @@ fn store_token(server: &str, token: &str) -> Result<(), String> {
     security_framework::passwords::set_generic_password(APP_DIR, server, token.as_bytes())
         .map_err(|err| format!("could not save the token in the Keychain: {err}"))
 }
+
+#[cfg(target_os = "macos")]
+fn delete_token(server: &str) {
+    let _ = security_framework::passwords::delete_generic_password(APP_DIR, server);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn delete_token(_server: &str) {}
 
 #[cfg(not(target_os = "macos"))]
 fn session_token(_server: &str) -> Option<String> {

@@ -60,6 +60,8 @@ fn projected(session: &Session) -> Vec<(String, String)> {
             RowBody::User { text, .. } => vec![("user".to_owned(), text.clone())],
             RowBody::Assistant { text, .. } => vec![("assistant".to_owned(), text.clone())],
             RowBody::Failed { text } => vec![("failed".to_owned(), text.clone())],
+            RowBody::Routine { text, .. } => vec![("routine".to_owned(), text.clone())],
+            RowBody::Relay { text, .. } => vec![("relay".to_owned(), text.clone())],
             RowBody::Tools { calls } => calls
                 .iter()
                 .map(|call| ("tool".to_owned(), call.name.clone()))
@@ -148,6 +150,8 @@ fn kinds(recording: &str) -> Vec<&'static str> {
             RowBody::Tools { .. } => "tools",
             RowBody::Assistant { .. } => "assistant",
             RowBody::Failed { .. } => "failed",
+            RowBody::Routine { .. } => "routine",
+            RowBody::Relay { .. } => "relay",
             RowBody::Ask { settled: true, .. } => "answered",
             RowBody::Ask { settled: false, .. } => "asking",
         })
