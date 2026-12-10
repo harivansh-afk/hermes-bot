@@ -7,11 +7,12 @@ use hermes_proto::{
     SessionSnapshot,
 };
 
-use crate::roster::{Attention, BotSummary, Link};
+use crate::roster::{Attention, BotSummary, Link, SavedBot, SavedRoster};
 use crate::row::{Question, Row, RowBody, RowId};
 use crate::session::{Activity, Applied, Session};
 
 const CHAT_TITLE: &str = "Bot Chat";
+const SAVED_ROWS: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Tag(pub u64);
@@ -19,7 +20,7 @@ pub struct Tag(pub u64);
 #[derive(Debug, Clone, PartialEq)]
 pub enum Input {
     Conn(ConnState),
-    Event(Envelope),
+    Event(Box<Envelope>),
     Reply {
         tag: Tag,
         reply: Result<Reply, RpcError>,
@@ -85,6 +86,7 @@ struct Bot {
     last_active_unix: Option<i64>,
     attach: Attach,
     chat: Option<Chat>,
+    saved_rows: Vec<Row>,
     outbox: Vec<Outgoing>,
     unread: bool,
 }
@@ -115,6 +117,44 @@ impl Client {
         }
     }
 
+    pub fn restore(&mut self, roster: SavedRoster) {
+        self.selected = roster.selected;
+        self.bots = roster.bots.into_iter().map(Bot::restored).collect();
+    }
+
+    pub fn restore_chat(&mut self, profile: &str, rows: Vec<Row>) {
+        if let Some(bot) = self.bot_mut(profile) {
+            bot.saved_rows = rows;
+        }
+    }
+
+    pub fn saved_roster(&self) -> SavedRoster {
+        SavedRoster {
+            selected: self.selected.clone(),
+            bots: self.bots.iter().map(Bot::saved).collect(),
+        }
+    }
+
+    pub fn saved_chat(&self, profile: &str) -> Option<Vec<Row>> {
+        let bot = self.bots.iter().find(|bot| bot.profile == profile)?;
+        let rows = bot.chat.as_ref()?.session.rows();
+        let settled: Vec<Row> = rows
+            .iter()
+            .filter(|row| {
+                !matches!(
+                    row.body,
+                    RowBody::Assistant {
+                        streaming: true,
+                        ..
+                    }
+                )
+            })
+            .cloned()
+            .collect();
+        let start = settled.len().saturating_sub(SAVED_ROWS);
+        Some(settled[start..].to_vec())
+    }
+
     pub fn link(&self) -> Link {
         self.link
     }
@@ -134,8 +174,8 @@ impl Client {
         let mut rows = bot
             .chat
             .as_ref()
-            .map(|chat| chat.session.rows().to_vec())
-            .unwrap_or_default();
+            .map_or(bot.saved_rows.as_slice(), |chat| chat.session.rows())
+            .to_vec();
         let queued = bot
             .chat
             .iter()
@@ -565,9 +605,36 @@ impl Bot {
                 last_active_unix: listed_active,
                 attach: Attach::Detached,
                 chat: None,
+                saved_rows: Vec::new(),
                 outbox: Vec::new(),
                 unread: false,
             },
+        }
+    }
+
+    fn restored(saved: SavedBot) -> Self {
+        Self {
+            profile: saved.profile,
+            name: saved.name,
+            stored_session: saved.stored_session,
+            preview: saved.preview,
+            last_active_unix: saved.last_active_unix,
+            attach: Attach::Detached,
+            chat: None,
+            saved_rows: Vec::new(),
+            outbox: Vec::new(),
+            unread: saved.unread,
+        }
+    }
+
+    fn saved(&self) -> SavedBot {
+        SavedBot {
+            profile: self.profile.clone(),
+            name: self.name.clone(),
+            preview: self.latest_text().unwrap_or(&self.preview).to_owned(),
+            last_active_unix: self.last_active_unix,
+            stored_session: self.stored_session.clone(),
+            unread: self.unread,
         }
     }
 

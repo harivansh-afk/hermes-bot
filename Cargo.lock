@@ -3311,6 +3311,8 @@ name = "hermes-cache"
 version = "0.1.0"
 dependencies = [
  "hermes-core",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3318,6 +3320,7 @@ name = "hermes-core"
 version = "0.1.0"
 dependencies = [
  "hermes-proto",
+ "serde",
  "serde_json",
 ]
 

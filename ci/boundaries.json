@@ -10,7 +10,8 @@
   "hermes-core": {
     "owns": "the reducer and the presentation rules",
     "deps": [
-      "hermes-proto"
+      "hermes-proto",
+      "serde"
     ]
   },
   "hermes-avatar": {
@@ -26,7 +27,9 @@
   "hermes-cache": {
     "owns": "the cache directory",
     "deps": [
-      "hermes-core"
+      "hermes-core",
+      "serde_json",
+      "thiserror"
     ]
   },
   "hermes-ui": {

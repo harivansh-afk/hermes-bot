@@ -1,1 +1,70 @@
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
+use hermes_core::{Row, SavedRoster};
+
+const SCHEMA_VERSION: &str = "1";
+const VERSION_FILE: &str = "schema_version";
+const ROSTER_FILE: &str = "roster.json";
+const BOTS_DIR: &str = "bots";
+
+#[derive(Debug, thiserror::Error)]
+pub enum CacheError {
+    #[error("cache file system error: {0}")]
+    Io(#[from] io::Error),
+    #[error("cache encoding error: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+#[derive(Debug, Clone)]
+pub struct Cache {
+    dir: PathBuf,
+}
+
+impl Cache {
+    pub fn open(dir: &Path) -> Result<Self, CacheError> {
+        let version = dir.join(VERSION_FILE);
+        let current = fs::read_to_string(&version).ok();
+        if current.as_deref() != Some(SCHEMA_VERSION) {
+            if dir.exists() {
+                fs::remove_dir_all(dir)?;
+            }
+            fs::create_dir_all(dir.join(BOTS_DIR))?;
+            fs::write(&version, SCHEMA_VERSION)?;
+        }
+        Ok(Self {
+            dir: dir.to_owned(),
+        })
+    }
+
+    pub fn roster(&self) -> Option<SavedRoster> {
+        let bytes = fs::read(self.dir.join(ROSTER_FILE)).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    pub fn chat(&self, profile: &str) -> Option<Vec<Row>> {
+        let bytes = fs::read(self.chat_path(profile)).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    pub fn store_roster(&self, roster: &SavedRoster) -> Result<(), CacheError> {
+        self.replace(&self.dir.join(ROSTER_FILE), &serde_json::to_vec(roster)?)
+    }
+
+    pub fn store_chat(&self, profile: &str, rows: &[Row]) -> Result<(), CacheError> {
+        self.replace(&self.chat_path(profile), &serde_json::to_vec(rows)?)
+    }
+
+    fn chat_path(&self, profile: &str) -> PathBuf {
+        let name: String = profile.bytes().map(|byte| format!("{byte:02x}")).collect();
+        self.dir.join(BOTS_DIR).join(format!("{name}.json"))
+    }
+
+    fn replace(&self, path: &Path, bytes: &[u8]) -> Result<(), CacheError> {
+        let temporary = path.with_extension("tmp");
+        fs::write(&temporary, bytes)?;
+        fs::rename(&temporary, path)?;
+        Ok(())
+    }
+}

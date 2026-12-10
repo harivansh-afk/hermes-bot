@@ -158,7 +158,7 @@ fn bodies(rows: &[Row]) -> Vec<&RowBody> {
 
 fn feed(client: &mut Client, envelopes: &[Envelope]) {
     for envelope in envelopes {
-        let effects = client.step(Input::Event(envelope.clone()), NOW);
+        let effects = client.step(Input::Event(Box::new(envelope.clone())), NOW);
         assert!(effects.is_empty(), "{effects:?}");
     }
 }
@@ -175,7 +175,7 @@ fn a_prompt_shows_once_from_typing_to_the_finished_turn() {
             matches!(bodies(&typed)[..], [RowBody::User { text, .. }] if *text == recording.prompt())
         );
         for envelope in recording.events() {
-            client.step(Input::Event(envelope), NOW);
+            client.step(Input::Event(Box::new(envelope)), NOW);
             let users = client
                 .rows()
                 .iter()
@@ -299,6 +299,23 @@ fn prompts_typed_offline_are_sent_once_in_order_after_reconnect() {
 }
 
 #[test]
+fn a_restored_client_shows_the_saved_roster_and_rows_before_the_socket_connects() {
+    let recording = Recording::new(TOOL);
+    let mut first = open_chat(&recording);
+    feed(&mut first, &recording.events());
+    let roster = first.saved_roster();
+    let rows = first.saved_chat("default").expect("chat is attached");
+
+    let mut second = Client::new(SEED);
+    second.restore(roster);
+    second.restore_chat("default", rows);
+    assert_eq!(second.link(), Link::Connecting);
+    assert_eq!(second.selected(), Some("default"));
+    assert_eq!(second.bots()[0].preview, "The command printed fixture.");
+    assert_eq!(bodies(&second.rows()), bodies(&first.rows()));
+}
+
+#[test]
 fn answers_go_out_as_the_recorded_calls() {
     for (text, request, respond, choice) in [
         (APPROVAL, "approval.request", "approval.respond", "once"),
@@ -312,7 +329,7 @@ fn answers_go_out_as_the_recorded_calls() {
             if let Inbound::Event(envelope) = decode(&frame.to_string()).expect("frame decodes")
                 && envelope.seq.is_some()
             {
-                client.step(Input::Event(*envelope), NOW);
+                client.step(Input::Event(envelope), NOW);
             }
             if frame["params"]["type"] == request {
                 prompt_id = frame["params"]["payload"]["prompt_id"]
