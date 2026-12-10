@@ -120,6 +120,7 @@ The cache directory holds `schema_version`, `roster.json`, `bots/<profile>.json`
 - `fixtures/` holds event traces recorded from a real Hermes. Each trace replays through the reducer and must produce its golden row list. Each trace also replays with a disconnect injected before every frame and must converge on the same rows.
 - CI starts a hermetic Hermes at the pinned release with a fake provider and runs the network crate against it.
 - Views are rendered headlessly and compared with golden images.
+- `ci/launch.sh <binary>` launches the app 20 times on `mac-server` with `HERMES_BOT_EXIT_AFTER_FIRST_FRAME` set, which makes the app quit when its second frame starts. It fails when the median wall time exceeds 200 ms, peak RSS exceeds 120 MiB, or the binary exceeds 40 MiB. The empty shell measures 125 ms, 59 MiB and 11 MiB.
 - Budgets, measured on `mac-server`: cold start at most 200 ms, idle RSS at most 120 MB, binary at most 40 MB, p99 frame time at most 8.3 ms while streaming, and no CPU use when idle and unfocused.
 
 ## Dependencies
