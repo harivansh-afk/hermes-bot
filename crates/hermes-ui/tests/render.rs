@@ -527,15 +527,35 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
         assert!(sec_header_y < sec_y);
         assert!(sec_y < rest_y);
 
-        let scrolled_to_end = view
-            .read(cx)
-            .transcript()
-            .read(cx)
-            .list_state()
-            .is_scrolled_to_end();
-        assert_eq!(scrolled_to_end, Some(true));
+        assert_eq!(at_newest_row(&view, cx), Some(true));
     })
     .unwrap();
+
+    drive(cx, handle, |_, cx| {
+        let transcript = view.read(cx).transcript().read(cx);
+        transcript.list_state().scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.0),
+        });
+    });
+    drive(cx, handle, |_, cx| {
+        assert_eq!(at_newest_row(&view, cx), Some(false));
+    });
+    let other_chat = streaming.rows().to_vec();
+    drive(cx, handle, |window, cx| {
+        view.update(cx, |view, cx| {
+            view.set_selected(Some("sec-bot".to_owned()), window, cx);
+            view.set_rows(&other_chat, cx);
+        });
+    });
+    drive(cx, handle, |_, cx| {
+        assert_eq!(at_newest_row(&view, cx), Some(true));
+    });
+}
+
+fn at_newest_row(view: &Entity<BotWindow>, cx: &App) -> Option<bool> {
+    let transcript = view.read(cx).transcript().read(cx);
+    transcript.list_state().is_scrolled_to_end()
 }
 
 fn assert_approval_card_answers(cx: &mut HeadlessAppContext) {

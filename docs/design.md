@@ -92,6 +92,7 @@ The layout follows the Grok Bot desktop app and xAI's design post at `https://gr
 - An unread mark sits at the right of a row. Unread and needs-attention are computed by the core and stored in the cache, because Hermes has no field for them.
 - The chat shows no model picker, token count or session metadata.
 - A routine run appears as a row in the transcript.
+- The transcript is a virtual list. It lays out the rows near the viewport, and only those rows hold parsed markdown. Selecting another bot shows that chat from its newest row with every tool and reasoning row folded.
 - The window opens from the cache before the socket connects. While offline it shows a banner, saved messages, and outbox prompts labelled as sent while offline.
 
 Measured values live in `reference/` and are taken from the live HTML demos in the design post and from captures of the Grok Bot app. `tokens.rs` is written from them. No xAI image, outline or code ships in the app.
@@ -148,12 +149,12 @@ The outbox and media blobs are not cached yet. A prompt typed while offline is l
 - `crates/hermes-net/tests/live.rs` runs the socket pump against an isolated Hermes at the pinned release, cuts the socket mid-stream and checks that it reconnects.
 - `crates/hermes-bot/tests/e2e.rs` opens the whole app headlessly against that isolated Hermes and works it by element id. It signs in through the connect window with a wrong token, signs out, and signs in again with a bad address and then the right one. It types five prompts, answers an approval by clicking it, cuts the socket mid-stream and stops a turn. It creates a bot, talks to it, and is refused the same name a second time. It filters the roster, opens the routines panel and the plugin list, reopens the window offline from the cache, and signs out. It fails if the app is ever left without a window. Both live tests run inside the Linux `nix flake check` sandbox. They skip on macOS, where the pinned Hermes is not built.
 - `crates/hermes-bot/tests/hosted.rs` runs the same app against a real server when `HERMES_BOT_HOSTED_URL`, `HERMES_BOT_HOSTED_TOKEN_FILE` and `HERMES_BOT_HOSTED_BOTS` are set. It sends one real prompt, so it never runs in CI.
-- `crates/hermes-ui/tests/render.rs` renders each view headlessly, asserts sizes and state by element id, and writes a light and a dark PNG of each view under `target/tmp`. It fails when the dark markdown sample paints a light block, which happens when a markdown element falls back to the light defaults of `gpui-base` instead of the app palette.
+- `crates/hermes-ui/tests/render.rs` renders each view headlessly, asserts sizes and state by element id, and writes a light and a dark PNG of each view under `target/tmp`. It fails when the dark markdown sample paints a light block, which happens when a markdown element falls back to the light defaults of `gpui-base` instead of the app palette. It also fails when a chat opened after scrolling up in another chat does not start at its newest row.
 - `ci/launch.sh <binary>` seeds a cache of 50 bots with 200 rows each in a scratch home, then launches the app 20 times on `mac-server` with `HERMES_BOT_EXIT_AFTER_FIRST_FRAME` set, which makes the app quit when its second frame starts. It fails when the median wall time exceeds 200 ms, peak RSS exceeds 120 MiB, or the binary exceeds 40 MiB. It also fails when the app discarded the seeded cache, which happens when the script and `hermes-cache` disagree on the schema version.
 
 ## Dependencies
 
-`gpui-kit` is pinned to `=0.13.0` with default features off and only `gpui-pre` on. That selects its unstyled base layer, `gpui-base`, which provides the IME text input, `TextViewState` for streaming markdown, and the virtual list. The styled `gpui-component` layer is left out, because the app draws its own controls. Leaving it out cut the stripped macOS hello-world binary from 22 MB to 12 MB and the macOS dependency graph from 514 crates to 436.
+`gpui-kit` is pinned to `=0.13.0` with default features off and only `gpui-pre` on. That selects its unstyled base layer, `gpui-base`, which provides the IME text input, the `TextView` element for streaming markdown, and the virtual list. The styled `gpui-component` layer is left out, because the app draws its own controls. Leaving it out cut the stripped macOS hello-world binary from 22 MB to 12 MB and the macOS dependency graph from 514 crates to 436.
 
 That release builds on Longbridge's `gpui-pre` snapshot. The app moves to the official `gpui` crate when `gpui-kit` releases on it.
 

@@ -47,6 +47,7 @@ enum Pane {
 pub struct BotWindow {
     bots: Vec<BotSummary>,
     selected: Option<String>,
+    shown: Option<String>,
     link: Link,
     server: String,
     appearance: Appearance,
@@ -82,7 +83,7 @@ impl BotWindow {
         let active_activity = active_activity(&state.bots, state.selected.as_deref());
         let running = active_activity != Activity::Idle;
         let transcript = cx.new(|cx| {
-            let mut transcript = Transcript::new(&state.rows, appearance, cx);
+            let mut transcript = Transcript::new(&state.rows, appearance);
             transcript.set_activity(&active_activity, cx);
             transcript.set_avatar_t(state.avatar_t, cx);
             transcript
@@ -115,6 +116,7 @@ impl BotWindow {
         });
         Self {
             bots: state.bots,
+            shown: state.selected.clone(),
             selected: state.selected,
             link: state.link,
             server: state.server,
@@ -192,8 +194,15 @@ impl BotWindow {
     }
 
     pub fn set_rows(&mut self, rows: &[Row], cx: &mut Context<Self>) {
-        self.transcript
-            .update(cx, |transcript, cx| transcript.set_rows(rows, cx));
+        let same_chat = self.shown == self.selected;
+        self.shown.clone_from(&self.selected);
+        self.transcript.update(cx, |transcript, cx| {
+            if same_chat {
+                transcript.set_rows(rows, cx);
+            } else {
+                transcript.show(rows, cx);
+            }
+        });
         cx.notify();
     }
 
