@@ -14,4 +14,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: nix flake check -L
       - run: nix flake check -L --system aarch64-darwin
-      - run: nix shell nixpkgs#cargo nixpkgs#cargo-deny -c cargo deny check advisories
+      - run: nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#cargo-deny -c cargo deny check advisories
