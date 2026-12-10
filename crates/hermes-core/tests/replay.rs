@@ -1,16 +1,17 @@
 use hermes_core::{Activity, Applied, RowBody, Session};
 use hermes_proto::{Envelope, Inbound, Json, decode};
 
-const RECORDINGS: [&str; 3] = [
+const RECORDINGS: [&str; 9] = [
     include_str!("../../../fixtures/text.jsonl"),
     include_str!("../../../fixtures/reasoning.jsonl"),
     include_str!("../../../fixtures/tool.jsonl"),
+    include_str!("../../../fixtures/approval.jsonl"),
+    include_str!("../../../fixtures/clarify.jsonl"),
+    include_str!("../../../fixtures/queue.jsonl"),
+    include_str!("../../../fixtures/interrupt.jsonl"),
+    include_str!("../../../fixtures/parallel_tools.jsonl"),
+    include_str!("../../../fixtures/error.jsonl"),
 ];
-
-enum Step {
-    Submitted { submission_id: String, text: String },
-    Event(Box<Envelope>),
-}
 
 fn lines(recording: &str) -> Vec<Json> {
     recording
@@ -19,22 +20,13 @@ fn lines(recording: &str) -> Vec<Json> {
         .collect()
 }
 
-fn steps(recording: &str) -> Vec<Step> {
+fn events(recording: &str) -> Vec<Envelope> {
     lines(recording)
         .into_iter()
+        .filter(|line| line["dir"] == "in")
         .filter_map(|line| {
-            let frame = &line["frame"];
-            if line["dir"] == "out" {
-                if frame["method"] != "prompt.submit" {
-                    return None;
-                }
-                return Some(Step::Submitted {
-                    submission_id: frame["params"]["submission_id"].as_str()?.to_owned(),
-                    text: frame["params"]["text"].as_str()?.to_owned(),
-                });
-            }
-            match decode(&frame.to_string()).expect("recorded frame decodes") {
-                Inbound::Event(envelope) if envelope.seq.is_some() => Some(Step::Event(envelope)),
+            match decode(&line["frame"].to_string()).expect("recorded frame decodes") {
+                Inbound::Event(envelope) if envelope.seq.is_some() => Some(*envelope),
                 _ => None,
             }
         })
@@ -67,69 +59,67 @@ fn projected(session: &Session) -> Vec<(String, String)> {
         .flat_map(|row| match &row.body {
             RowBody::User { text, .. } => vec![("user".to_owned(), text.clone())],
             RowBody::Assistant { text, .. } => vec![("assistant".to_owned(), text.clone())],
+            RowBody::Failed { text } => vec![("failed".to_owned(), text.clone())],
             RowBody::Tools { calls } => calls
                 .iter()
                 .map(|call| ("tool".to_owned(), call.name.clone()))
                 .collect(),
-            RowBody::Reasoning { .. } => vec![],
+            RowBody::Reasoning { .. } | RowBody::Ask { .. } => vec![],
         })
         .collect()
 }
 
-fn feed(session: &mut Session, step: &Step) -> Applied {
-    match step {
-        Step::Submitted {
-            submission_id,
-            text,
-        } => {
-            session.submitted(submission_id, text);
-            Applied::Changed
+fn assert_matches_server(session: &Session, recording: &str, context: &str) {
+    let ours = projected(session);
+    let theirs = server_transcript(recording);
+    assert_eq!(
+        ours.len(),
+        theirs.len(),
+        "{context}: {ours:?} vs {theirs:?}"
+    );
+    for ((our_role, our_text), (their_role, their_text)) in ours.iter().zip(&theirs) {
+        if our_role == "failed" {
+            assert_eq!(their_role, "assistant", "{context}");
+            assert!(our_text.ends_with(their_text.as_str()), "{context}");
+        } else {
+            assert_eq!((our_role, our_text), (their_role, their_text), "{context}");
         }
-        Step::Event(envelope) => session.apply(envelope),
     }
 }
 
-fn replay_after_drop(steps: &[Step], drop_at: usize, rewind: usize) -> Session {
+fn replay_after_drop(events: &[Envelope], drop_at: usize, rewind: usize) -> Session {
     let mut session = Session::default();
-    for step in &steps[..drop_at] {
-        feed(&mut session, step);
+    for envelope in &events[..drop_at] {
+        session.apply(envelope);
     }
-    let resume_from = drop_at.saturating_sub(rewind);
-    for step in &steps[resume_from..] {
-        if let Step::Event(envelope) = step {
-            session.apply(envelope);
-        } else if resume_from >= drop_at {
-            feed(&mut session, step);
-        }
+    for envelope in &events[drop_at - rewind..] {
+        session.apply(envelope);
     }
     session
 }
 
 #[test]
 fn live_rows_match_the_server_transcript() {
-    for recording in RECORDINGS {
+    for (index, recording) in RECORDINGS.iter().enumerate() {
         let mut session = Session::default();
-        for step in steps(recording) {
-            assert_eq!(feed(&mut session, &step), Applied::Changed);
+        for envelope in events(recording) {
+            assert_eq!(session.apply(&envelope), Applied::Changed);
         }
-        assert_eq!(projected(&session), server_transcript(recording));
+        assert_matches_server(&session, recording, &format!("recording {index}"));
         assert_eq!(session.activity(), Activity::Idle);
+        assert!(session.pending().is_empty());
     }
 }
 
 #[test]
 fn a_drop_before_any_frame_with_any_replay_overlap_gives_the_same_rows() {
-    for recording in RECORDINGS {
-        let steps = steps(recording);
-        let expected = server_transcript(recording);
-        for drop_at in 0..=steps.len() {
+    for (index, recording) in RECORDINGS.iter().enumerate() {
+        let events = events(recording);
+        for drop_at in 0..=events.len() {
             for rewind in 0..=drop_at {
-                let session = replay_after_drop(&steps, drop_at, rewind);
-                assert_eq!(
-                    projected(&session),
-                    expected,
-                    "drop {drop_at} rewind {rewind}"
-                );
+                let session = replay_after_drop(&events, drop_at, rewind);
+                let context = format!("recording {index} drop {drop_at} rewind {rewind}");
+                assert_matches_server(&session, recording, &context);
             }
         }
     }
@@ -137,27 +127,19 @@ fn a_drop_before_any_frame_with_any_replay_overlap_gives_the_same_rows() {
 
 #[test]
 fn a_skipped_event_is_reported_as_a_gap_and_changes_nothing() {
-    let steps = steps(RECORDINGS[0]);
-    let events: Vec<_> = steps
-        .iter()
-        .filter_map(|step| match step {
-            Step::Event(envelope) => Some(envelope),
-            Step::Submitted { .. } => None,
-        })
-        .collect();
+    let events = events(RECORDINGS[0]);
     let mut session = Session::default();
-    session.apply(events[0]);
-    assert_eq!(session.apply(events[2]), Applied::Gap { last_seen: 1 });
+    session.apply(&events[0]);
+    assert_eq!(session.apply(&events[2]), Applied::Gap { last_seen: 1 });
     assert_eq!(session.last_seq(), 1);
 }
 
-#[test]
-fn reasoning_precedes_its_answer() {
+fn kinds(recording: &str) -> Vec<&'static str> {
     let mut session = Session::default();
-    for step in steps(RECORDINGS[1]) {
-        feed(&mut session, &step);
+    for envelope in events(recording) {
+        session.apply(&envelope);
     }
-    let kinds: Vec<_> = session
+    session
         .rows()
         .iter()
         .map(|row| match row.body {
@@ -165,7 +147,34 @@ fn reasoning_precedes_its_answer() {
             RowBody::Reasoning { .. } => "reasoning",
             RowBody::Tools { .. } => "tools",
             RowBody::Assistant { .. } => "assistant",
+            RowBody::Failed { .. } => "failed",
+            RowBody::Ask { settled: true, .. } => "answered",
+            RowBody::Ask { settled: false, .. } => "asking",
         })
-        .collect();
-    assert_eq!(kinds, ["user", "reasoning", "assistant"]);
+        .collect()
+}
+
+#[test]
+fn row_kinds_per_recording() {
+    assert_eq!(kinds(RECORDINGS[1]), ["user", "reasoning", "assistant"]);
+    assert_eq!(
+        kinds(RECORDINGS[5]),
+        ["user", "assistant", "user", "assistant"]
+    );
+    assert_eq!(kinds(RECORDINGS[7]), ["user", "tools", "assistant"]);
+    assert_eq!(kinds(RECORDINGS[8]), ["user", "failed"]);
+    assert!(kinds(RECORDINGS[3]).contains(&"answered"));
+    assert!(kinds(RECORDINGS[4]).contains(&"answered"));
+}
+
+#[test]
+fn an_open_approval_blocks_until_it_is_settled() {
+    let mut blocked = false;
+    let mut session = Session::default();
+    for envelope in events(RECORDINGS[3]) {
+        session.apply(&envelope);
+        blocked = blocked || session.activity() == Activity::Blocked;
+    }
+    assert!(blocked);
+    assert_eq!(session.activity(), Activity::Idle);
 }

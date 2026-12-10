@@ -1,9 +1,11 @@
 use hermes_proto::{
-    Envelope, Event, MessageComplete, MessageDelta, PendingPrompt, SessionInfo, ToolComplete,
-    ToolStart,
+    ApprovalRequest, ClarifyRequest, Envelope, Event, MessageComplete, MessageDelta, PendingPrompt,
+    SessionInfo, ToolComplete, ToolStart,
 };
 
-use crate::row::{Row, RowBody, RowId, ToolCall, ToolOutcome};
+use crate::row::{Question, Row, RowBody, RowId, ToolCall, ToolOutcome};
+
+const FAILED_STATUS: &str = "error";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Applied {
@@ -19,6 +21,7 @@ pub enum Activity {
     Thinking { status: String },
     Working { tool: String },
     Streaming,
+    Blocked,
 }
 
 #[derive(Debug, Default)]
@@ -30,6 +33,7 @@ pub struct Session {
     running: bool,
     status: String,
     pending: Vec<PendingPrompt>,
+    admitted: Vec<PendingPrompt>,
 }
 
 impl Session {
@@ -50,6 +54,7 @@ impl Session {
             return Activity::Idle;
         }
         match self.rows.last().map(|row| &row.body) {
+            Some(RowBody::Ask { settled: false, .. }) => Activity::Blocked,
             Some(RowBody::Tools { calls }) => match calls.last() {
                 Some(call) if call.outcome == ToolOutcome::Running => Activity::Working {
                     tool: call.name.clone(),
@@ -63,13 +68,6 @@ impl Session {
         }
     }
 
-    pub fn submitted(&mut self, submission_id: &str, text: &str) {
-        self.push(RowBody::User {
-            submission_id: submission_id.to_owned(),
-            text: text.to_owned(),
-        });
-    }
-
     pub fn apply(&mut self, envelope: &Envelope) -> Applied {
         if let Some(order) = self.order(envelope) {
             return order;
@@ -77,14 +75,24 @@ impl Session {
         match &envelope.event {
             Event::SessionInfo(info) => self.info(info),
             Event::ThinkingDelta(delta) => self.status.clone_from(&delta.text),
+            Event::MessageStart(_) => self.turn_started(envelope.admission_id.as_deref()),
             Event::ToolStart(start) => self.tool_started(start),
             Event::ToolComplete(complete) => self.tool_completed(complete),
             Event::MessageDelta(delta) => self.delta(delta),
             Event::MessageComplete(complete) => self.completed(complete),
+            Event::ApprovalRequest(request) => self.approval(request),
+            Event::ClarifyRequest(request) => self.clarify(request),
+            Event::ApprovalSettled(settled) | Event::ClarifySettled(settled) => {
+                self.settled(&settled.prompt_id);
+            }
             Event::GatewayReady(_)
             | Event::AgentStep(_)
-            | Event::MessageStart(_)
             | Event::ToolGenerating(_)
+            | Event::SessionReplayGap(_)
+            | Event::SessionsChanged(_)
+            | Event::AgentPrint(_)
+            | Event::StatusUpdate(_)
+            | Event::Error(_)
             | Event::Unknown(_) => {}
         }
         Applied::Changed
@@ -124,8 +132,80 @@ impl Session {
         if let Some(running) = info.running {
             self.running = running;
         }
-        if let Some(pending) = &info.pending {
-            self.pending.clone_from(pending);
+        let Some(pending) = &info.pending else {
+            return;
+        };
+        for prompt in pending {
+            if !self.knows(prompt) {
+                self.admitted.push(prompt.clone());
+            }
+        }
+        self.pending.clone_from(pending);
+    }
+
+    fn knows(&self, prompt: &PendingPrompt) -> bool {
+        let admitted = self
+            .admitted
+            .iter()
+            .any(|known| known.admission_id == prompt.admission_id);
+        admitted
+            || self.rows.iter().any(|row| {
+                matches!(&row.body, RowBody::User { submission_id, .. } if *submission_id == prompt.input_id)
+            })
+    }
+
+    fn turn_started(&mut self, admission_id: Option<&str>) {
+        let Some(index) = self
+            .admitted
+            .iter()
+            .position(|prompt| Some(prompt.admission_id.as_str()) == admission_id)
+        else {
+            return;
+        };
+        let prompt = self.admitted.remove(index);
+        self.pending
+            .retain(|queued| queued.admission_id != prompt.admission_id);
+        self.push(RowBody::User {
+            submission_id: prompt.input_id,
+            text: prompt.text,
+        });
+    }
+
+    fn approval(&mut self, request: &ApprovalRequest) {
+        self.push(RowBody::Ask {
+            prompt_id: request.prompt_id.clone(),
+            generation: request.execution_generation,
+            question: Question::Approval {
+                command: request.command.clone(),
+                description: request.description.clone(),
+                choices: request.choices.clone(),
+            },
+            settled: false,
+        });
+    }
+
+    fn clarify(&mut self, request: &ClarifyRequest) {
+        self.push(RowBody::Ask {
+            prompt_id: request.prompt_id.clone(),
+            generation: request.execution_generation,
+            question: Question::Clarify {
+                question: request.question.clone(),
+                choices: request.choices.clone(),
+                multi_select: request.multi_select,
+            },
+            settled: false,
+        });
+    }
+
+    fn settled(&mut self, prompt: &str) {
+        for row in &mut self.rows {
+            if let RowBody::Ask {
+                prompt_id, settled, ..
+            } = &mut row.body
+                && prompt_id == prompt
+            {
+                *settled = true;
+            }
         }
     }
 
@@ -191,16 +271,14 @@ impl Session {
     }
 
     fn completed(&mut self, complete: &MessageComplete) {
-        let streamed = self.rows.iter().rposition(|row| {
-            matches!(
-                row.body,
-                RowBody::Assistant {
-                    streaming: true,
-                    ..
-                }
-            )
-        });
-        let Some(index) = streamed else {
+        if complete.status == FAILED_STATUS {
+            self.rows.retain(|row| !is_streaming(row));
+            self.push(RowBody::Failed {
+                text: complete.text.clone(),
+            });
+            return;
+        }
+        let Some(index) = self.rows.iter().rposition(is_streaming) else {
             return;
         };
         if let RowBody::Assistant {
@@ -231,4 +309,14 @@ impl Session {
         self.next_row += 1;
         RowId(self.next_row)
     }
+}
+
+fn is_streaming(row: &Row) -> bool {
+    matches!(
+        row.body,
+        RowBody::Assistant {
+            streaming: true,
+            ..
+        }
+    )
 }

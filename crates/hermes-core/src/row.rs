@@ -25,6 +25,29 @@ pub enum RowBody {
         text: String,
         streaming: bool,
     },
+    Failed {
+        text: String,
+    },
+    Ask {
+        prompt_id: String,
+        generation: u64,
+        question: Question,
+        settled: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Question {
+    Approval {
+        command: String,
+        description: String,
+        choices: Vec<String>,
+    },
+    Clarify {
+        question: String,
+        choices: Vec<String>,
+        multi_select: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
