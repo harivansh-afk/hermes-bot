@@ -1,11 +1,13 @@
 use hermes_proto::{
     ApprovalRequest, ClarifyRequest, Envelope, Event, MessageComplete, MessageDelta, PendingPrompt,
-    SessionInfo, ToolComplete, ToolStart,
+    SessionInfo, SessionSnapshot, SnapshotPrompt, ToolComplete, ToolStart, TranscriptRow,
 };
 
 use crate::row::{Question, Row, RowBody, RowId, ToolCall, ToolOutcome};
 
 const FAILED_STATUS: &str = "error";
+const FAILED_DISPLAY_KIND: &str = "failed_turn";
+const APPROVAL_KIND: &str = "approval";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Applied {
@@ -30,6 +32,7 @@ pub struct Session {
     next_row: u64,
     replay_epoch: Option<String>,
     last_seq: u64,
+    generation: u64,
     running: bool,
     status: String,
     pending: Vec<PendingPrompt>,
@@ -37,8 +40,51 @@ pub struct Session {
 }
 
 impl Session {
+    pub fn from_snapshot(snapshot: &SessionSnapshot) -> Self {
+        let mut session = Self {
+            replay_epoch: Some(snapshot.replay_epoch.clone()),
+            last_seq: snapshot.last_sequence,
+            generation: snapshot.execution_generation,
+            ..Self::default()
+        };
+        let history = snapshot
+            .display_messages
+            .as_ref()
+            .unwrap_or(&snapshot.messages);
+        for row in history {
+            session.history_row(row);
+        }
+        session.info(&SessionInfo {
+            running: Some(snapshot.running),
+            revision: None,
+            execution_generation: None,
+            pending: Some(snapshot.pending.clone()),
+        });
+        for prompt in &snapshot.prompts {
+            session.open_prompt(prompt);
+        }
+        session
+    }
+
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    pub fn replay_epoch(&self) -> Option<&str> {
+        self.replay_epoch.as_deref()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn has_submission(&self, submission_id: &str) -> bool {
+        let queued = self
+            .pending
+            .iter()
+            .chain(&self.admitted)
+            .any(|prompt| prompt.input_id == submission_id);
+        queued || self.has_row_for(submission_id)
     }
 
     pub fn last_seq(&self) -> u64 {
@@ -119,7 +165,75 @@ impl Session {
         }
         self.replay_epoch = Some(epoch.to_owned());
         self.last_seq = seq;
+        if let Some(generation) = envelope.execution_generation {
+            self.generation = generation;
+        }
         None
+    }
+
+    fn history_row(&mut self, row: &TranscriptRow) {
+        let text = row.text.clone().unwrap_or_default();
+        match row.role.as_str() {
+            "user" => {
+                let submission_id = row
+                    .display_metadata
+                    .as_ref()
+                    .and_then(|meta| meta["submission_id"].as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                self.push(RowBody::User {
+                    submission_id,
+                    text,
+                });
+            }
+            "tool" => self.history_tool(row),
+            "assistant" if row.display_kind.as_deref() == Some(FAILED_DISPLAY_KIND) => {
+                self.push(RowBody::Failed { text });
+            }
+            "assistant" if !text.is_empty() => self.push(RowBody::Assistant {
+                turn_id: String::new(),
+                segment: 0,
+                text,
+                streaming: false,
+            }),
+            _ => {}
+        }
+    }
+
+    fn history_tool(&mut self, row: &TranscriptRow) {
+        let call = ToolCall {
+            call_id: String::new(),
+            name: row.name.clone().unwrap_or_default(),
+            context: row.context.clone().unwrap_or_default(),
+            outcome: ToolOutcome::Succeeded { seconds: 0.0 },
+        };
+        if let Some(RowBody::Tools { calls }) = self.rows.last_mut().map(|row| &mut row.body) {
+            calls.push(call);
+            return;
+        }
+        self.push(RowBody::Tools { calls: vec![call] });
+    }
+
+    fn open_prompt(&mut self, prompt: &SnapshotPrompt) {
+        let question = if prompt.kind == APPROVAL_KIND {
+            Question::Approval {
+                command: prompt.command.clone().unwrap_or_default(),
+                description: prompt.description.clone().unwrap_or_default(),
+                choices: prompt.choices.clone(),
+            }
+        } else {
+            Question::Clarify {
+                question: prompt.question.clone().unwrap_or_default(),
+                choices: prompt.choices.clone(),
+                multi_select: prompt.multi_select.unwrap_or_default(),
+            }
+        };
+        self.push(RowBody::Ask {
+            prompt_id: prompt.prompt_id.clone(),
+            generation: prompt.execution_generation,
+            question,
+            settled: false,
+        });
     }
 
     fn thinking(&self) -> Activity {
@@ -140,7 +254,11 @@ impl Session {
                 self.admitted.push(prompt.clone());
             }
         }
-        self.pending.clone_from(pending);
+        self.pending = pending
+            .iter()
+            .filter(|prompt| !self.has_row_for(&prompt.input_id))
+            .cloned()
+            .collect();
     }
 
     fn knows(&self, prompt: &PendingPrompt) -> bool {
@@ -148,10 +266,13 @@ impl Session {
             .admitted
             .iter()
             .any(|known| known.admission_id == prompt.admission_id);
-        admitted
-            || self.rows.iter().any(|row| {
-                matches!(&row.body, RowBody::User { submission_id, .. } if *submission_id == prompt.input_id)
-            })
+        admitted || self.has_row_for(&prompt.input_id)
+    }
+
+    fn has_row_for(&self, input_id: &str) -> bool {
+        self.rows.iter().any(|row| {
+            matches!(&row.body, RowBody::User { submission_id, .. } if submission_id == input_id)
+        })
     }
 
     fn turn_started(&mut self, admission_id: Option<&str>) {
