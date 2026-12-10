@@ -634,17 +634,17 @@ fn link_banner(link: Link, palette: Palette) -> Option<impl IntoElement> {
         Link::Connecting => (
             palette.banner_connecting_bg,
             palette.banner_connecting_ink,
-            "Connecting to Hermes...",
+            "Connecting to Hermes...".to_owned(),
         ),
         Link::Offline => (
             palette.banner_offline_bg,
             palette.banner_offline_ink,
-            "Offline. Showing saved messages.",
+            "Offline. Showing saved messages.".to_owned(),
         ),
         Link::Refused => (
             palette.banner_offline_bg,
             palette.banner_offline_ink,
-            REFUSED,
+            format!("{REFUSED} {REFUSED_ADVICE}"),
         ),
     };
 
@@ -653,7 +653,7 @@ fn link_banner(link: Link, palette: Palette) -> Option<impl IntoElement> {
             .id("link-banner")
             .test_support()
             .role(Role::Status)
-            .aria_label(label)
+            .aria_label(label.clone())
             .h(px(tokens::BANNER_HEIGHT))
             .w_full()
             .px(px(tokens::BANNER_PAD_X))

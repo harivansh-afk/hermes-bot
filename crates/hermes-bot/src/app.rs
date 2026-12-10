@@ -468,12 +468,15 @@ fn restore_selected(client: &mut Client, cache: Option<&Cache>) {
 }
 
 pub fn window_options() -> WindowOptions {
-    let size = size(px(tokens::WINDOW_WIDTH), px(tokens::WINDOW_HEIGHT));
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
             origin: Point::default(),
-            size,
+            size: size(px(tokens::WINDOW_WIDTH), px(tokens::WINDOW_HEIGHT)),
         })),
+        window_min_size: Some(size(
+            px(tokens::WINDOW_MIN_WIDTH),
+            px(tokens::WINDOW_MIN_HEIGHT),
+        )),
         titlebar: Some(TitlebarOptions {
             title: Some("Hermes".into()),
             appears_transparent: true,

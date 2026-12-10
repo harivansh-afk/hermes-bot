@@ -332,7 +332,7 @@ enum Stack {
     Last,
 }
 
-fn bubble_row(align_end: bool, bubble: impl IntoElement) -> impl IntoElement {
+fn bubble_row(align_end: bool, bubble: impl IntoElement + Styled) -> impl IntoElement {
     div()
         .w_full()
         .flex()
@@ -344,7 +344,7 @@ fn bubble_row(align_end: bool, bubble: impl IntoElement) -> impl IntoElement {
                 .flex()
                 .flex_row()
                 .when(align_end, |d| d.justify_end())
-                .child(bubble),
+                .child(bubble.min_w_0().max_w(px(tokens::BUBBLE_MAX_WIDTH))),
         )
 }
 
@@ -361,7 +361,6 @@ fn render_user_row(text: &str, palette: Palette) -> impl IntoElement {
             .test_support()
             .role(Role::Group)
             .aria_label(text.to_owned())
-            .max_w(px(tokens::BUBBLE_MAX_WIDTH))
             .rounded(px(radius))
             .bg(rgb(palette.bubble_user))
             .px(px(tokens::BUBBLE_PAD_X))
@@ -393,7 +392,6 @@ fn render_assistant_row(
             .test_support()
             .role(Role::Group)
             .aria_label(text.to_owned())
-            .max_w(px(tokens::BUBBLE_MAX_WIDTH))
             .rounded_tr(px(tokens::BUBBLE_RADIUS))
             .rounded_br(px(tokens::BUBBLE_RADIUS))
             .rounded_tl(px(top_left))
@@ -446,7 +444,6 @@ fn render_delivered_row(
                 .test_support()
                 .role(Role::Group)
                 .aria_label(text.to_owned())
-                .max_w(px(tokens::BUBBLE_MAX_WIDTH))
                 .rounded(px(tokens::BUBBLE_RADIUS))
                 .bg(rgb(palette.bubble_bot))
                 .px(px(tokens::BUBBLE_PAD_X))
@@ -459,13 +456,13 @@ fn render_delivered_row(
 }
 
 fn render_failed_row(text: &str, palette: Palette) -> impl IntoElement {
-    div().w_full().flex().flex_row().justify_start().child(
+    bubble_row(
+        false,
         div()
             .id("transcript-failed")
             .test_support()
             .role(Role::Group)
             .aria_label(text.to_owned())
-            .max_w(px(tokens::BUBBLE_MAX_WIDTH))
             .rounded(px(tokens::BUBBLE_RADIUS))
             .border(px(tokens::HAIRLINE))
             .border_color(rgb(palette.danger))
@@ -511,6 +508,7 @@ fn render_ask_row(
             .test_support()
             .role(Role::Group)
             .aria_label(title.clone())
+            .min_w_0()
             .max_w(px(tokens::BUBBLE_MAX_WIDTH))
             .rounded(px(tokens::BUBBLE_RADIUS))
             .bg(rgb(palette.card))
@@ -909,6 +907,8 @@ fn markdown(text: &str, appearance: Appearance) -> TextView {
 
 fn text_view_style(appearance: Appearance) -> TextViewStyle {
     let palette = tokens::palette(appearance);
+    let mut table = StyleRefinement::default().bg(transparent_black());
+    table.overflow.x = Some(Overflow::Scroll);
     TextViewStyle::default()
         .with_foreground(rgb(palette.ink).into())
         .with_muted_foreground(rgba(palette.ink_60).into())
@@ -916,7 +916,7 @@ fn text_view_style(appearance: Appearance) -> TextViewStyle {
         .with_selection(rgba(palette.selection_bg).into())
         .with_code_background(rgba(palette.control_fill).into())
         .with_inline_code(HighlightStyle::default())
-        .with_table(StyleRefinement::default().bg(transparent_black()))
+        .with_table(table)
         .with_dark(appearance == Appearance::Dark)
         .with_border(rgba(palette.ink_15).into())
         .with_paragraph_gap(rems(tokens::MARKDOWN_PARAGRAPH_GAP_REMS))

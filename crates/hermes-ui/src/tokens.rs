@@ -128,6 +128,8 @@ pub const SHADOW_COMPOSER_FAR: u32 = 0x0000000d;
 
 pub const WINDOW_WIDTH: f32 = 1024.0;
 pub const WINDOW_HEIGHT: f32 = 768.0;
+pub const WINDOW_MIN_WIDTH: f32 = 704.0;
+pub const WINDOW_MIN_HEIGHT: f32 = 480.0;
 pub const WINDOW_RADIUS: f32 = 16.0;
 
 pub const SIDEBAR_WIDTH: f32 = 280.0;

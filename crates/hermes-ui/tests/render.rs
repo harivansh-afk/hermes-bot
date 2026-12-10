@@ -29,6 +29,11 @@ const LIGHT_CHANNEL: u8 = 0xe0;
 const LIGHT_BLOCK_PX: usize = 10;
 const FILL_INSET: f32 = 8.0;
 const PRIMARY_CONTRAST: u8 = 0x60;
+const NEWEST_REPLY: &str =
+    "Reply 17: each queue is bounded and applies pressure upstream before memory grows.";
+const REFERENCE_WINDOW_WIDTH: f32 = 1024.0;
+const REFERENCE_PANE_WIDTH: f32 = 424.0;
+const REFERENCE_BUBBLE_MAX_WIDTH: f32 = 300.0;
 
 const TOOL_RECORDING: &str = include_str!("../../../fixtures/tool.jsonl");
 const APPROVAL_RECORDING: &str = include_str!("../../../fixtures/approval.jsonl");
@@ -527,7 +532,7 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
         assert!(sec_header_y < sec_y);
         assert!(sec_y < rest_y);
 
-        assert_eq!(at_newest_row(&view, cx), Some(true));
+        assert!(newest_reply_is_in_view(window));
     })
     .unwrap();
 
@@ -538,8 +543,8 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
             offset_in_item: px(0.0),
         });
     });
-    drive(cx, handle, |_, cx| {
-        assert_eq!(at_newest_row(&view, cx), Some(false));
+    drive(cx, handle, |window, _| {
+        assert!(!newest_reply_is_in_view(window));
     });
     let other_chat = streaming.rows().to_vec();
     drive(cx, handle, |window, cx| {
@@ -548,14 +553,17 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
             view.set_rows(&other_chat, cx);
         });
     });
-    drive(cx, handle, |_, cx| {
-        assert_eq!(at_newest_row(&view, cx), Some(true));
+    drive(cx, handle, |window, _| {
+        assert!(newest_reply_is_in_view(window));
     });
 }
 
-fn at_newest_row(view: &Entity<BotWindow>, cx: &App) -> Option<bool> {
-    let transcript = view.read(cx).transcript().read(cx);
-    transcript.list_state().is_scrolled_to_end()
+fn newest_reply_is_in_view(window: &Window) -> bool {
+    let pane = window.find("transcript").bounds();
+    window.try_find_by_label(NEWEST_REPLY).is_some_and(|reply| {
+        let reply = reply.bounds();
+        reply.top() >= pane.top() && reply.bottom() <= pane.bottom()
+    })
 }
 
 fn assert_approval_card_answers(cx: &mut HeadlessAppContext) {
@@ -811,7 +819,10 @@ fn assert_empty_chat(cx: &mut HeadlessAppContext) {
     .unwrap();
 }
 
-fn render_markdown(cx: &mut HeadlessAppContext) {
+fn open_markdown_window(
+    cx: &mut HeadlessAppContext,
+    height: f32,
+) -> (AnyWindowHandle, Entity<BotWindow>) {
     let rows: Vec<Row> = serde_json::from_value(serde_json::json!([
         {"id": 1, "body": {"User": {"submission_id": "s-1", "text": "Show me **everything**"}}},
         {"id": 2, "body": {"Routine": {
@@ -830,7 +841,7 @@ fn render_markdown(cx: &mut HeadlessAppContext) {
     ]))
     .unwrap();
     let bots = five_bots();
-    let (handle, view) = open_window_sync(cx, 1024.0, 1700.0, move |window, cx| {
+    open_window_sync(cx, REFERENCE_WINDOW_WIDTH, height, move |window, cx| {
         cx.new(|cx| {
             BotWindow::new(
                 WindowState {
@@ -848,7 +859,11 @@ fn render_markdown(cx: &mut HeadlessAppContext) {
                 cx,
             )
         })
-    });
+    })
+}
+
+fn render_markdown(cx: &mut HeadlessAppContext) {
+    let (handle, view) = open_markdown_window(cx, 1700.0);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("transcript-routine").is_some());
@@ -870,6 +885,39 @@ fn render_markdown(cx: &mut HeadlessAppContext) {
         "dark markdown paints a light block"
     );
     save(cx, handle, &view, BotWindow::set_appearance, "markdown");
+}
+
+fn assert_bubbles_fit_the_reference_pane(cx: &mut HeadlessAppContext) {
+    let (handle, view) = open_markdown_window(cx, 2600.0);
+    drive(cx, handle, |window, cx| {
+        window.click("chat-header-inspector", cx)
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let pane = window.find("transcript").bounds();
+        assert_eq!(pane.size.width, px(REFERENCE_PANE_WIDTH));
+        let bubbles = ["transcript-user", "transcript-assistant"]
+            .into_iter()
+            .flat_map(|id| window.find_all(id))
+            .map(|bubble| bubble.bounds())
+            .collect::<Vec<_>>();
+        assert_eq!(bubbles.len(), 4);
+        for bubble in bubbles {
+            assert!(
+                bubble.size.width <= px(REFERENCE_BUBBLE_MAX_WIDTH + 0.5)
+                    && bubble.right() < pane.right(),
+                "a bubble is wider than the reference allows in its pane: {bubble:?}"
+            );
+        }
+    })
+    .unwrap();
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "markdown-narrow",
+    );
 }
 
 fn has_light_block(rgba: &[u8], width: usize) -> bool {
@@ -1365,6 +1413,7 @@ fn main() {
     assert_stop_button_and_working_indicator(&mut cx);
     assert_empty_chat(&mut cx);
     render_markdown(&mut cx);
+    assert_bubbles_fit_the_reference_pane(&mut cx);
     assert_connect_view(&mut cx);
     assert_dialog_details_and_pages(&mut cx);
 }

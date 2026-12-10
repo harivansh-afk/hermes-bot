@@ -30,7 +30,8 @@ const READY: &str = "The new bot is ready.";
 const HOST: &str = "127.0.0.1";
 const UNREACHABLE: &str = "ws://127.0.0.1:1";
 const OFFLINE: &str = "Offline. Showing saved messages.";
-const SIGN_IN_AGAIN: &str = "The session token is missing or was refused.";
+const SIGN_IN_AGAIN: &str =
+    "The session token is missing or was refused. Sign out in Settings and sign in again.";
 
 fn banner_is(window: &Window, label: &str) -> bool {
     window
