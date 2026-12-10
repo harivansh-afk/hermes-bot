@@ -1,0 +1,16 @@
+[package]
+name = "hermes-bot"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+hermes-cache.workspace = true
+hermes-core.workspace = true
+hermes-net.workspace = true
+hermes-proto.workspace = true
+hermes-ui.workspace = true

@@ -1,0 +1,17 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: spark
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: nix flake check -L
+      - run: nix flake check -L --system aarch64-darwin
+      - run: nix shell nixpkgs#cargo nixpkgs#cargo-deny -c cargo deny check advisories

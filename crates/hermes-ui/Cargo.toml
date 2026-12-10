@@ -1,0 +1,20 @@
+[package]
+name = "hermes-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+hermes-avatar.workspace = true
+hermes-core.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+[[test]]
+name = "render"
+harness = false

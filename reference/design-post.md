@@ -1,0 +1,406 @@
+# Grok Bot Design Post Measurements
+
+- Sources inspected
+  - Saved HTML: `/tmp/hermes-bot-research/blog/post.html` (canonical `https://grok.com/news/designing-grok-bot`)
+  - Linked stylesheets fetched from `https://grok.com/grok-marketing-site/_next/static/chunks/*.css` (`3ihbk6y99w2ow.css` = Tailwind/root tokens, `0qbrtcyt1c_4a.css` = `.grok-com`/`.grok-home`/`--gc-*` tokens, `2ykfmj_1fam3l.css` = `--fig-*`/`--ps-*`/`.fig-chip`/`.gb-smooth`/`superellipse`, `2syaklq4ngdkc.css` = `xVf`/`GeistMono` fonts, `3o0q-de6dp6-7.css` = `cursorDisplay` font, `2-zsesdh4hn7h.css` & `0u6emz-4w7ksz.css` = `.grok-bot-mark` rules)
+  - Page client bundle `05n4i1h0aw4dt.js` inspected strictly for numeric avatar eye bounding-box geometry, lifecycle stage durations, and `gbCardOut` animation timing (zero SVG path data copied)
+  - Ancestor class chain wrapping every `<figure>`: `body` -> `.grok-com` -> `.grok-home` -> `.gc-post` -> `article` -> `.cli-terminal-theme` -> `.gc-prose.gc-prose-links` -> `figure.post-figure`
+
+- Scale wrapper inventory and real-point interpretation (CRITICAL)
+  - Ambiguity flagged: Figure 0 is NOT authored at 2x sizes scaled down to 1x; it is authored at 1x real macOS desktop points inside a `1600x900` desktop stage (`style="width:1600px;height:900px;transform:scale(0.5);transform-origin:top left"`) solely to shrink a `1024x768` desktop window into the `800x450` blog column. Proof: Figure 0 uses `w-[280px]` sidebar, `size-9` (`36px`) avatars, `text-[14px] leading-5` names/messages, `text-[13px] leading-[18px]` previews, and `text-[12px] leading-4` timestamps — identical pixel-for-pixel to unscaled 1x Figure 1 (`size-9`, `text-[14px]`, `text-[13px]`, `text-[12px]`, `rounded-[10px] p-2`) and unscaled 1x Figure 13 (`px-3 py-2 text-[14px] leading-5 rounded-[18px]`). Treat all authored CSS `px` values in Figure 0 as 1x real points (pt); do NOT halve them.
+  - Figure 0 (Full desktop app screenshot, `.fig-productshot`): outer slot `width:800px;aspect-ratio:1600 / 900` -> inner stage `width:1600px;height:900px;transform:scale(0.5);transform-origin:top left` (authored at 1x real pt; rendered at 0.5x on the blog)
+  - Figure 1 (Folder chat list vs Bot roster comparison): `width:800px;height:400px`, no scale wrapper (1x real pt)
+  - Figure 2 (Bot avatar visual style explorations): outer `width:800px;aspect-ratio:852 / 440` -> inner `width:852px;height:440px;transform:scale(0.9389671361502347);transform-origin:top left` (fit-to-800px scale = `800 / 852`)
+  - Figure 3 (Geometric avatar 4x2 grid): outer `width:800px;aspect-ratio:800 / 400` -> inner `width:800px;height:400px;transform:scale(1);transform-origin:top left` (1x)
+  - Figure 4 (Avatar motion system): `h-[380px] w-full`, no scale wrapper (1x)
+  - Figures 5–8 (Activity indicators 3-up grid + 3 nested sub-figures): `grid-cols-3 gap-4`, each tile `aspect-square`, no scale wrapper (1x real pt)
+  - Figures 9–10 (Window layout mode miniatures): `width:800px;min-height:400px`, no scale wrapper, miniature schematic frames authored at `175px x 127px` (~`0.171x` of `1024x768`)
+  - Figure 11 (Dynamic wallpaper 5-strip): `width:100%;aspect-ratio:2 / 1`, no scale wrapper (images only)
+  - Figure 12 (Inline chat widgets — Email card deck): `width:800px;min-height:520px`, card container `width:480px`, no scale wrapper (1x real pt)
+  - Figure 13 (Transcript with bubbles and system event chips): `width:800px;min-height:400px`, no scale wrapper (1x real pt)
+  - Figure 14 (Bot network graph, 8 avatars): outer `width:800px;aspect-ratio:800 / 400` -> inner `width:800px;height:400px;transform:scale(1);transform-origin:top left` (1x)
+  - Figure 15 (Routine trigger cards, 3 columns): `width:800px;min-height:400px`, no scale wrapper (1x real pt)
+
+- Global design tokens: Colours (Light and Dark, resolved from CSS vars)
+  - Base Tailwind & page theme tokens (`3ihbk6y99w2ow.css`, `0qbrtcyt1c_4a.css`)
+    - Light mode (`.grok-home` inside `:root`)
+      - `--primary`: `var(--hsl-jet)` = `0 0% 4%` -> `#0a0a0a`
+      - `--secondary`: `var(--hsl-fog)` = `216 4% 51%` -> `#7d8187`
+      - `--background`: `40 25% 99%` -> `#fdfdfc`
+      - `--background-hover`: `var(--hsl-dove)` (or `.grok-com` `0 0% 95%` -> `#f2f2f2`)
+      - `--card` on `.grok-home`: `40 12% 97%` -> `#f8f8f6`
+      - `--card` overridden on `.grok-home .gc-prose` (active inside `<figure>`): `30 13% 94%` -> `#f2f0ed`
+      - `--border`: `45 6% 91%` -> `#e9e9e7`
+      - `--gc-card-surface`: `#f2f0ee` (also `lab(95.021% .167727 1.12774)`)
+      - `--gc-card-surface-2`: `#f8f6f4` (also `lab(97.109% .167698 1.12771)`)
+      - `--gc-fg-primary`: `#2c2c2b`
+      - `--gc-fg-secondary`: `#7e7a74`
+      - `--gc-fg-tertiary`: `#a29e98`
+      - `--gc-fg-chrome`: `#5f5e59`
+      - `--gc-fg-quaternary`: `#d4d3cf`
+      - `--gc-fg-interactive`: `#383836`
+      - `--gc-fg-brand` / `--gc-bg-brand` / `--gc-icon-blue` / `--gc-ring`: `#1084fe`
+      - `--gc-bg-brand-hover`: `#4b9bff`
+      - `--gc-bg-brand-active`: `#0475e6`
+      - `--gc-bg-elevated`: `#fefefc`
+      - `--gc-bg-muted` / `--gc-bg-sidebar`: `#f9f8f7`
+      - `--gc-bg-secondary` / `--gc-bg-highlight`: `#3b14000d` (`rgba(59, 20, 0, 0.051)`)
+      - `--gc-bg-secondary-hover` / `--gc-border`: `#e6e5e3`
+      - `--gc-bg-secondary-active` / `--gc-border-control`: `#d4d3cf`
+      - `--gc-bg-highlight-active`: `#3b14001a` (`rgba(59, 20, 0, 0.102)`)
+      - `--gc-bg-ghost-selected` / `--gc-border-translucent-secondary`: `#2b1c0012` (`rgba(43, 28, 0, 0.071)`)
+      - `--gc-border-translucent`: `#0000000f` (`rgba(0, 0, 0, 0.059)`)
+      - `--gc-success`: `#05a95f`
+      - `--gc-palette-green`: `#00c972`
+      - `--gc-palette-red`: `#ff263c`
+      - `--gc-palette-blue`: `#1084fe`
+      - `--gc-palette-orange`: `#ff6700`
+      - `--gc-palette-cyan`: `#01bca6`
+      - `--gc-accent-purple`: `#9159fe`
+      - `--gc-accent-teal`: `#00bca6`
+    - Dark mode (`.dark .grok-home`)
+      - `--primary`: `var(--hsl-white)` = `0 0% 100%` -> `#ffffff`
+      - `--secondary`: `0 0% 62%` -> `#9e9e9e`
+      - `--background`: `30 5% 12%` -> `#201f1d`
+      - `--background-hover`: `30 5% 16%` -> `#2b2927`
+      - `--card` on `.dark .grok-home`: `30 5% 7%` -> `#131211`
+      - `--card` overridden on `.dark .grok-home .gc-prose` (active inside `<figure>`): `30 5% 9%` -> `#181716`
+      - `--border`: `30 5% 16%` -> `#2b2927`
+      - `--gc-card-surface`: `#181716`
+      - `--gc-card-surface-2`: `#1d1c1b`
+      - `--gc-fg-primary` / `--gc-fg-interactive` / `--gc-surface-fg`: `#fcfcfc`
+      - `--gc-fg-secondary` / `--gc-fg-chrome`: `#9e9e9e`
+      - `--gc-fg-tertiary`: `#858585`
+      - `--gc-fg-quaternary`: `#636363`
+      - `--gc-bg-elevated`: `#201f1d`
+      - `--gc-bg-muted` / `--gc-bg-sidebar`: `#181716`
+      - `--gc-bg-secondary` / `--gc-bg-highlight`: `#ffffff0e` (`rgba(255, 255, 255, 0.055)`)
+      - `--gc-bg-secondary-hover`: `#ffffff1f` (`rgba(255, 255, 255, 0.122)`)
+      - `--gc-bg-secondary-active`: `#ffffff2e` (`rgba(255, 255, 255, 0.180)`)
+      - `--gc-bg-ghost-selected`: `#ffffff1a` (`rgba(255, 255, 255, 0.102)`)
+      - `--gc-border` / `--gc-border-translucent`: `#ffffff0f` (`rgba(255, 255, 255, 0.059)`)
+      - `--gc-border-control` / `--gc-border-translucent-secondary`: `#ffffff14` (`rgba(255, 255, 255, 0.078)`)
+      - `--gc-bg-brand-hover`: `#4b9cff`
+      - `--gc-bg-brand-active`: `#0076e8`
+      - `--gc-success`: `#00c972`
+  - Figure semantic tokens (`2ykfmj_1fam3l.css`, `.grok-home` vs `.dark .grok-home`)
+    - `--fig-board` (`var(--gc-card-surface)`): light `#f2f0ee`, dark `#181716`
+    - `--fig-panel`:
+      - Light (all figures, `var(--gc-bg-elevated)`): `#fefefc`
+      - Dark (default figures, `var(--gc-bg-elevated)`): `#201f1d`
+      - Dark inside `.fig-productshot` (Figure 0, `hsl(var(--card))`): `#181716` (from `.gc-prose` `--card: 30 5% 9%`; would be `#131211` outside `.gc-prose` — ambiguous: note `.gc-prose` makes dark Figure 0 panel `#181716` identical to `--fig-sidebar` `#181716`, whereas outside `.gc-prose` it is `#131211` slightly darker than sidebar)
+    - `--fig-card`:
+      - Light (`color-mix(in oklab, var(--gc-fg-primary) 5%, var(--gc-card-surface))`): `#e7e5e3`
+      - Dark (`color-mix(in oklab, var(--gc-fg-primary) 10%, var(--gc-card-surface))`): `#2b2a29`
+    - `--fig-sidebar` (`var(--gc-bg-sidebar)`): light `#f9f8f7`, dark `#181716`
+    - `--fig-ink` (`var(--gc-fg-primary)`): light `#2c2c2b`, dark `#fcfcfc`
+    - `--fig-ink-solid`:
+      - Light (`hsl(var(--primary))`): `#0a0a0a`
+      - Dark default (`hsl(var(--primary))`): `#ffffff`
+      - Dark inside `.fig-productshot` (Figure 0, `hsl(var(--background-hover))`): `#2b2927`
+    - `--fig-on-ink`:
+      - Light (`var(--gc-bg-elevated)`): `#fefefc`
+      - Dark default (`var(--gc-bg-elevated)`): `#201f1d`
+      - Dark inside `.fig-productshot` (Figure 0, `var(--gc-fg-primary)`): `#fcfcfc`
+    - `--fig-ink-60` (`color-mix(in oklab, var(--gc-fg-primary) 60%, transparent)`): light `#2c2c2b99` (`rgba(44,44,43,0.6)`), dark `#fcfcfc99` (`rgba(252,252,252,0.6)`)
+    - `--fig-ink-40`: light `#2c2c2b66` (`rgba(44,44,43,0.4)`), dark `#fcfcfc66` (`rgba(252,252,252,0.4)`)
+    - `--fig-ink-30`: light `#2c2c2b4c` (`rgba(44,44,43,0.3)`), dark `#fcfcfc4c` (`rgba(252,252,252,0.3)`)
+    - `--fig-ink-15`: light `#2c2c2b26` (`rgba(44,44,43,0.15)`), dark `#fcfcfc26` (`rgba(252,252,252,0.15)`)
+    - `--fig-ink-10`: light `#2c2c2b1a` (`rgba(44,44,43,0.10)`), dark `#fcfcfc1a` (`rgba(252,252,252,0.10)`)
+    - `--fig-hover` (`var(--gc-bg-secondary)`): light `#3b14000d` (`rgba(59,20,0,0.051)`), dark `#ffffff0e` (`rgba(255,255,255,0.055)`)
+    - `--fig-dim`: light `#00000080` (`rgba(0,0,0,0.502)`), dark `#0000008c` (`rgba(0,0,0,0.549)`)
+    - `--fig-track` (`color-mix(in oklab, var(--gc-fg-primary) 8%, var(--gc-bg-elevated))`): light `#ebebe9`, dark `#2f2e2c`
+    - `--fig-track-2` (`color-mix(in oklab, var(--gc-fg-primary) 16%, var(--gc-bg-elevated))`): light `#d9d9d7`, dark `#3e3d3b`
+    - `--fig-green-text` (`var(--gc-success)`): light `#05a95f`, dark `#00c972`
+    - `--fig-octo` (`var(--gc-fg-primary)`): light `#2c2c2b`, dark `#fcfcfc`
+    - `--fig-sentry`: light `#362d59`, dark `#fcfcfc`
+    - `--fig-bubble-user`:
+      - Light (`hsl(var(--primary))`): `#0a0a0a`
+      - Dark (`color-mix(in oklab, var(--gc-fg-primary) 30%, var(--gc-bg-elevated))`): `#5a5958`
+    - `--fig-bubble-bot` (`var(--fig-card)`): light `#e7e5e3`, dark `#2b2a29`
+    - `--fig-on-bubble`: light `#fefefc` (`var(--gc-bg-elevated)`), dark `#fcfcfc` (`var(--gc-fg-primary)`)
+    - `.fig-productshot` overrides (`2ykfmj_1fam3l.css`)
+      - `--ps-selected` (`var(--gc-bg-ghost-selected)`, inline fallback `rgba(119,119,119,0.17)`): light `#2b1c0012` (`rgba(43,28,0,0.071)`), dark `#ffffff1a` (`rgba(255,255,255,0.102)`)
+      - `--ps-fill` (`var(--gc-bg-secondary)`, inline fallback `rgba(119,119,119,0.09)`): light `#3b14000d` (`rgba(59,20,0,0.051)`), dark `#ffffff0e` (`rgba(255,255,255,0.055)`)
+      - `--ps-composer` (`var(--gc-bg-elevated)`): light `#fefefc`, dark `#201f1d`
+  - Avatar `--fg` palette (all 10 hex values used across Figures 0, 1, 3, 13, 14)
+    - Purple: `#9159FE`
+    - Blue: `#1084FE`
+    - Teal: `#00BCA6`
+    - Green: `#00C972`
+    - Amber / Gold: `#FF9800`
+    - Orange: `#FF6700`
+    - Red: `#FF263C`
+    - Pink: `#FF309B`
+    - Brown: `#97683D`
+    - Grey: `#A3A3A3`
+    - Monochrome (Figure 4 lifecycle): `--fg: var(--gb-ink, currentColor)` (resolves to `currentColor` = `hsl(var(--primary))`: light `#0a0a0a`, dark `#ffffff`; `--gb-ink` is undefined in stylesheets); `--bg: var(--gb-paper, hsl(var(--background)))` (light `#fdfdfc`, dark `#201f1d`)
+  - Initials / Glyph chip tokens (Figure 2, `.fig-chip` & `.fig-chip-glyph` in `2ykfmj_1fam3l.css`, dark computed against `--fig-panel` `#201f1d`)
+    - Dark formula `.fig-chip`: `background: color-mix(in oklab, var(--chip-ink) 24%, var(--fig-panel))`; `color: color-mix(in oklab, var(--chip-ink) 55%, white)`
+    - Dark formula `.fig-chip-glyph`: `background: color-mix(in oklab, var(--chip-pastel) 14%, var(--fig-panel))`
+    - Red (`CG`): light bg `#ffebed`, ink `#c21d2e` (`--chip-pastel`, `--chip-ink`); dark bg `#452623`, ink `#e78f8a`
+    - Orange (`SN`): light bg `#fff1e8`, ink `#ff6700`; dark bg `#513223`, ink `#ffb18c`
+    - Amber (`SN`): light bg `#fff6e8`, ink `#c27400`; dark bg `#433321`, ink `#e0b388`
+    - Green (`DG`): light bg `#e8faf2`, ink `#009957`; dark bg `#263a2b`, ink `#8dc7a1`
+    - Blue (`IZ`): light bg `#e9f4ff`, ink `#0c64c1`; dark bg `#223041`, ink `#82abe0`
+    - Purple (`SN`): light bg `#f5f0ff`, ink `#6e44c1`; dark bg `#302a41`, ink `#aa9ae1`
+    - Emoji glyph chip pastels (`--chip-pastel`): `#ffecea` (dark `#3a3735`), `#fef4eb` (dark `#3a3835`), `#ffe6e6` (dark `#3a3735`), `#e7eff0` (dark `#383836`), `#f5f0ff` (dark `#393837`), `#f5f5f5` (dark `#393836`)
+
+- Global design tokens: Fonts, Radii, Shadows, Corner Shape
+  - Fonts (`2syaklq4ngdkc.css`, `3o0q-de6dp6-7.css`, `3ihbk6y99w2ow.css`)
+    - Primary sans (`body.font-sans`, `--font-sans: var(--font-x-vf)`): `"xVf", "xVf Fallback"` (variable woff2, `font-weight: 200 800`, fallback `Arial` with `size-adjust: 106.01%`, `ascent-override: 90.56%`, `descent-override: 22.64%`) — note for macOS native app: the real Grok Bot desktop app uses macOS system SF Pro; `xVf` is the marketing site font
+    - Monospace (`--font-mono: var(--font-geist-mono)`): `"GeistMono", ui-monospace, SFMono-Regular, Roboto Mono, Menlo, Monaco, Liberation Mono, DejaVu Sans Mono, Courier New, monospace` (variable woff2, `font-weight: 100 900`)
+    - Display font (`cursorDisplay`): weight `500` (used on marketing header, not inside figures)
+    - Weights used in figures: `400` (default body), `500` (`font-medium`), `560` (`font-[560]` on Figure 2 chips)
+  - Radii (`3ihbk6y99w2ow.css`, base `--radius: .5rem` = `8px`)
+    - `rounded-xs` (`--radius-xs`): `4px`
+    - `rounded-sm` (`--radius-sm: calc(var(--radius) - 4px)`): `4px`
+    - `rounded-md` (`--radius-md: calc(var(--radius) - 2px)`): `6px`
+    - `rounded-lg` (`--radius-lg: var(--radius)`): `8px`
+    - `rounded-[10px]`: `10px` (sidebar roster rows & footer rows)
+    - `rounded-xl` (`--radius-xl: .75rem`): `12px`
+    - `rounded-2xl` (`--radius-2xl: 1rem`): `16px` (desktop window, email card, post figure frame)
+    - `rounded-[18px]`: `18px` (single/standalone chat bubbles in Figure 13 & Figure 0 second user bubble)
+    - `rounded-3xl` (`--radius-3xl: 1.5rem`): `24px`
+    - `rounded-full`: `9999px` / `2147483647px` (pills, circular buttons, composer)
+    - Corner smoothing (`2ykfmj_1fam3l.css`): `@supports (corner-shape:superellipse(1.2)) { .gb-smooth, .gb-smooth * { corner-shape: superellipse(1.2); } .gb-smooth [class*=rounded-full], .gb-smooth .gb-round { corner-shape: round; } }` — every rounded rect uses squircle `superellipse(1.2)`, EXCEPT pills (`rounded-full`) and message bubbles/composer/user avatar (`.gb-round`) which stay circular `round`
+  - Shadows
+    - Desktop window (Figure 0 inline `box-shadow`): `0 0 0 1px rgba(228, 228, 228, 0.04), 0 8px 32px -6px rgba(0, 0, 0, 0.1), 0 20px 80px -5px rgba(0, 0, 0, 0.1)`
+    - Composer floating pill (Figure 0 inline `box-shadow`): `0 0 0 1px rgba(228, 228, 228, 0.04), 0 2px 4px -2px rgba(0, 0, 0, 0.06), 0 4px 12px -1px rgba(0, 0, 0, 0.05)`
+    - Email widget card & deck strips (Figure 12 inline `box-shadow`): `0 2px 3px rgba(0, 0, 0, 0.03), 0 6px 14px rgba(0, 0, 0, 0.04)`
+    - Miniature window frames (Figures 9–10 inline `box-shadow`): `0px 0px 0px 1px rgba(228, 228, 228, 0.04), 0px 6px 14px -4px rgba(0, 0, 0, 0.05), 0px 16px 40px -8px rgba(0, 0, 0, 0.12)`
+    - Miniature PiP computer window (Figures 9–10 inline `box-shadow`): `0px 1px 1px 0px rgba(0, 0, 0, 0.05), 0px 2px 12px 0px rgba(0, 0, 0, 0.1)`
+    - Site-level `--gc-elevation-*` tokens (`0qbrtcyt1c_4a.css`):
+      - `--gc-elevation-raised`: light `0 1px 2px #0f0d0a0d, 0 2px 8px #0f0d0a0d`; dark `0 2px 8px #0000002e`
+      - `--gc-elevation-composer`: light `0 2px 6px #46250008, 0 8px 12px #46250008`; dark `0 2px 6px #0000001f, 0 8px 12px #0000001a`
+      - `--gc-elevation-menu`: light `0 2px 6px #46250008, 0 8px 12px #46250008`; dark `0 2px 6px #0000004d, 0 8px 12px #00000040`
+      - `--gc-elevation-outline-diffuse`: light `0 0 0 1px #2b1c0012, 0 12px 32px #46250008`; dark `0 0 0 1px #ffffff16, 0 12px 32px #00000040`
+
+- Figure 0: Full Desktop App Window (`.fig-productshot`, 1x authored in `1600x900` stage with `scale(0.5)`)
+  - Window container
+    - Size: `width: 1024px` (`style`), `height: 768px` (`h-[768px]`)
+    - Radius: `16px` (`rounded-2xl`, `corner-shape: superellipse(1.2)`)
+    - Background: `var(--fig-panel)` (light `#fefefc`; dark `#181716` inside `.gc-prose`, `#131211` outside)
+    - Border: `0.5px solid var(--fig-ink-15)` (`style`)
+    - Shadow: `0 0 0 1px rgba(228,228,228,0.04), 0 8px 32px -6px rgba(0,0,0,0.1), 0 20px 80px -5px rgba(0,0,0,0.1)` (`style`)
+    - Layout: horizontal 3-column flex (`sidebar 280px` + `chat pane flex-1` = `424px` + `right inspector/routines panel 320px`)
+  - Title bar (top of left sidebar)
+    - Height: `44px` (`h-11`), horizontal padding `12px` (`px-3`), `flex items-center justify-between`
+    - macOS traffic lights group: `gap-[9px]` (`9px`), 3 dots each `14px x 14px` (`size-3.5 rounded-full`), border `0.5px solid rgba(0,0,0,0.2)` (`border-[0.5px] border-[rgba(0,0,0,0.2)]`), fills `#ff5f57` (close), `#febc2e` (minimize), `#28c840` (zoom)
+    - New Bot (`+`) button: `28px x 28px` hit target (`size-7 flex items-center justify-center`), icon `12px x 12px` (`viewBox="0 0 12 12"`), fill `var(--fig-ink-60)`
+  - Sidebar container
+    - Width: `280px` (`w-[280px] shrink-0`), full height, background `var(--fig-sidebar)` (light `#f9f8f7`, dark `#181716`)
+    - Right hairline divider: `1px` (`w-px absolute inset-y-0 right-0`), background `var(--fig-ink-10)`
+  - Search field (in sidebar)
+    - Outer padding: `px-3 pt-1` (`12px` left/right, `4px` top)
+    - Input box: height `32px` (`h-8`), radius `8px` (`rounded-lg`), padding left `8px` / right `4px` (`pl-2 pr-1`), `gap-1` (`4px`), background `var(--ps-fill, rgba(119,119,119,0.09))`, border `0.5px solid var(--fig-ink-10)`
+    - Magnifier icon: `13px x 13px` (`viewBox="0 0 13 13"`), fill `var(--fig-ink-40)`
+    - Placeholder (`"Search"`): `14px` / line-height `20px` (`text-[14px] leading-5`), color `var(--fig-ink-40)`
+  - Roster list & rows (also verified in Figure 1 right column at 1x)
+    - List container (Figure 0): `mt-2 flex min-h-0 flex-1 flex-col gap-1 px-3` (`8px` top margin, `4px` vertical gap between rows, `12px` horizontal padding; row width = `256px` — matches Figure 1's explicit `w-[256px]`)
+    - Single bot row: `flex w-full items-center gap-2 rounded-[10px] p-2` -> `8px` padding all sides, `8px` gap between avatar and text stack, `10px` corner radius, total computed height = `8 + max(36, 20+18) + 8 = 54px`
+    - Selected row fill (Figure 0 "Kenny"): `background: var(--ps-selected, rgba(119,119,119,0.17))` (light `#2b1c0012`, dark `#ffffff1a`)
+    - Hover row fill (Figure 1): `transition-colors duration-100 hover:bg-[var(--fig-hover)]` (`100ms`, light `#3b14000d`, dark `#ffffff0e`)
+    - Bot avatar slot: `36px x 36px` (`size-9 shrink-0`), SVG `width:36px;height:36px`, `--bg: var(--fig-sidebar)` (or `var(--fig-board)` in Figure 1)
+    - Name line: `flex w-full items-center gap-2` (`8px` gap between name and time)
+      - Name text: `text-[14px] font-medium leading-5 truncate` (`14px`, weight `500`, line-height `20px`), color `var(--fig-ink)`
+      - Timestamp (`"7:34 PM"`, `"Yesterday"`, `"Tuesday"`): `text-[12px] leading-4 whitespace-nowrap` (`12px`, line-height `16px`), color `var(--fig-ink-40)`
+    - Preview line: `text-[13px] leading-[18px] overflow-hidden text-ellipsis whitespace-nowrap` (`13px`, line-height `18px`), color `var(--fig-ink-60)`
+    - Group row (`"Website launch"` in Figure 0): identical row chrome (`gap-2 rounded-[10px] p-2`), avatar container `relative size-9 shrink-0` (`36px x 36px`) holding two `24px x 24px` (`size-6`) avatars:
+      - Back/top-left avatar: `absolute left-0 top-0 size-6`, `24px x 24px` SVG (`--fg:#FF9800`), clipped by an evenodd cutout `mask-image` around the bottom-right avatar silhouette
+      - Front/bottom-right avatar: `absolute bottom-0 right-0 size-6`, `24px x 24px` SVG (`--fg:#1084FE`)
+      - Overlap math: each sub-avatar is `24px` in a `36px` box, so the front avatar is offset `(+12px, +12px)` from the back avatar (overlapping `12px x 12px`)
+  - Sidebar footer (bottom of Figure 0 sidebar)
+    - Container: `flex flex-col gap-0.5 px-3 pb-3` (`2px` gap between rows, `12px` side/bottom padding)
+    - Footer row (`"Plugins"`, `"Peng Zheng"`): `flex items-center gap-2 rounded-[10px] p-1.5` (`6px` padding, `8px` gap, `10px` radius, height = `6 + 28 + 6 = 40px`)
+    - Plugins icon circle: `28px x 28px` (`size-7 rounded-full`), background `var(--fig-panel)`, border `0.5px solid var(--fig-ink-10)`, plug glyph `9px x 14px` (`viewBox="0 0 9 14"`), fill `var(--fig-ink)`
+    - Account photo: `28px x 28px` (`gb-round size-7 rounded-full`), border `0.5px solid var(--fig-ink-10)`
+    - Footer label: `text-[13px] font-medium leading-[18px]` (`13px`, weight `500`, line-height `18px`), color `var(--fig-ink)`
+  - Chat header (top of middle pane in Figure 0)
+    - Bar: `absolute inset-x-0 top-0 z-10 flex h-11 items-center justify-between px-2` -> height `44px` (`h-11`), horizontal padding `8px` (`px-2`), background `var(--fig-panel)`
+    - Left identity pill: `flex items-center gap-1 px-1.5 py-1` (`4px` gap, `6px` horizontal / `4px` vertical padding)
+      - Avatar: `20px x 20px` (`size-5`), SVG `width:20px;height:20px`, `--bg: var(--fig-panel)`
+      - Bot name (`"Kenny"`): `text-[13px] font-medium leading-[18px]` (`13px`, weight `500`, line-height `18px`), color `var(--fig-ink)`
+    - Right computer toggle button: `28px x 28px` (`size-7`), monitor icon `13px x 12px` (`viewBox="0 0 13 12"`), fill `var(--fig-ink-60)`
+  - Chat transcript & message bubbles (Figure 0 + Figure 13)
+    - Transcript scroll area (Figure 0): `flex h-full flex-col gap-4 px-5 pb-20 pt-16` (`16px` vertical gap between turn groups, `20px` side padding, `64px` top padding, `80px` bottom padding)
+    - Transcript area (Figure 13): `flex flex-col gap-3` with `style="padding:21px 48px"` (`12px` vertical gap, `21px` top/bottom, `48px` left/right)
+    - Timestamp header (`"9:41 AM"`): `text-[12px] leading-4 text-center` (`12px`, line-height `16px`), color `var(--fig-ink-60)` (Figure 13 wraps in `min-h-6` = `24px` flex row)
+    - Scrollbar thumb (Figure 0): right track `absolute bottom-14 right-0 top-11 w-4` (`16px` wide, `44px` from top, `56px` from bottom); thumb `w-1.5 rounded-full` (`6px` wide), background `rgba(119, 119, 119, 0.17)`
+    - Message bubble shared geometry: `gb-round px-3 py-2 text-[14px] leading-5` (`12px` horizontal padding, `8px` vertical padding, `14px` font, `20px` line-height, `corner-shape: round`)
+    - User bubble: right-aligned (`justify-end`), background `var(--fig-bubble-user)` (light `#0a0a0a`, dark `#5a5958`), text `var(--fig-on-bubble)` (light `#fefefc`, dark `#fcfcfc`)
+      - Radius: `16px` (`border-radius:16px` on 2-line bubble in Figure 0) or `18px` (`border-radius:18px` on 1-line bubble in Figure 0 and all bubbles in Figure 13 — ambiguous: 1-line bubbles appear `18px` = full half-height of `36px` bubble, multi-line bubbles `16px`)
+      - Max width: `300px` in Figure 0 (`424px` pane -> ~`71%` of pane)
+    - Bot bubble: left-aligned (`justify-start`), no per-message avatar in 1:1, background `var(--fig-bubble-bot)` (= `var(--fig-card)`: light `#e7e5e3`, dark `#2b2a29`), text `var(--fig-ink)` (light `#2c2c2b`, dark `#fcfcfc`)
+      - Max width: `300px` in Figure 0 (`424px` pane), `620px` in Figure 13 (`800px` wide board -> ~`78%`)
+      - Single bot bubble radius: `16px` (Figure 0) or `18px` (Figure 13)
+      - Consecutive stacked bot bubbles (`flex flex-col gap-1` -> `4px` gap between grouped bubbles, Figure 0):
+        - First bubble in stack: `border-radius: 16px 16px 16px 6px` (tight `6px` bottom-left corner)
+        - Middle bubble(s) in stack: `border-radius: 6px 16px 16px 6px` (tight `6px` top-left & bottom-left corners)
+        - Last bubble in stack: `border-radius: 6px 16px 16px 16px` (tight `6px` top-left corner)
+  - Composer (bottom of middle pane in Figure 0)
+    - Outer dock region: `absolute inset-x-0 bottom-0 h-14` (`56px` tall); solid bottom mask `h-[34px]` (`34px` tall, `background: var(--fig-panel)`)
+    - Floating pill container: `gb-round absolute inset-x-5 bottom-3 flex h-11 items-center rounded-full` -> height `44px` (`h-11`), `20px` left/right inset (`inset-x-5`), `12px` bottom offset (`bottom-3`), full pill radius (`rounded-full`, `corner-shape: round`)
+    - Pill surface: `background: var(--ps-composer, var(--fig-panel))` (light `#fefefc`, dark `#201f1d`), `border: 0.5px solid var(--fig-ink-10)`, `box-shadow: 0 0 0 1px rgba(228,228,228,0.04), 0 2px 4px -2px rgba(0,0,0,0.06), 0 4px 12px -1px rgba(0,0,0,0.05)`
+    - Leading `+` attach button: `ml-2 flex size-7 items-center justify-center rounded-full` (`8px` left margin, `28px x 28px`), background `var(--ps-fill, rgba(119,119,119,0.09))`, plus icon `14px x 14px` (`viewBox="0 0 14 14"`), fill `var(--fig-ink-60)`
+    - Text input placeholder (`"Message Kenny"`): `ml-2 flex-1 text-[14px] leading-5` (`8px` left margin, `14px` / `20px` line-height), color `var(--fig-ink-40)`
+    - Trailing mic/send button: `mr-2 flex size-7 items-center justify-center rounded-full` (`8px` right margin, `28px x 28px`), background `var(--fig-ink-solid)` (light `#0a0a0a`, dark `#2b2927` in `.fig-productshot` / `#ffffff` outside), mic icon `12px x 16px` (`viewBox="0 0 12 16"`), fill `var(--fig-on-ink)` (light `#fefefc`, dark `#fcfcfc` in `.fig-productshot` / `#201f1d` outside)
+  - Routines & Bot Inspector right panel (Figure 0 right pane)
+    - Container: `w-[320px] shrink-0 flex-col`, `background: var(--fig-panel)`
+    - Left divider: `1px` (`absolute inset-y-0 left-0 w-px`), `background: var(--fig-ink-15)`
+    - Top bar: `flex h-11 items-center justify-between px-2` (`44px` height, `8px` horizontal padding)
+      - Left collapse chevron button: `28px x 28px` (`size-7`), icon `6px x 11px` (`viewBox="0 0 6 11"`), fill `var(--fig-ink-60)`
+      - Right action buttons (`gap-1` = `4px`): settings/gear `28px x 28px` (icon `13px x 14px`), close `28px x 28px` (icon `10px x 10px`), both fill `var(--fig-ink-60)`
+    - Screen preview section: `flex flex-col items-center gap-1 px-3` (`4px` gap, `12px` side padding)
+      - Preview thumbnail frame: `w-full overflow-hidden rounded-lg` (`296px` wide, `8px` radius), `aspect-ratio: 320 / 200` (`296 x 185px`), `border: 0.5px solid var(--fig-ink-15)`
+      - Caption (`"Kenny’s screen"`): `px-1.5 py-1 text-[13px] leading-[18px]` (`6px` / `4px` padding, `13px` / `18px`), color `var(--fig-ink-60)`
+    - Routines list section: `mt-1 flex flex-col px-3` (`4px` top margin, `12px` side padding)
+      - Section heading (`"Routines"`): `px-2 pb-1.5 pt-2 text-[12px] leading-4` (`8px` side, `8px` top, `6px` bottom, `12px` / `16px`), color `var(--fig-ink-60)`
+      - Rows container: `flex flex-col gap-0.5` (`2px` vertical gap)
+      - Routine row: `flex items-center gap-2 rounded-lg px-2 py-1.5` (`8px` gap, `8px` radius, `8px` side / `6px` vertical padding, total height = `6 + 18 + 18 + 6 = 48px`)
+      - Routine status icon: `14px x 14px` (`viewBox="0 0 14 14"`), active fill `var(--fig-green-text)` (light `#05a95f`, dark `#00c972`), paused fill `var(--fig-ink-60)`
+      - Routine title & schedule text: both `text-[13px] leading-[18px]` (`13px` / `18px`), title `truncate` in `var(--fig-ink)`, schedule / `"Paused"` in `var(--fig-ink-60)`
+
+- Figure 1: Traditional folder chat list vs Bot roster (1x)
+  - Board: `width:800px;height:400px;background:var(--fig-board)`
+  - Left side (traditional chat list, `w-[256px] translate-x-[12px]`):
+    - Folder header: `flex items-center gap-1` (`4px`), icon box `size-7` (`28px`) with `16px x 13px` folder icon (`var(--fig-ink)`), title `text-[14px] font-medium leading-5 text-[var(--fig-ink)]`
+    - Thread list (`pl-6` = `24px` left indent): items `rounded-lg px-2 py-1.5 text-[13px] leading-[18px] text-[var(--fig-ink)] transition-colors duration-100 hover:bg-[var(--fig-hover)]`; `"Show more"` in `var(--fig-ink-40)`
+  - Right side (Bot roster, `w-[256px] gap-1 -translate-x-[20px]`): identical row geometry to Figure 0 (`rounded-[10px] p-2 gap-2`, `size-9` avatar, `14px`/`12px`/`13px` type, `duration-100 hover:bg-[var(--fig-hover)]`)
+
+- Figure 2: Bot avatar visual style explorations (`852x440` scaled by `0.9389671361502347`)
+  - Grid: 9 columns (`gap: 28px`), 6 circles per column (`gap: 16px`), each circle `width: 60px; height: 60px; rounded-full` (`56.34px` rendered after `0.939x` fit scale)
+  - Border overlay on every circle: `border-[0.5px] border-[var(--fig-hover)]`
+  - Hover scale transition: `transition: transform 320ms cubic-bezier(0.34, 1.4, 0.64, 1)` (overshoot spring curve; JS default `hoverScale: 1.7`, neighbor `push: 4`)
+  - Initials chips (column 1): `.fig-chip`, `text-[23px] leading-none font-[560] tracking-[-0.01em]`
+  - Emoji glyph chips (column 2): `.fig-chip-glyph`, inner glyph `width: 28px; height: 28px`
+
+- Figures 5–8: Activity Indicators & Activity Feed (1x, 3-up `grid-cols-3 gap-4`)
+  - Outer tile (each sub-figure): `bg-primary/[0.04] aspect-square rounded-lg` (`rgba(10,10,10,0.04)` light / `rgba(255,255,255,0.04)` dark, `8px` radius)
+  - Tile 1 — Thinking / Typing indicator (`Figure 6`)
+    - Bubble pill: `bg-primary/[0.07] rounded-full px-3 py-2` (`12px` horizontal, `8px` vertical padding; height `36px` because inner row is `h-5` = `20px`)
+    - Dots row: `flex h-5 items-center gap-1` (`20px` height, `4px` gap)
+    - 3 dots: `size-1.5 rounded-full bg-primary` (`6px x 6px` circles, `#0a0a0a` light / `#ffffff` dark)
+    - Animation (`@keyframes gba-dot`): `1.3s ease-in-out infinite`, staggered delays `0s`, `0.18s`, `0.36s`; keyframes `0%, 55%, 100% { opacity: 0.35; transform: translateY(0); }` -> `25% { opacity: 1; transform: translateY(-1.5px); }`
+  - Tile 2 — Shimmer activity status line (`Figure 7`, `"Searching the web"`)
+    - Row: `flex items-center gap-1 text-primary/60` (`4px` gap, 60% primary opacity)
+    - Leading icon: `20px x 20px` (`viewBox="0 0 20 20"`), `fill="currentColor"`
+    - Label text: `text-[14px] leading-5 bg-clip-text text-transparent` (`14px` / `20px`)
+    - Shimmer gradient: `linear-gradient(90deg, color-mix(in srgb, hsl(var(--primary)) 40%, transparent) 38%, hsl(var(--primary)) 50%, color-mix(in srgb, hsl(var(--primary)) 40%, transparent) 62%)`, `background-size: 300% 100%`
+    - Animation (`@keyframes gba-shimmer`): `2.4s linear infinite` (`from { background-position: 100% 0; } to { background-position: 0% 0; }`)
+  - Tile 3 — Scrolling activity step list (`Figure 8`)
+    - Viewport clip: `h-[68%] w-max max-w-[86%] overflow-hidden`, vertical fade mask `linear-gradient(to bottom, transparent, black 22%, black 78%, transparent)`
+    - Marquee track (`@keyframes gba-feed`): `16s linear infinite` (`from { transform: translateY(0); } to { transform: translateY(-50%); }`, duplicated 10-item `<ul>` for seamless loop)
+    - List spacing: `flex flex-col gap-1.5 pb-1.5` (`6px` vertical gap between step rows)
+    - Step row typography: `text-[14px] leading-5 whitespace-nowrap text-primary` (`14px` / `20px`)
+    - Secondary metadata span (`"387ms"`, `"npm test"`, `"briefly"`, `"AGENTS.md"`, `"212 passed"`, `"fix: clamp NaN"`): `text-primary/35` (35% primary opacity)
+    - Diff count spans (`+14` / `−10`, `+6` / `−2`): additions `color: var(--gc-palette-green)` (`#00c972`), deletions `color: var(--gc-palette-red)` (`#ff263c`)
+  - Reduced motion rule (`<style>`): `@media (prefers-reduced-motion: reduce) { .gba-anim { animation: none !important; } }`
+
+- Figures 9–10: Miniature Window Mode Diagrams (1x, schematic scale `175px x 127px`)
+  - Frame: `width: 175px; height: 127px; rounded-lg` (`8px` radius), `border: 0.5px solid var(--fig-ink-15)`, `background: var(--fig-panel)` (fullscreen computer mode uses `#141414`)
+  - Sidebar width: `48px` normal (~`27.4%` of `175px`, matches `280 / 1024 = 27.3%`), `26px` compact (~`14.9%`, implies compact sidebar ~`152px` at `1024px` — ambiguous: schematic proportions only)
+  - Sidebar divider: `box-shadow: 0.5px 0 0 0 var(--fig-ink-15)`
+  - Miniature traffic lights: `size-1` (`4px`), `top: 5px` (or `4.5px`), `left: 5px / 11px / 17px` (`#ff5f57`, `#febc2e`, `#28c840`)
+  - Active computer pill badge (Figure 10 tile 1): `gb-round`, `right: 4px; top: 4px; width: 11px; height: 8.5px; border-radius: 100px; background: #a97efe`, icon stroke `#fcfcfc`
+  - Modal dim backdrop (Figure 9 tile 3): `bg-[var(--fig-dim)]` (light `rgba(0,0,0,0.502)`, dark `rgba(0,0,0,0.549)`)
+
+- Figure 12: Inline Chat Widgets — Email Draft Card & Card Stack (1x)
+  - Stage: `width: 800px; min-height: 520px; padding: 55px 16px 16px; background: var(--fig-board)`
+  - Card deck width: `width: 480px; max-width: 100%`
+  - 3 stacked waiting strips behind front card (all `rounded-2xl bg-[var(--fig-card)]`, `height: 48px`, `border: 0.5px solid var(--fig-ink-10)`, `box-shadow: 0 2px 3px rgba(0,0,0,0.03), 0 6px 14px rgba(0,0,0,0.04)`):
+    - Back strip (`z-index: 1`): `width: 72.5%` (`348px`), `top: -39px`, `animation: gbStripIn 0.35s cubic-bezier(0.25, 0.8, 0.35, 1)`
+    - Mid strip (`z-index: 2`): `width: 81.6667%` (`392px`), `top: -26px`, `animation: gbStripForward 0.35s cubic-bezier(0.25, 0.8, 0.35, 1)`
+    - Near strip (`z-index: 3`): `width: 90.8333%` (`436px`), `top: -13px`, `animation: gbStripForward 0.35s cubic-bezier(0.25, 0.8, 0.35, 1)`
+  - Front Email card (`z-index: 10`)
+    - Shell: `rounded-2xl bg-[var(--fig-card)] p-3` (`16px` radius, `12px` padding, light `#e7e5e3`, dark `#2b2a29`), `border: 0.5px solid var(--fig-ink-10)`, `box-shadow: 0 2px 3px rgba(0,0,0,0.03), 0 6px 14px rgba(0,0,0,0.04)`
+    - Header row: `flex items-start justify-between gap-2` (`8px` gap)
+      - Title (`"New email"`): `text-[14px] font-medium leading-5` (`14px`, weight `500`, `20px` line-height), color `var(--fig-ink)`
+      - Status pill (`"Ready to send"`): `h-[22px] rounded-full px-2 gap-1.5 text-[13px] font-medium leading-none` (`22px` tall, `8px` horizontal padding, `13px` weight `500`), `border: 1px solid var(--fig-ink-15)`, color `var(--fig-ink-60)`
+    - Inner email sheet (`mt-2`, `8px` top margin, `rounded-lg` = `8px` outer corners, `background: var(--fig-panel)` light `#fefefc` / dark `#201f1d`):
+      - Header fields (`From`, `To`, `Subject`): container `rounded-t-lg px-3` (`12px` side padding); each row `flex h-[35px] items-center gap-2 text-[13px] leading-[18px]` (`35px` tall, `8px` gap, `13px` / `18px`), dividers `border-top: 1px solid var(--fig-ink-15)` (none on first row); field label color `var(--fig-ink-40)`, value color `var(--fig-ink-60)`
+      - Body box: `rounded-b-lg bg-[var(--fig-panel)] px-3 pb-3 pt-2 text-[14px] leading-5` (`12px` side/bottom, `8px` top, `14px` / `20px`), color `var(--fig-ink)`, `border-top: 1px solid var(--fig-ink-15)`
+    - Action button row: `mt-3 flex gap-2` (`12px` top margin, `8px` gap)
+      - Primary (`"Send email"`): `h-8 rounded-lg px-2.5 gap-1.5 text-[14px] leading-5` (`32px` tall, `8px` radius, `10px` side padding, `14px` / `20px`), `background: var(--fig-ink-solid)` (light `#0a0a0a`, dark `#ffffff`), `color: var(--fig-on-ink)` (light `#fefefc`, dark `#201f1d`)
+      - Secondary (`"Discard"`): `h-8 rounded-lg px-2.5 gap-1.5 text-[14px] leading-5`, `background: rgba(119, 119, 119, 0.09)`, `color: var(--fig-ink)`
+  - Deck transition animations (`<style>` & `05n4i1h0aw4dt.js`, `transform-origin: top center`)
+    - `gbCardForward`: `0.35s cubic-bezier(0.25, 0.8, 0.35, 1)` (`translateY(-13px) scale(0.908333)` -> `translateY(0) scale(1)`)
+    - `gbCardOut`: `0.3s ease forwards` (`opacity: 1; translateY(0) scale(1)` -> `opacity: 0; translateY(28px) scale(0.98)`)
+    - `gbStripForward`: `0.35s cubic-bezier(0.25, 0.8, 0.35, 1)` (`translateX(-50%) translateY(-13px) scale(0.985)` -> `translateX(-50%) translateY(0) scale(1)`)
+    - `gbStripIn`: `0.35s cubic-bezier(0.25, 0.8, 0.35, 1)` (`opacity: 0; translateX(-50%) translateY(-13px)` -> `opacity: 1; translateX(-50%) translateY(0)`)
+
+- Figure 13: System Event Chips (`"N messages with"` and `"Created Routine"`, 1x)
+  - Container row (shared by timestamp, bot handoff, and routine creation): `flex min-h-6 w-full flex-wrap items-center justify-center gap-x-1 gap-y-1 text-[12px] leading-4 text-[var(--fig-ink-60)]` (`24px` min-height, `4px` horizontal & vertical gaps, `12px` font / `16px` line-height, centered, 60% ink, NO background pill or border)
+  - `"6 messages with Kenny Tyler and Jenny"`:
+    - Lead text `"6 messages with"`: `whitespace-nowrap`
+    - Each bot mention chip: `inline-flex items-center gap-1` (`4px` gap) containing `inline-block size-4` (`16px x 16px` inline bot avatar SVG, `--bg: var(--fig-board)`) + bot name text (`12px` / `16px`, `var(--fig-ink-60)`)
+  - `"Created Routine [clock] Morning Briefing"`:
+    - Lead text `"Created Routine"`: `whitespace-nowrap`
+    - Routine reference: `inline-flex items-center gap-1` (`4px` gap) containing `12px x 12px` clock icon (`viewBox="0 0 12 12"`, `<circle cx="6" cy="6" r="4.4" stroke="var(--fig-ink-60)" stroke-width="1.1">` + hands `stroke-width="1.1"`) + `"Morning Briefing"` (`12px` / `16px`, `var(--fig-ink-60)`)
+
+- Figure 15: Routine Trigger Cards & Rows (1x)
+  - Board: `width: 800px; min-height: 400px; background: var(--fig-board)`
+  - Grid wrapper: `flex gap-3` (`12px` column gap), `style="padding: 14px 13px"` (`14px` top/bottom, `13px` left/right); 3 equal columns (`flex min-w-0 flex-1 flex-col gap-3` -> `12px` gap between cards)
+  - Trigger group card: `rounded-lg px-1 py-2` (`8px` radius, `4px` side padding, `8px` top/bottom padding), `background: var(--fig-panel)` (light `#fefefc`, dark `#201f1d`), `border: 0.5px solid var(--fig-ink-15)`
+  - Trigger row: `flex h-[30px] items-center gap-2 px-2` (`30px` fixed height, `8px` gap, `8px` horizontal padding)
+  - Leading service icon: `16px x 16px` (`viewBox="0 0 16 16"`, `shrink-0`)
+    - Schedule / PagerDuty / Webhook icons: `fill="var(--fig-ink)"`
+    - Sentry icon: `fill="var(--fig-sentry)"` (light `#362d59`, dark `#fcfcfc`)
+    - GitHub icon: `fill="var(--fig-octo)"` (light `#2c2c2b`, dark `#fcfcfc`)
+    - Slack 4-color icon: `#E01E5A`, `#36C5F0`, `#2EB67D`, `#ECB22E`
+    - Linear icon: `#5E6AD2`
+    - Microsoft Teams/Office 4-color icon: `#F25022`, `#7FBA00`, `#00A4EF`, `#FFB900`
+  - Trigger label text: `min-w-0 flex-1 truncate text-[13px] leading-[18px]` (`13px` / `18px`), alternating spans in `var(--fig-ink)` (verbs/prepositions like `"Every"`, `"Issue"`, `"in"`, `"PR"`) and `var(--fig-ink-60)` (values/targets like `"day at 8:00 AM"`, `"created"`, `"grokbot"`, `"#design"`)
+
+- Avatars: SVG ViewBox, Eye Geometry, Shapes, and Motion System (Figures 0, 1, 3, 4, 13, 14 — geometry & numbers only, zero path data)
+  - Rendered sizes across the UI
+    - Inline mention (Figure 13): `16px x 16px` (`size-4`)
+    - Chat header (Figure 0): `20px x 20px` (`size-5`)
+    - Group row stacked pair (Figure 0): `24px x 24px` (`size-6`) inside `36px x 36px` (`size-9`)
+    - Sidebar roster row (Figures 0 & 1): `36px x 36px` (`size-9`)
+    - Network graph (Figure 14): `80px x 80px` (`width:80px;height:80px`), connecting paths `stroke="var(--fig-ink-15)" stroke-width="3" stroke-linecap="round"`
+    - Showcase grid (Figure 3): `92px x 92px` in `grid-template-columns: repeat(4, 92px); gap: 48px`
+    - Lifecycle hero (Figure 4): `128px x 128px`
+  - Canonical SVG coordinate system (`._6YqBGG_svg`)
+    - `viewBox="-15 -15 259 259"` (total span `259 x 259` with `15`-unit bleed margin around a `228.541 x 228.541` canonical head canvas; `overflow: visible`)
+    - Canonical head center: `(114.2705, 114.2705)` (diameter `228.541`, radius `114.2705`)
+    - Head fill: `fill: var(--fg)`; Eye fill: `fill: var(--bg)` (matches parent surface so eyes read as cutouts: `var(--fig-sidebar)` in sidebar, `var(--fig-panel)` in chat header, `var(--fig-board)` on boards)
+    - Outline variant (`.grok-bot-mark--outline` in `0u6emz-4w7ksz.css`): head `fill: none; stroke: currentColor; stroke-width: 1.3px; vector-effect: non-scaling-stroke`; eye `fill: currentColor`
+    - Color transition (`.grok-bot-mark` in `2-zsesdh4hn7h.css`): `transition: fill .6s` (600 ms)
+    - Inner clip & accent ring: eyes live inside `<g clip-path="...">` clipped to the head outline; hidden inner ring `<circle cx="114.2705" cy="114.2705" stroke="var(--bg)" stroke-width="6">`
+    - 3D head tilt transform: `transform: perspective(720px) rotateX(<tilt>deg) rotateY(<turn>deg) rotateZ(<roll>deg) scale(<scale>); transform-origin: 50% 50%`
+    - 8 canonical shapes in Figure 3 (`aX`): `blob`, `pebble`, `squircle`, `tablet`, `wedge`, `hex`, `cloud`, `teardrop` (`wedge` shifts left eye by `leftDX = -6`)
+  - Eye geometry (from `05n4i1h0aw4dt.js` expression table `eH`, 25 presets in `228.541` head space; note SSR HTML leaves `<path class="_6YqBGG_eye">` empty until hydrated)
+    - Eyes are two asymmetric vertical pill shapes (slightly narrower on the far-side eye for subtle 3/4 perspective) with an off-center gaze bias, scaled by per-state `faceTune` multipliers
+    - Primary idle preset (`eH[0]`, used as default initial face; idle alternates `[0, 8]`):
+      - Left eye bbox: center `(136.41, 66.95)`, width `31.38`, height `41.95` (aspect `h/w = 1.34`; normalized to `228.541`: `0.137w x 0.184h`)
+      - Right eye bbox: center `(185.19, 57.58)`, width `26.87`, height `41.00` (aspect `h/w = 1.53`; normalized: `0.118w x 0.179h`)
+      - Pair geometry: horizontal center-to-center `dx = 48.78` (`0.213` of head), vertical tilt `dy = -9.38`, inner edge gap `19.66` (`0.086` of head), pair midpoint `(160.80, 62.27)` (shifted `+46.5` right, `-52.0` up from center `(114.27, 114.27)`)
+    - Secondary idle preset (`eH[8]`, left-looking):
+      - Left eye: center `(53.0, 107.3)`, size `37.7 x 47.8`; Right eye: center `(107.9, 120.6)`, size `30.2 x 55.0`; `dx = 54.9`, `dy = +13.3`
+    - Centered/neutral vertical pill reference (`eH[10]`, used in `listening`/`working`):
+      - Left eye: center `(100.0, 108.7)`, size `33.0 x 60.9` (`h/w = 1.85`); Right eye: center `(158.4, 122.1)`, size `31.3 x 61.0` (`h/w = 1.95`); `dx = 58.4` (`0.256` of head)
+    - Squinting/waiting preset (`eH[4]`, used in `bored`/`drowsy`/`sad`):
+      - Left eye: center `(112.72, 110.19)`, size `55.43 x 21.89` (`h/w = 0.39`); Right eye: center `(174.31, 123.27)`, size `46.45 x 21.41` (`h/w = 0.46`); `dx = 61.58`, inner gap `10.64`
+    - `faceTune` scale multipliers applied over base presets:
+      - `idle` & `working` (`tB`): `size: 1.0`, `gap: 1.0`, `height: 1.0`, `eyeWidth: 1.2`, `eyeHeight: 1.16` (so `eH[0]` left eye renders ~`37.7 x 48.7` = `16.5% x 21.3%` of head diameter)
+      - Non-idle base (`tU`): `size: 0.86`, `gap: 1.18`, `height: 1.0`, `eyeWidth: 0.96`, `eyeHeight: 0.92`
+      - `bored` (Waiting): `size: 0.92`, `eyeWidth: 0.96`, `minEyeStroke: 8.6`, `minLidOpen: 0.8`
+      - `celebrate` (Done): `size: 0.74`, `eyeWidth: 0.84`, `eyeHeight: 0.84`
+      - Gaze cursor tracking range: horizontal `±(22 * 0.6) = ±13.2` SVG units, vertical `±(14 * 0.6) = ±8.4` SVG units, smoothed per frame at factor `0.16` (60 fps)
+      - Idle micro-drift amplitude: `1.4 * sin(0.00042 * t) + 0.5 * sin(0.001 * t)` in X, `0.9 * sin(0.00058 * t)` in Y; blink interval random `2500..5000 ms`
+  - Avatar motion system lifecycle bar (Figure 4)
+    - Card frame: `h-[380px] w-full px-6 pb-5 pt-6 border border-primary/[0.08]` (`24px` side/top, `20px` bottom padding)
+    - Pause button: `size-8 rounded-full bg-primary/[0.08] absolute -right-2.5 -top-3.5 opacity-45 hover:opacity-85` (`32px`, `11x11` pause bars `width: 2.6, height: 9, rx: 1`)
+    - Stage tablist: `max-w-[560px] w-full gap-2` (`8px` gap), 6 tabs (`Idle`, `Working`, `Waiting`, `Blocked`, `Thinking`, `Done`)
+      - Tab label: `text-[12.5px] opacity-100` (active) / `opacity-45 group-hover:opacity-80` (inactive), `transition-opacity duration-300 ease-[cubic-bezier(0.23,1,0.32,1)]`
+      - Progress track: `h-[5px] rounded-full bg-primary/10`, gap `gap-2.5` (`10px`) below label; fill bar `bg-primary/70 origin-left`, transition `transform 420ms cubic-bezier(0.23, 1, 0.32, 1)`
+      - Stage tour durations (`a7` in JS): `Idle` `4200 ms`, `Working` `4600 ms`, `Waiting` (`bored`) `4200 ms`, `Blocked` (`alerting`) `4200 ms`, `Thinking` `4600 ms`, `Done` (`celebrate`) `4200 ms`
+
+- Summary of ambiguities flagged for implementation
+  - Figure 0 scale interpretation: `scale(0.5)` is a blog-layout downscale of a 1x `1024x768` window, NOT a 2x Retina mockup — all authored `px` values (`280px` sidebar, `14px` text, `36px` avatar, `44px` bars) are already 1x real points.
+  - Dark mode `.fig-productshot` `--fig-panel`: `.dark .grok-home .fig-productshot` sets `--fig-panel: hsl(var(--card))`. Because `<figure>` sits inside `.gc-prose`, `--card` resolves to `#181716` (identical to `--fig-sidebar`), whereas on `.grok-home` outside `.gc-prose` it resolves to `#131211` (slightly darker than sidebar `#181716`, matching real dark screenshot contrast). Check against the real Grok Bot app on `mac-server` via capture kit!
+  - Bubble corner radius (`16px` vs `18px`): Figure 0 uses `border-radius: 16px` on multi-line single bubbles and `18px` on a single-line user bubble; Figure 13 uses `rounded-[18px]` on all single bubbles. Grouped bot stacks consistently use `16px` outer / `6px` inner-left corners with `4px` (`gap-1`) vertical spacing.
+  - Compact sidebar width: Only shown schematically in Figure 9 (`26px` out of `175px` = `14.9%`, vs normal `48px / 175px` = `27.4%`), not as a full-scale figure. Measure exact `Cmd+B` compact width from the real app.
+  - Font family: Blog figures inherit marketing font `xVf`; native macOS Grok Bot uses system SF Pro (match the same `14px/20px`, `13px/18px`, `12px/16px` ramp in SF Pro).
+  - SSR eyes vs hydrated eyes: Static `post.html` ships empty `<path class="_6YqBGG_eye">` tags; eye bounding boxes above come from the hydration bundle's `eH` preset table (`eH[0]`, `eH[8]`, `eH[10]`, `eH[4]`) plus `faceTune` multipliers (`tB`/`tU`/`tF`).

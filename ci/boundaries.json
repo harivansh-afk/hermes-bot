@@ -1,0 +1,30 @@
+{
+  "hermes-proto": {
+    "owns": "wire types and the connection state machine",
+    "deps": []
+  },
+  "hermes-core": {
+    "owns": "the reducer and the presentation rules",
+    "deps": ["hermes-proto"]
+  },
+  "hermes-avatar": {
+    "owns": "shape outlines, colours and pose(state, seed, t)",
+    "deps": []
+  },
+  "hermes-net": {
+    "owns": "the WebSocket and REST client",
+    "deps": ["hermes-proto"]
+  },
+  "hermes-cache": {
+    "owns": "the cache directory",
+    "deps": ["hermes-core"]
+  },
+  "hermes-ui": {
+    "owns": "GPUI views, tokens and the avatar painter",
+    "deps": ["gpui-kit", "hermes-avatar", "hermes-core"]
+  },
+  "hermes-bot": {
+    "owns": "the .app: Keychain, wiring and menus",
+    "deps": ["gpui-kit", "hermes-cache", "hermes-core", "hermes-net", "hermes-proto", "hermes-ui"]
+  }
+}

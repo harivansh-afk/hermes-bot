@@ -27,7 +27,10 @@ One pure reducer sits between the wire and GPUI. Decoded frames, reconnect snaps
 - `hermes-bot` is the `.app`. It reads the token from the Keychain, wires the crates together, and owns menus.
 - `xtask` checks the hand-written wire types against the pinned contract and records fixtures.
 
-CI fails when `hermes-ui` gains a dependency path to `hermes-proto`, `hermes-net` or `hermes-cache`, and when `hermes-core` gains one to anything that performs I/O.
+Two checks enforce these boundaries.
+
+- `ci/boundaries.json` lists what each crate owns and the exact set of crates it may depend on. `ci/boundaries.sh` compares that list with `cargo metadata` and fails on any difference, so adding a dependency is a visible edit to that file.
+- `hermes-proto`, `hermes-core` and `hermes-avatar` each carry a `clippy.toml` that disallows the clock, the filesystem, sockets, processes, threads and the environment.
 
 ## The reducer interface
 

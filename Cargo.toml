@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+gpui-kit = "=0.13.0"
+hermes-avatar = { path = "crates/hermes-avatar" }
+hermes-cache = { path = "crates/hermes-cache" }
+hermes-core = { path = "crates/hermes-core" }
+hermes-net = { path = "crates/hermes-net" }
+hermes-proto = { path = "crates/hermes-proto" }
+hermes-ui = { path = "crates/hermes-ui" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+cognitive_complexity = "deny"

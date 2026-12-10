@@ -23,6 +23,8 @@
 - Zero comments in `.rs`, `.nix`, `.yml` and `.json` files. Shell scripts may keep shebangs and `# ===` numbered section headers.
 - `hermes-ui` depends on `hermes-core`, `hermes-avatar` and `gpui-kit` only. It never names a JSON-RPC method, a socket or a file path.
 - `hermes-core` never reads a clock, a socket or a file. Time and data arrive as `CoreInput`.
+- A crate depends only on the crates `ci/boundaries.json` lists for it. To add a dependency, edit that file in the same PR.
+- `hermes-proto`, `hermes-core` and `hermes-avatar` perform no I/O. Their `clippy.toml` files disallow the APIs.
 - Take GPUI only through the `gpui-kit` re-export.
 - No `tokio`, no SQLite, no agent logic, and no change to Hermes.
 - Ship no xAI image, outline or code. Files under `reference/` are measurements and are not compiled into the app.
