@@ -21,6 +21,7 @@ in
         ../clippy.toml
         ../deny.toml
         ../crates
+        ../fixtures
       ];
     };
     cargoLock.lockFile = ../Cargo.lock;
