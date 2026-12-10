@@ -20,7 +20,15 @@
   "hermes-net": {
     "owns": "the WebSocket and REST client",
     "deps": [
-      "hermes-proto"
+      "async-channel",
+      "async-io",
+      "async-tungstenite",
+      "fastrand",
+      "futures-util",
+      "hermes-proto",
+      "rustls",
+      "thiserror",
+      "url"
     ]
   },
   "hermes-cache": {
