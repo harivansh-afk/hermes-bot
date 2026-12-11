@@ -52,7 +52,10 @@ fn fetch_profiles(endpoint: &Endpoint) -> Vec<ProfileRow> {
     result.expect("profiles.list reply from isolated Hermes")
 }
 
+const PROFILE_POLL: Duration = Duration::from_millis(150);
+
 fn wait_for_profile(
+    cx: &mut HeadlessAppContext,
     endpoint: &Endpoint,
     name: &str,
     what: &str,
@@ -60,6 +63,7 @@ fn wait_for_profile(
 ) -> ProfileRow {
     let deadline = Instant::now() + STEP_TIMEOUT;
     loop {
+        cx.run_until_parked();
         let profiles = fetch_profiles(endpoint);
         if let Some(row) = profiles
             .into_iter()
@@ -68,7 +72,8 @@ fn wait_for_profile(
             return row;
         }
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        thread::sleep(Duration::from_millis(150));
+        thread::sleep(PROFILE_POLL);
+        cx.advance_clock(PROFILE_POLL);
     }
 }
 
@@ -373,15 +378,21 @@ fn e2e_sidebar() {
         window.try_find("avatar-editor").is_none()
     });
 
-    let default_profile = wait_for_profile(&direct, "default", "server look on default", |row| {
-        let Some(meta) = row.ui_meta.as_ref() else {
-            return false;
-        };
-        meta["hermes-bot"]["shape"] == serde_json::json!("heart")
-            && meta["hermes-bot"]["color"] == serde_json::json!("cyan")
-            && meta["hermes-bots"]["shape"] == serde_json::json!("drop")
-            && meta["hermes-bots"]["color"] == serde_json::json!("cyan")
-    });
+    let default_profile = wait_for_profile(
+        &mut cx,
+        &direct,
+        "default",
+        "server look on default",
+        |row| {
+            let Some(meta) = row.ui_meta.as_ref() else {
+                return false;
+            };
+            meta["hermes-bot"]["shape"] == serde_json::json!("heart")
+                && meta["hermes-bot"]["color"] == serde_json::json!("cyan")
+                && meta["hermes-bots"]["shape"] == serde_json::json!("drop")
+                && meta["hermes-bots"]["color"] == serde_json::json!("cyan")
+        },
+    );
     assert_ne!(
         default_profile.ui_meta.as_ref().unwrap()["hermes-bot"]["pinned"],
         serde_json::json!(true)
@@ -409,11 +420,17 @@ fn e2e_sidebar() {
         "the unpinned default bot is a row",
         |window| default_is_row(window),
     );
-    wait_for_profile(&direct, "default", "server unpin on default", |row| {
-        row.ui_meta
-            .as_ref()
-            .is_some_and(|meta| meta["hermes-bot"]["pinned"] == serde_json::json!(false))
-    });
+    wait_for_profile(
+        &mut cx,
+        &direct,
+        "default",
+        "server unpin on default",
+        |row| {
+            row.ui_meta
+                .as_ref()
+                .is_some_and(|meta| meta["hermes-bot"]["pinned"] == serde_json::json!(false))
+        },
+    );
     cx.update_window(handle, |_, window, _| window.remove_window())
         .expect("close window before restart");
     cx.run_until_parked();
@@ -458,11 +475,17 @@ fn e2e_sidebar() {
         "the default bot is a tile again",
         |window| !default_is_row(window),
     );
-    wait_for_profile(&direct, "default", "server pin on default", |row| {
-        row.ui_meta
-            .as_ref()
-            .is_some_and(|meta| meta["hermes-bot"]["pinned"] == serde_json::json!(true))
-    });
+    wait_for_profile(
+        &mut cx,
+        &direct,
+        "default",
+        "server pin on default",
+        |row| {
+            row.ui_meta
+                .as_ref()
+                .is_some_and(|meta| meta["hermes-bot"]["pinned"] == serde_json::json!(true))
+        },
+    );
 
     cx.update_window(handle, |_, window, _| window.remove_window())
         .expect("close first window");
@@ -514,15 +537,21 @@ fn e2e_sidebar() {
         window.try_find("new-bot").is_none() && window.try_find("roster-row-sparky").is_some()
     });
 
-    let sparky = wait_for_profile(&direct, "sparky", "ui_meta keys on created bot", |row| {
-        let Some(meta) = row.ui_meta.as_ref() else {
-            return false;
-        };
-        meta["hermes-bot"]["shape"] == serde_json::json!("star")
-            && meta["hermes-bot"]["color"] == serde_json::json!("violet")
-            && meta["hermes-bots"]["shape"] == serde_json::json!("blob")
-            && meta["hermes-bots"]["color"] == serde_json::json!("violet")
-    });
+    let sparky = wait_for_profile(
+        &mut cx,
+        &direct,
+        "sparky",
+        "ui_meta keys on created bot",
+        |row| {
+            let Some(meta) = row.ui_meta.as_ref() else {
+                return false;
+            };
+            meta["hermes-bot"]["shape"] == serde_json::json!("star")
+                && meta["hermes-bot"]["color"] == serde_json::json!("violet")
+                && meta["hermes-bots"]["shape"] == serde_json::json!("blob")
+                && meta["hermes-bots"]["color"] == serde_json::json!("violet")
+        },
+    );
     let meta = sparky.ui_meta.expect("sparky ui_meta");
     assert_eq!(meta["hermes-bot"]["shape"], serde_json::json!("star"));
     assert_eq!(meta["hermes-bot"]["color"], serde_json::json!("violet"));
@@ -540,7 +569,7 @@ fn e2e_sidebar() {
             .try_find("roster-row-sparky")
             .is_some()
     });
-    wait_for_profile(&direct, "sparky", "server pin on sparky", |row| {
+    wait_for_profile(&mut cx, &direct, "sparky", "server pin on sparky", |row| {
         row.ui_meta
             .as_ref()
             .is_some_and(|meta| meta["hermes-bot"]["pinned"] == serde_json::json!(true))

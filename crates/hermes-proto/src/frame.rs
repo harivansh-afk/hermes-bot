@@ -30,12 +30,16 @@ pub struct RpcError {
 }
 
 impl RpcError {
+    pub fn reason(&self) -> Option<&str> {
+        self.data.as_ref()?["reason"].as_str()
+    }
+
     pub fn stale_generation(&self) -> Option<(u64, u64)> {
-        let data = self.data.as_ref()?;
-        let reason = data["reason"].as_str()?;
+        let reason = self.reason()?;
         if reason != "stale_generation" && reason != "revision_conflict" {
             return None;
         }
+        let data = self.data.as_ref()?;
         let revision = data["revision"].as_u64()?;
         let generation = data["execution_generation"].as_u64()?;
         Some((revision, generation))

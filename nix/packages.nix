@@ -12,13 +12,18 @@ let
     pkgs.runCommand "hermes-bot.icns"
       {
         nativeBuildInputs = [
+          toolchain
           pkgs.librsvg
           pkgs.libicns
         ];
       }
       ''
+        avatar=${../crates/hermes-avatar}
+        rustc --edition 2024 -O --crate-type rlib --crate-name hermes_avatar "$avatar/src/lib.rs" --out-dir .
+        rustc --edition 2024 -O --extern hermes_avatar=libhermes_avatar.rlib "$avatar/examples/dock_icon.rs" -o dock_icon
         for size in 16 32 48 128 256 512 1024; do
-          rsvg-convert -w "$size" -h "$size" ${./icon.svg} -o "icon_$size.png"
+          ./dock_icon "$size" > "icon_$size.svg"
+          rsvg-convert -w "$size" -h "$size" "icon_$size.svg" -o "icon_$size.png"
         done
         png2icns "$out" icon_*.png
       '';

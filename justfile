@@ -1,3 +1,5 @@
+lock := if os() == "linux" { "flock /tmp/hb-cargo.lock " } else { "" }
+
 [private]
 default:
     @just --list
@@ -9,4 +11,7 @@ build:
     nix build .#hermes-bot
 
 render *args:
-    nix develop -c bash -c 'eval "$preCheck" && cargo test -p hermes-ui --test render -- {{args}}'
+    {{lock}}nix develop -c bash -c 'eval "$preCheck" && cargo test -p hermes-ui --test render -- {{args}}'
+
+test-changed:
+    {{lock}}nix develop -c bash -c 'eval "$preCheck" && ci/test-changed.sh'

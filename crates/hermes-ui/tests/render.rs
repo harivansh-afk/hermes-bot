@@ -7097,8 +7097,32 @@ const SECTIONS: &[runner::Section] = &[
     ("assert_drag_to_pin_ghost_and_drops", "sidebar", assert_drag_to_pin_ghost_and_drops),
 ];
 
+#[rustfmt::skip]
+const SOURCE_AREAS: &[(&str, &str)] = &[
+    ("src/avatar.rs", "avatar"),
+    ("src/avatar_editor.rs", "sidebar"),
+    ("src/blocks.rs", "markdown"),
+    ("tests/markdown.md", "markdown"),
+    ("src/cards.rs", "cards"),
+    ("src/cards/", "cards"),
+    ("src/composer.rs", "chat"),
+    ("src/model_menu.rs", "chat"),
+    ("src/steps.rs", "chat"),
+    ("src/transcript.rs", "chat"),
+    ("src/connect.rs", "chrome"),
+    ("src/header.rs", "chrome"),
+    ("src/shortcuts.rs", "chrome"),
+    ("src/context_menu.rs", "sidebar"),
+    ("src/new_bot.rs", "sidebar"),
+    ("src/sidebar.rs", "sidebar"),
+    ("src/inspector.rs", "details"),
+    ("src/routine_dialog.rs", "details"),
+    ("src/palette.rs", "palette"),
+    ("src/settings.rs", "settings"),
+];
+
 fn main() {
-    runner::run(SECTIONS);
+    runner::run(SECTIONS, SOURCE_AREAS);
 }
 
 fn sample_chats() -> Vec<ChatSummary> {
