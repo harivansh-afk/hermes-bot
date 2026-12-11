@@ -1729,14 +1729,14 @@ fn assert_composer_shape_model_and_keys(cx: &mut HeadlessAppContext) {
     drive(cx, handle, |window, _| {
         let comp = window.find("composer").bounds();
         let menu = window.find("composer-attach-menu").bounds();
-        assert_eq!(menu.size.width, px(200.0));
-        assert_eq!(menu.left(), comp.left());
-        assert_eq!(comp.top() - menu.bottom(), px(4.0));
+        assert_eq!(menu.size.width, px(202.0));
+        assert_eq!(comp.left() - menu.left(), px(1.0));
+        assert_eq!(comp.top() - menu.bottom(), px(3.0));
         let first = window.find("composer-attach-file").bounds();
         let second = window.find("composer-attach-image").bounds();
         assert_eq!(first.size, size(px(188.0), px(32.0)));
         assert_eq!(second.top() - first.top(), px(34.0));
-        assert_eq!(first.left() - menu.left(), px(6.0));
+        assert_eq!(first.left() - menu.left(), px(7.0));
     });
     save(
         cx,

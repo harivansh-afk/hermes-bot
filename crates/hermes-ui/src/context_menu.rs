@@ -13,6 +13,7 @@ use hermes_core::{Attention, BotSummary};
 use crate::form::{ButtonKind, CardButton, card, card_button, field_editor_style, text_field};
 use crate::icon::{Icon, icon};
 use crate::sidebar::ClickHandler;
+use crate::surface::PopoverSurface as _;
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
@@ -205,10 +206,7 @@ fn menu_surface(
         .w(px(width))
         .p(px(tokens::MENU_PAD))
         .rounded(px(tokens::RADIUS_MENU))
-        .bg(rgb(palette.bg_elevated))
-        .border(px(tokens::BORDER_CONTROL))
-        .border_color(rgba(palette.border_secondary))
-        .shadow(tokens::popover_shadows(palette))
+        .popover_surface(palette)
         .flex()
         .flex_col()
         .gap(px(tokens::MENU_ITEM_GAP))

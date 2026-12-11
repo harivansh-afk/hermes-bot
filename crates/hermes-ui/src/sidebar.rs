@@ -19,6 +19,7 @@ use crate::avatar::Avatar;
 use crate::avatar_editor::{bot_identity, bot_look};
 use crate::icon::{Icon, icon};
 use crate::motion::{RoundButton, round_button};
+use crate::surface::PopoverSurface as _;
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
@@ -278,8 +279,7 @@ impl Render for BotDragGhost {
             .pt(px(tokens::DRAG_GHOST_PAD_TOP))
             .px(px(tokens::PINNED_TILE_PAD_X))
             .rounded(px(tokens::RADIUS_PINNED_TILE))
-            .bg(rgb(palette.bg_elevated))
-            .shadow(tokens::popover_shadows(palette))
+            .popover_surface(palette)
             .flex()
             .flex_col()
             .items_center()
@@ -1092,10 +1092,7 @@ fn preview_card(bot: &BotSummary, appearance: Appearance, palette: Palette) -> i
         .pt(px(tokens::PREVIEW_CARD_PAD_TOP))
         .pb(px(tokens::PREVIEW_CARD_PAD_BOTTOM))
         .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
-        .bg(rgb(palette.bg_elevated))
-        .border(px(tokens::BORDER_CONTROL))
-        .border_color(rgba(palette.border_secondary))
-        .shadow(tokens::popover_shadows(palette))
+        .popover_surface(palette)
         .flex()
         .flex_col()
         .child(
@@ -2041,10 +2038,7 @@ pub(crate) fn rail_chats_popover(spec: RailPopoverSpec<'_>) -> impl IntoElement 
                 .w(px(tokens::RAIL_POPOVER_WIDTH))
                 .p(px(tokens::RAIL_POPOVER_PAD))
                 .rounded(px(tokens::RADIUS_MENU))
-                .bg(rgb(palette.bg_elevated))
-                .border(px(tokens::BORDER_CONTROL))
-                .border_color(rgba(palette.border_secondary))
-                .shadow(tokens::popover_shadows(palette))
+                .popover_surface(palette)
                 .flex()
                 .flex_col()
                 .gap(px(tokens::CHAT_SUBROW_SPACING))

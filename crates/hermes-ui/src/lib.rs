@@ -18,6 +18,7 @@ mod settings;
 pub mod shortcuts;
 mod sidebar;
 pub mod steps;
+mod surface;
 pub mod tokens;
 mod transcript;
 mod window;
