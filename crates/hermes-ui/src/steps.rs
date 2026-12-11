@@ -5,6 +5,7 @@ use gpui_kit::{prelude::FluentBuilder as _, *};
 use hermes_core::{Step, ToolCall, ToolOutcome};
 
 use crate::icon::{Icon, icon};
+use crate::tokens::px;
 use crate::tokens::{self, Palette};
 
 pub(crate) type ToggleStepHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;

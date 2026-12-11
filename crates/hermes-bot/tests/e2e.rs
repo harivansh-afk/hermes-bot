@@ -124,6 +124,9 @@ fn details_and_back(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
     click(cx, handle, "chat-header-inspector");
     wait_until(cx, handle, "the routines of a bot without any", |window| {
         window.try_find("inspector-no-routines").is_some()
+            && window
+                .try_find("inspector-close")
+                .is_some_and(|close| close.visible())
     });
     click(cx, handle, "inspector-close");
 

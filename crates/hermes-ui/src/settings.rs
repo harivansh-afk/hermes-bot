@@ -11,6 +11,7 @@ use hermes_core::Link;
 use crate::icon::{Icon, icon};
 use crate::motion::{RoundButton, round_button};
 use crate::sidebar::ClickHandler;
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -60,13 +61,14 @@ pub enum SendKey {
     CmdEnter,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UserPrefs {
     pub theme: ThemeMode,
     pub accent: AccentMode,
     pub send_key: SendKey,
     pub notifications: bool,
     pub notification_sound: bool,
+    pub zoom: f32,
 }
 
 impl Default for UserPrefs {
@@ -77,6 +79,7 @@ impl Default for UserPrefs {
             send_key: SendKey::Enter,
             notifications: true,
             notification_sound: true,
+            zoom: tokens::ZOOM_DEFAULT,
         }
     }
 }
@@ -257,7 +260,7 @@ impl Render for SettingsModal {
             tokens::DIALOG_CLOSED_SCALE + (1.0 - tokens::DIALOG_CLOSED_SCALE) * progress
         };
         let palette = tokens::palette(self.appearance);
-        let viewport = window.viewport_size();
+        let viewport = tokens::unzoom_size(window.viewport_size());
         let win_w: f32 = viewport.width.into();
         let win_h: f32 = viewport.height.into();
         let base_w =
@@ -331,8 +334,6 @@ impl Render for SettingsModal {
                     .h(px(card_h))
                     .rounded(px(tokens::RADIUS_OVERLAY))
                     .bg(rgb(palette.bg_pane))
-                    .border(px(tokens::BORDER_HAIRLINE))
-                    .border_color(rgba(palette.border_secondary))
                     .shadow(tokens::modal_shadows(palette))
                     .overflow_hidden()
                     .flex()
@@ -362,17 +363,17 @@ pub(crate) fn settings_layout(
         .w(px(nav_w))
         .h_full()
         .flex_shrink_0()
-        .bg(rgb(palette.bg_sidebar))
-        .border_r(px(tokens::BORDER_HAIRLINE))
-        .border_color(rgba(palette.border_tertiary))
-        .p(px(if props.compact_nav {
+        .border_r(px(tokens::BORDER_CONTROL))
+        .border_color(rgba(palette.border_secondary))
+        .px(px(if props.compact_nav {
             8.0
         } else {
-            tokens::SETTINGS_NAV_PAD
+            tokens::SETTINGS_NAV_PAD_X
         }))
+        .pt(px(tokens::SETTINGS_NAV_PAD_TOP))
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(px(tokens::SETTINGS_NAV_ROW_GAP))
         .children(SettingsTab::ALL.into_iter().map(|tab| {
             nav_item(
                 tab,
@@ -388,7 +389,7 @@ pub(crate) fn settings_layout(
             RoundButton {
                 id: "settings-close",
                 label: "Close settings".into(),
-                size: tokens::COMPOSER_BUTTON_SIZE,
+                size: tokens::SETTINGS_CLOSE_SIZE,
                 bg: transparent_black(),
                 hover_bg: rgba(palette.bg_hover).into(),
                 border: None,
@@ -428,38 +429,43 @@ pub(crate) fn settings_layout(
         .h_full()
         .bg(rgb(palette.bg_pane))
         .overflow_y_scroll()
-        .p(px(tokens::SETTINGS_CONTENT_PAD))
+        .px(px(tokens::SETTINGS_CONTENT_PAD_X))
+        .pt(px(tokens::SETTINGS_CONTENT_PAD_TOP))
+        .pb(px(tokens::SETTINGS_CONTENT_PAD_X))
         .flex()
         .flex_col()
-        .gap(px(tokens::SETTINGS_SECTION_GAP))
+        .gap(px(tokens::SETTINGS_TITLE_GAP))
         .child(
             div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .id("settings-heading")
-                        .test_support()
-                        .text_size(px(tokens::FONT_SIZE_XXL))
-                        .line_height(px(tokens::LINE_HEIGHT_XXL))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(palette.text_primary))
-                        .child(props.tab.title()),
-                )
-                .children(close_btn),
+                .id("settings-heading")
+                .test_support()
+                .px(px(tokens::SETTINGS_TEXT_INSET))
+                .text_size(px(tokens::SETTINGS_TITLE_FONT_SIZE))
+                .line_height(px(tokens::SETTINGS_TITLE_LINE_HEIGHT))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(palette.text_primary))
+                .child(props.tab.title()),
         )
         .child(panel);
 
     div()
         .id("settings-layout")
         .test_support()
+        .relative()
         .size_full()
         .flex()
         .flex_row()
         .child(nav)
         .child(content)
+        .when_some(close_btn, |d, close| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(px(tokens::SETTINGS_CLOSE_TOP))
+                    .right(px(tokens::SETTINGS_CLOSE_RIGHT))
+                    .child(close),
+            )
+        })
         .into_any_element()
 }
 
@@ -498,7 +504,11 @@ fn nav_item(
         .aria_selected(active)
         .w_full()
         .h(px(tokens::SETTINGS_NAV_ROW_HEIGHT))
-        .px(px(if compact { 0.0 } else { 10.0 }))
+        .px(px(if compact {
+            0.0
+        } else {
+            tokens::SETTINGS_NAV_ITEM_PAD_X
+        }))
         .rounded(px(tokens::RADIUS_ROW))
         .cursor_pointer()
         .flex()
@@ -536,13 +546,13 @@ fn section(title: &'static str, palette: Palette, card: Div) -> impl IntoElement
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(tokens::SETTINGS_LABEL_GAP))
         .child(
             div()
-                .text_size(px(tokens::FONT_SIZE_XS))
-                .line_height(px(tokens::LINE_HEIGHT_XS))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgba(palette.text_tertiary))
+                .px(px(tokens::SETTINGS_TEXT_INSET))
+                .text_size(px(tokens::FONT_SIZE_SM))
+                .line_height(px(tokens::LINE_HEIGHT_SM))
+                .text_color(rgba(palette.text_secondary))
                 .child(title),
         )
         .child(card)
@@ -551,10 +561,10 @@ fn section(title: &'static str, palette: Palette, card: Div) -> impl IntoElement
 fn card_box(palette: Palette) -> Div {
     div()
         .w_full()
-        .rounded(px(tokens::RADIUS_ROW))
-        .bg(rgb(palette.bg_sidebar))
-        .border(px(tokens::BORDER_HAIRLINE))
-        .border_color(rgba(palette.border_tertiary))
+        .rounded(px(tokens::SETTINGS_CARD_RADIUS))
+        .bg(rgb(palette.bg_elevated))
+        .border(px(tokens::BORDER_CONTROL))
+        .border_color(rgba(palette.border_secondary))
         .flex()
         .flex_col()
 }
@@ -567,9 +577,8 @@ fn setting_row(
 ) -> Div {
     div()
         .w_full()
-        .min_h(px(tokens::SETTINGS_ROW_HEIGHT))
-        .px(px(tokens::PAGE_ROW_PAD_X))
-        .py(px(8.0))
+        .h(px(tokens::SETTINGS_ROW_HEIGHT))
+        .px(px(tokens::SETTINGS_ROW_PAD_X))
         .flex()
         .flex_row()
         .items_center()
@@ -602,24 +611,22 @@ fn segment_button(
         .role(Role::Button)
         .aria_label(label)
         .aria_selected(selected)
-        .h(px(tokens::SETTINGS_SEGMENT_HEIGHT))
+        .h_full()
         .px(px(tokens::SETTINGS_SEGMENT_PAD_X))
         .rounded(px(tokens::RADIUS_SM))
         .cursor_pointer()
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(tokens::FONT_SIZE_XS))
-        .line_height(px(tokens::LINE_HEIGHT_XS))
+        .text_size(px(tokens::FONT_SIZE_SM))
+        .line_height(px(tokens::LINE_HEIGHT_SM))
         .font_weight(if selected {
             FontWeight::MEDIUM
         } else {
             FontWeight::NORMAL
         })
         .when(selected, |d| {
-            d.bg(rgb(palette.bg_elevated))
-                .border(px(tokens::BORDER_HAIRLINE))
-                .border_color(rgba(palette.border_secondary))
+            d.bg(rgba(palette.bg_active))
                 .text_color(rgb(palette.text_primary))
         })
         .when(!selected, |d| {
@@ -630,13 +637,15 @@ fn segment_button(
         .child(label)
 }
 
-fn segmented_group(palette: Palette, items: Vec<AnyElement>) -> impl IntoElement {
+fn segmented_group(id: &'static str, palette: Palette, items: Vec<AnyElement>) -> impl IntoElement {
     div()
-        .p(px(2.0))
+        .id(id)
+        .test_support()
+        .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
+        .p(px(tokens::SETTINGS_SEGMENT_PAD))
         .rounded(px(tokens::RADIUS_MD))
-        .bg(rgba(palette.bg_secondary))
-        .border(px(tokens::BORDER_HAIRLINE))
-        .border_color(rgba(palette.border_tertiary))
+        .border(px(tokens::BORDER_CONTROL))
+        .border_color(rgba(palette.border_secondary))
         .flex()
         .flex_row()
         .items_center()
@@ -785,13 +794,13 @@ fn general_panel(prefs: UserPrefs, palette: Palette, on_prefs: UserPrefsHandler)
                     true,
                     "Theme",
                     palette,
-                    segmented_group(palette, theme_buttons),
+                    segmented_group("settings-theme", palette, theme_buttons),
                 ))
                 .child(setting_row(
                     false,
                     "Accent",
                     palette,
-                    segmented_group(palette, accent_buttons),
+                    segmented_group("settings-accent", palette, accent_buttons),
                 )),
         ))
         .child(section(
@@ -801,7 +810,7 @@ fn general_panel(prefs: UserPrefs, palette: Palette, on_prefs: UserPrefsHandler)
                 true,
                 "Send message with",
                 palette,
-                segmented_group(palette, send_buttons),
+                segmented_group("settings-send", palette, send_buttons),
             )),
         ))
         .into_any_element()
@@ -917,9 +926,9 @@ fn connection_panel(
                 .test_support()
                 .role(Role::Button)
                 .aria_label("Reconnect")
-                .h(px(tokens::SETTINGS_SEGMENT_HEIGHT))
+                .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
                 .px(px(12.0))
-                .rounded_full()
+                .rounded(px(tokens::RADIUS_MD))
                 .bg(rgba(palette.bg_secondary))
                 .hover(|s| s.bg(rgba(palette.bg_secondary_hover)))
                 .border(px(tokens::BORDER_HAIRLINE))
@@ -940,8 +949,8 @@ fn connection_panel(
         actions_card = actions_card.child(
             div()
                 .w_full()
-                .min_h(px(tokens::SETTINGS_ROW_HEIGHT))
-                .px(px(tokens::PAGE_ROW_PAD_X))
+                .h(px(tokens::SETTINGS_ROW_HEIGHT))
+                .px(px(tokens::SETTINGS_ROW_PAD_X))
                 .flex()
                 .flex_row()
                 .items_center()

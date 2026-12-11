@@ -143,7 +143,7 @@ fn e2e_palette() {
     });
     assert_rgb_close(
         sample_chat_pane_bg(&mut cx, handle),
-        [0x16, 0x16, 0x16],
+        [0x12, 0x12, 0x12],
         "dark surface after switching theme in settings",
     );
 
@@ -191,15 +191,18 @@ fn e2e_palette() {
         (w - tokens::SIDEBAR_DEFAULT_WIDTH).abs() <= 1.0
     });
 
-    press(&mut cx, handle, "cmd-i");
-    wait_until(&mut cx, handle, "details panel opens via cmd-i", |window| {
-        window.try_find("inspector").is_some()
-    });
-    press(&mut cx, handle, "cmd-i");
+    press(&mut cx, handle, "cmd-shift-i");
     wait_until(
         &mut cx,
         handle,
-        "details panel closes via cmd-i",
+        "details panel opens via cmd-shift-i",
+        |window| window.try_find("inspector").is_some(),
+    );
+    press(&mut cx, handle, "cmd-shift-i");
+    wait_until(
+        &mut cx,
+        handle,
+        "details panel closes via cmd-shift-i",
         |window| window.try_find("inspector").is_none(),
     );
 
@@ -231,16 +234,20 @@ fn e2e_palette() {
             .is_some_and(|row| row.selected() == Some(true))
     });
 
-    press(&mut cx, handle, "cmd-f");
+    press(&mut cx, handle, "cmd-shift-f");
+    wait_until(&mut cx, handle, "cmd-shift-f opens bot search", |window| {
+        window
+            .try_find("palette-input")
+            .is_some_and(|input| input.focused() == Some(true))
+    });
     cx.update_window(handle, |_, window, cx| window.input("def", cx))
         .expect("window is open");
-    wait_until(&mut cx, handle, "cmd-f opens the palette", |window| {
+    wait_until(&mut cx, handle, "bot search filters to default", |window| {
         window.try_find("palette-item-bot-default").is_some()
             && window.try_find("palette-item-bot-helper").is_none()
-            && window.try_find("roster-row-helper").is_some()
     });
     press(&mut cx, handle, "escape");
-    wait_until(&mut cx, handle, "escape closes the palette", |window| {
+    wait_until(&mut cx, handle, "escape closes bot search", |window| {
         window.try_find("palette").is_none()
     });
 

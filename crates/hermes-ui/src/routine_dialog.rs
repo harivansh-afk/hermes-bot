@@ -5,6 +5,7 @@ use hermes_core::Routine;
 
 use crate::icon::{Icon, icon};
 use crate::sidebar::{ClickHandler, elevated_round_button};
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
 pub type RoutineActionHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;

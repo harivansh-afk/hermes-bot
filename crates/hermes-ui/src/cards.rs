@@ -18,6 +18,7 @@ use gpui_kit::{
 use hermes_core::{ChecklistItem, Question, RowId, SubagentStatus};
 
 use crate::icon::{Icon, icon};
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 use crate::transcript::AnswerHandler;
 

@@ -12,6 +12,7 @@ use gpui_kit::{
 use crate::form::{ButtonKind, CardButton, card, card_button, field_editor_style, text_field};
 use crate::icon::{Icon, icon};
 use crate::sidebar::ClickHandler;
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
 pub(crate) type SubmenuToggleHandler = Rc<dyn Fn(Option<SharedString>, &mut Window, &mut App)>;

@@ -48,6 +48,7 @@ pub struct SavedPrefs {
     pub send_with_cmd_enter: bool,
     pub notifications: bool,
     pub notification_sound: bool,
+    pub zoom: f32,
 }
 
 impl Default for SavedPrefs {
@@ -61,6 +62,7 @@ impl Default for SavedPrefs {
             send_with_cmd_enter: false,
             notifications: true,
             notification_sound: true,
+            zoom: 1.0,
         }
     }
 }
@@ -132,6 +134,10 @@ impl Cache {
                 .get("notification_sound")
                 .and_then(Value::as_bool)
                 .unwrap_or(defaults.notification_sound),
+            zoom: value
+                .get("zoom")
+                .and_then(Value::as_f64)
+                .map_or(defaults.zoom, |zoom| zoom as f32),
         })
     }
 
@@ -154,6 +160,7 @@ impl Cache {
             "send_with_cmd_enter": prefs.send_with_cmd_enter,
             "notifications": prefs.notifications,
             "notification_sound": prefs.notification_sound,
+            "zoom": prefs.zoom,
         });
         if !existing_drafts.is_empty()
             && let Some(obj) = payload.as_object_mut()

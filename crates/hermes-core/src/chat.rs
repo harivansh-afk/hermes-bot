@@ -40,6 +40,7 @@ pub(crate) struct StagedAttachment {
 pub(crate) struct BotChat {
     pub(crate) id: String,
     pub(crate) title: String,
+    pub(crate) titled_by_user: bool,
     pub(crate) preview: String,
     pub(crate) last_active_unix: Option<i64>,
     pub(crate) pinned: bool,
@@ -72,6 +73,7 @@ impl BotChat {
             preview,
             last_active_unix,
             pinned: false,
+            titled_by_user: false,
             unread: false,
             running: false,
             is_bot_chat,
@@ -107,6 +109,7 @@ impl BotChat {
             preview: String::new(),
             last_active_unix: snapshot.info.last_active_at.map(|ts| ts as i64),
             pinned: false,
+            titled_by_user: false,
             unread: false,
             running: snapshot.running,
             is_bot_chat,

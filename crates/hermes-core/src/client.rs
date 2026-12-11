@@ -1299,7 +1299,11 @@ impl Client {
             titled.session_id.as_str()
         };
         for bot in &mut self.bots {
-            if let Some(chat) = bot.chats.iter_mut().find(|chat| chat.id == sid) {
+            if let Some(chat) = bot
+                .chats
+                .iter_mut()
+                .find(|chat| chat.id == sid && !chat.titled_by_user)
+            {
                 chat.title.clone_from(&titled.title);
             }
         }
@@ -1566,6 +1570,7 @@ impl Client {
         }
         if let Some(chat) = self.chat_mut(profile, session_id) {
             chat.title.clone_from(&title);
+            chat.titled_by_user = true;
         }
         self.mutate_chat(
             profile,

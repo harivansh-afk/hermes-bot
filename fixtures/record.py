@@ -737,6 +737,91 @@ SCENARIOS = {
         ],
         steps=DEFAULT_STEPS,
     ),
+    "demo": Scenario(
+        provider=[
+            Text(
+                "Here is the plan for today.\n\n"
+                "1. Review the **open pull requests**.\n"
+                "2. Run the benchmark and compare it with last week.\n"
+                "3. Write up the result.\n\n"
+                "| Task | Owner | Due | Status | Notes |\n"
+                "| --- | --- | --- | --- | --- |\n"
+                "| Review pull requests | Scout | Monday | In progress | Two are waiting on a second reviewer before they can merge |\n"
+                "| Benchmark | Scout | Tuesday | Not started | Needs the new dataset to finish uploading first |\n\n"
+                "```rust\nfn main() {\n    let greeting = \"hello from the fixture provider, on one long line that should scroll\";\n    println!(\"{greeting}\");\n}\n```\n\n"
+                "Tell me which one to start with."
+            ),
+        ]
+        + [
+            step
+            for _ in range(8)
+            for step in (
+                ToolCall("terminal", {"command": "sleep 6; echo fixture"}),
+                Text(
+                    "Done. The command printed `fixture`. "
+                    + "This reply is long enough to stream for a few seconds so the typing state stays visible. " * 6,
+                    reasoning="Run the command, read the output, then answer.",
+                    delay_per_chunk=0.03,
+                ),
+            )
+        ],
+        steps=[
+            Rpc(
+                "profiles.configure",
+                {
+                    "name": PROFILE,
+                    "ui_meta": {
+                        "hermes-bot": {
+                            "shape": "blob",
+                            "color": "black",
+                            "pinned": True,
+                            "pin_order": 0,
+                            "hidden": False,
+                            "display_name": "Spark",
+                        }
+                    },
+                    "ui_meta_expected_revisions": {"hermes-bot": 0},
+                },
+                recorded=False,
+            ),
+        ]
+        + [
+            step
+            for name, shape, color in (
+                ("dev", "star", "lemon"),
+                ("shopper", "clover", "magenta"),
+                ("school", "square", "violet"),
+                ("work", "wedge", "cyan"),
+                ("career", "teardrop", "red"),
+                ("socials", "teardrop", "blue"),
+            )
+            for step in (
+                Rpc("profiles.create", {"name": name, "clone_from": PROFILE, "description": ""}, recorded=False),
+                Rpc(
+                    "profiles.configure",
+                    {
+                        "name": name,
+                        "ui_meta": {
+                            "hermes-bot": {
+                                "shape": shape,
+                                "color": color,
+                                "pinned": False,
+                                "hidden": False,
+                                "display_name": name.capitalize(),
+                            }
+                        },
+                        "ui_meta_expected_revisions": {"hermes-bot": 0},
+                    },
+                    recorded=False,
+                ),
+            )
+        ]
+        + [
+            Submit("What is the plan for today?", "demo-1"),
+            WaitTurnEnd(),
+        ],
+        seed_on_serve=True,
+    ),
 }
 
 

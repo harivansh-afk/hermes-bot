@@ -597,13 +597,14 @@ pub fn window_options() -> WindowOptions {
             px(tokens::WINDOW_MIN_HEIGHT),
         )),
         titlebar: Some(TitlebarOptions {
-            title: Some("Hermes".into()),
+            title: Some("Hermes Bot".into()),
             appears_transparent: true,
             traffic_light_position: Some(point(
                 px(tokens::TRAFFIC_LIGHT_X),
                 px(tokens::TRAFFIC_LIGHT_Y),
             )),
         }),
+        app_owns_titlebar_drag: true,
         ..Default::default()
     }
 }
@@ -616,4 +617,12 @@ fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn titlebar_presses_reach_the_app_instead_of_appkit() {
+        assert!(super::window_options().app_owns_titlebar_drag);
+    }
 }

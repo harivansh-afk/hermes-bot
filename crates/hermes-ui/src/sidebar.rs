@@ -18,6 +18,7 @@ use crate::avatar::Avatar;
 use crate::avatar_editor::{bot_identity, bot_look};
 use crate::icon::{Icon, icon};
 use crate::motion::{RoundButton, round_button};
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
 pub type SelectBotHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;

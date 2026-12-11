@@ -19,6 +19,7 @@ use crate::avatar_editor::{
 };
 use crate::form::{card_error, field_editor_style, text_field};
 use crate::sidebar::{BotLook, ClickHandler};
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
 pub type CreateBotHandler = Rc<dyn Fn(&str, BotLook, &mut Window, &mut App)>;

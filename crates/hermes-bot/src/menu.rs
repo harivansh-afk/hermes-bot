@@ -3,10 +3,10 @@ use gpui_kit::*;
 use hermes_ui::{
     BotWindow, SettingsTab, ToggleSidebar,
     shortcuts::{
-        CloseWindow, DismissOverlay, FocusSearch, MenuSection, NewBotAction, NewChatAction,
-        NextBot, OpenPalette, OpenSettings, OpenShortcuts, PreviousBot, SelectBot1, SelectBot2,
-        SelectBot3, SelectBot4, SelectBot5, SelectBot6, SelectBot7, SelectBot8, SelectBot9,
-        ToggleDetails, key_bindings, menu_items_for,
+        CloseWindow, DismissOverlay, FocusComposer, MenuSection, NewBotAction, NewChatAction,
+        NextBot, OpenPalette, OpenSettings, OpenShortcuts, PreviousBot, ResetZoom, SearchBots,
+        SelectBot1, SelectBot2, SelectBot3, SelectBot4, SelectBot5, SelectBot6, SelectBot7,
+        SelectBot8, SelectBot9, ToggleDetails, ZoomIn, ZoomOut, key_bindings, menu_items_for,
     },
 };
 
@@ -32,7 +32,7 @@ fn bind_all_keys(cx: &mut App) {
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("cmd-m", Minimize, None),
     ];
-    bindings.extend(key_bindings());
+    bindings.extend(key_bindings(cx));
     cx.bind_keys(bindings);
 }
 
@@ -57,7 +57,15 @@ fn register_handlers(cx: &mut App) {
         });
     });
     cx.on_action(|_: &OpenShortcuts, cx| in_active_window(cx, BotWindow::open_shortcuts));
-    cx.on_action(|_: &FocusSearch, cx| in_active_window(cx, BotWindow::open_palette));
+    cx.on_action(|_: &SearchBots, cx| in_active_window(cx, BotWindow::open_palette));
+    cx.on_action(|_: &FocusComposer, cx| in_active_window(cx, BotWindow::focus_composer));
+    cx.on_action(|_: &ZoomIn, cx| {
+        in_active_window(cx, |view, window, cx| view.zoom_by(1.0, window, cx));
+    });
+    cx.on_action(|_: &ZoomOut, cx| {
+        in_active_window(cx, |view, window, cx| view.zoom_by(-1.0, window, cx));
+    });
+    cx.on_action(|_: &ResetZoom, cx| in_active_window(cx, BotWindow::reset_zoom));
     cx.on_action(|_: &PreviousBot, cx| {
         in_active_window(cx, |view, window, cx| view.step_bot(-1, window, cx));
     });
@@ -91,17 +99,17 @@ fn select_bot_at(cx: &mut App, index: usize) {
 
 fn build_menus() -> Vec<Menu> {
     let mut app_items = vec![
-        MenuItem::action("About Hermes", About),
+        MenuItem::action("About Hermes Bot", About),
         MenuItem::separator(),
     ];
     app_items.extend(menu_items_for(MenuSection::App));
     app_items.extend([
         MenuItem::separator(),
-        MenuItem::action("Hide Hermes", Hide),
+        MenuItem::action("Hide Hermes Bot", Hide),
         MenuItem::action("Hide Others", HideOthers),
         MenuItem::action("Show All", ShowAll),
         MenuItem::separator(),
-        MenuItem::action("Quit Hermes", Quit),
+        MenuItem::action("Quit Hermes Bot", Quit),
     ]);
 
     let file_items = menu_items_for(MenuSection::File);
@@ -131,7 +139,7 @@ fn build_menus() -> Vec<Menu> {
     let help_items = menu_items_for(MenuSection::Help);
 
     vec![
-        Menu::new("Hermes").items(app_items),
+        Menu::new("Hermes Bot").items(app_items),
         Menu::new("File").items(file_items),
         Menu::new("Edit").items(edit_items),
         Menu::new("View").items(view_items),
@@ -180,7 +188,15 @@ mod tests {
             let names: Vec<&str> = menus.iter().map(|m| m.name.as_ref()).collect();
             assert_eq!(
                 names,
-                ["Hermes", "File", "Edit", "View", "Bot", "Window", "Help"]
+                [
+                    "Hermes Bot",
+                    "File",
+                    "Edit",
+                    "View",
+                    "Bot",
+                    "Window",
+                    "Help"
+                ]
             );
 
             let mut menu_actions = HashSet::new();
