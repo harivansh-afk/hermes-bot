@@ -41,6 +41,10 @@ actions!(
         ResetZoom,
         DismissOverlay,
         CloseWindow,
+        PageUp,
+        PageDown,
+        ScrollToTop,
+        ScrollToBottom,
     ]
 );
 
@@ -105,6 +109,10 @@ pub enum ShortcutId {
     ZoomOut,
     ResetZoom,
     CloseWindow,
+    PageUp,
+    PageDown,
+    ScrollToTop,
+    ScrollToBottom,
 }
 
 impl ShortcutId {
@@ -127,15 +135,11 @@ impl ShortcutId {
             Self::ZoomOut => "zoom-out",
             Self::ResetZoom => "reset-zoom",
             Self::CloseWindow => "close-window",
+            Self::PageUp => "page-up",
+            Self::PageDown => "page-down",
+            Self::ScrollToTop => "scroll-to-top",
+            Self::ScrollToBottom => "scroll-to-bottom",
         }
-    }
-
-    pub fn display_keys(self) -> String {
-        SHORTCUTS
-            .iter()
-            .find(|row| row.id == self)
-            .map(|row| row.display_keys.concat())
-            .unwrap_or_default()
     }
 }
 
@@ -146,9 +150,8 @@ pub struct ShortcutRow {
     pub label: &'static str,
     pub display_keys: &'static [&'static str],
     pub keystrokes: &'static [&'static str],
-    pub menu_section: MenuSection,
-    pub menu_label: &'static str,
-    pub override_input: bool,
+    pub menu: Option<(MenuSection, &'static str)>,
+    pub input_context: Option<&'static str>,
     pub global_context: bool,
 }
 
@@ -166,16 +169,15 @@ const fn row(
         label,
         display_keys,
         keystrokes,
-        menu_section: menu.0,
-        menu_label: menu.1,
-        override_input: false,
+        menu: Some(menu),
+        input_context: None,
         global_context: false,
     }
 }
 
 const fn over_input(row: ShortcutRow) -> ShortcutRow {
     ShortcutRow {
-        override_input: true,
+        input_context: Some("BotWindow && Input"),
         ..row
     }
 }
@@ -184,6 +186,24 @@ const fn global(row: ShortcutRow) -> ShortcutRow {
     ShortcutRow {
         global_context: true,
         ..row
+    }
+}
+
+const fn scroll(
+    id: ShortcutId,
+    label: &'static str,
+    display_keys: &'static [&'static str],
+    keystrokes: &'static [&'static str],
+) -> ShortcutRow {
+    ShortcutRow {
+        id,
+        group: ShortcutGroup::Chat,
+        label,
+        display_keys,
+        keystrokes,
+        menu: None,
+        input_context: Some("ComposerOneLine > Input"),
+        global_context: false,
     }
 }
 
@@ -244,6 +264,20 @@ pub const SHORTCUTS: &[ShortcutRow] = &[
         &["cmd-i"],
         (MenuSection::Edit, "Focus Chat Box"),
     )),
+    scroll(ShortcutId::PageUp, "Page up", &["⇞"], &["pageup"]),
+    scroll(ShortcutId::PageDown, "Page down", &["⇟"], &["pagedown"]),
+    scroll(
+        ShortcutId::ScrollToTop,
+        "Top of chat",
+        &["⌘", "↑"],
+        &["home", "cmd-up"],
+    ),
+    scroll(
+        ShortcutId::ScrollToBottom,
+        "Bottom of chat",
+        &["⌘", "↓"],
+        &["end", "cmd-down"],
+    ),
     row(
         ShortcutId::SelectBotRange,
         ShortcutGroup::Navigation,
@@ -347,6 +381,10 @@ pub fn action_for(id: ShortcutId, slot: usize) -> Box<dyn Action> {
         ShortcutId::ZoomOut => Box::new(ZoomOut),
         ShortcutId::ResetZoom => Box::new(ResetZoom),
         ShortcutId::CloseWindow => Box::new(CloseWindow),
+        ShortcutId::PageUp => Box::new(PageUp),
+        ShortcutId::PageDown => Box::new(PageDown),
+        ShortcutId::ScrollToTop => Box::new(ScrollToTop),
+        ShortcutId::ScrollToBottom => Box::new(ScrollToBottom),
     }
 }
 
@@ -368,9 +406,6 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     let window_context = KeyBindingContextPredicate::parse("BotWindow")
         .ok()
         .map(Rc::new);
-    let input_context = KeyBindingContextPredicate::parse("BotWindow && Input")
-        .ok()
-        .map(Rc::new);
     let mut bindings = Vec::new();
     for row in SHORTCUTS {
         let mut contexts = vec![if row.global_context {
@@ -378,8 +413,8 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
         } else {
             window_context.clone()
         }];
-        if row.override_input {
-            contexts.push(input_context.clone());
+        if let Some(input) = row.input_context {
+            contexts.push(KeyBindingContextPredicate::parse(input).ok().map(Rc::new));
         }
         for (slot, keystroke) in row.keystrokes.iter().enumerate() {
             for context in &contexts {
@@ -413,18 +448,16 @@ fn boxed_menu_item(name: impl Into<SharedString>, action: Box<dyn Action>) -> Me
 pub fn menu_items_for(section: MenuSection) -> Vec<MenuItem> {
     let mut items = Vec::new();
     for row in SHORTCUTS {
-        if row.menu_section != section {
+        let Some((_, label)) = row.menu.filter(|(menu, _)| *menu == section) else {
             continue;
-        }
+        };
         if row.id == ShortcutId::SelectBotRange {
             let sub_items: Vec<MenuItem> = (0..row.keystrokes.len())
                 .map(|slot| boxed_menu_item(format!("Bot {}", slot + 1), select_bot_action(slot)))
                 .collect();
-            items.push(MenuItem::submenu(
-                Menu::new(row.menu_label).items(sub_items),
-            ));
+            items.push(MenuItem::submenu(Menu::new(label).items(sub_items)));
         } else {
-            items.push(boxed_menu_item(row.menu_label, action_for(row.id, 0)));
+            items.push(boxed_menu_item(label, action_for(row.id, 0)));
         }
     }
     items

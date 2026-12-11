@@ -5,8 +5,8 @@ use crate::motion::{
 };
 use crate::path::{contains, controls, mapped};
 use crate::shades;
-use crate::shape::{ShapeSpec, shape_spec};
-use crate::spring::{CriticallyDampedSpring, GazeTracker, normalize_pointer_offset};
+use crate::shape::{Character, ShapeSpec, shape_spec};
+use crate::spring::{CriticallyDampedSpring, GazeTracker, SPRING_OMEGA, normalize_pointer_offset};
 use crate::types::{
     BLEED, Extras, Eye, EyeExpression, Identity, Outline, Poke, Pose, Shades, State, Vec2,
 };
@@ -31,6 +31,8 @@ const EYE_GAP_SPREAD: f32 = 0.18;
 const REST_SLANT: f32 = -0.16;
 const LOOK_LIMIT: f32 = 0.34;
 const ATTEND_TURN_KEEP: f32 = 0.25;
+const ATTEND_OMEGA: f32 = 19.5;
+const BOUNDS_SAMPLES: usize = 16;
 const PERSPECTIVE_FOCAL: f32 = 3.15;
 const JACOBIAN_STEP: f32 = 1e-3;
 const SAD_TILT_RAD: f32 = 28.0 * PI / 180.0;
@@ -108,9 +110,9 @@ impl BodySprings {
         Self(Self::channels(frame).map(CriticallyDampedSpring::new))
     }
 
-    fn step(&mut self, target: &MotionFrame, dt: f32) {
+    fn step(&mut self, target: &MotionFrame, dt: f32, omega: f32) {
         for (spring, goal) in self.0.iter_mut().zip(Self::channels(target)) {
-            spring.step(goal, dt);
+            spring.step(goal, dt, omega);
         }
     }
 
@@ -247,7 +249,12 @@ impl AvatarRig {
             }
         }
         let target = self.target();
-        self.springs.step(&target, dt);
+        let omega = if self.attending {
+            ATTEND_OMEGA
+        } else {
+            SPRING_OMEGA
+        };
+        self.springs.step(&target, dt, omega);
         self.lid = target.lid;
         self.advance_swap(target.expression, dt);
     }
@@ -334,6 +341,40 @@ fn apply_poke(frame: &mut MotionFrame, delta: PokeDelta) {
     frame.gaze_y += delta.dgaze_y;
 }
 
+pub(crate) fn rest_centring(outline: &Outline, character: Character) -> Vec2 {
+    let rest = turn(&MotionFrame::REST, character, Vec2::ZERO);
+    let body = mapped(outline, |p| transform_point(p, &rest));
+    let mut from = body.start;
+    let (mut lo, mut hi) = (from, from);
+    for seg in &body.segments {
+        for i in 1..=BOUNDS_SAMPLES {
+            let u = i as f32 / BOUNDS_SAMPLES as f32;
+            let (a, b, c) = (
+                from.lerp(seg.c1, u),
+                seg.c1.lerp(seg.c2, u),
+                seg.c2.lerp(seg.to, u),
+            );
+            let p = a.lerp(b, u).lerp(b.lerp(c, u), u);
+            lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
+            hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
+        }
+        from = seg.to;
+    }
+    CENTER - (lo + hi) * 0.5
+}
+
+fn turn(frame: &MotionFrame, character: Character, pointer: Vec2) -> MotionFrame {
+    let rest = 1.0 - frame.face.clamp(0.0, 1.0);
+    MotionFrame {
+        roll: frame.roll - character.rest_roll_deg.to_radians() * rest,
+        yaw_deg: (frame.yaw_deg + REST_YAW_DEG * rest + pointer.x * MAX_YAW_DEG)
+            .clamp(-MAX_YAW_DEG, MAX_YAW_DEG),
+        pitch_deg: (frame.pitch_deg + REST_PITCH_DEG * rest - pointer.y * MAX_PITCH_DEG)
+            .clamp(-MAX_PITCH_DEG, MAX_PITCH_DEG),
+        ..*frame
+    }
+}
+
 fn build_pose(identity: Identity, frame: &MotionFrame, pointer: Vec2) -> Pose {
     let spec = shape_spec(identity.shape);
     let character = spec.character;
@@ -344,16 +385,13 @@ fn build_pose(identity: Identity, frame: &MotionFrame, pointer: Vec2) -> Pose {
         (false, true) => HORNS_FIT,
         (false, false) => (1.0, 0.0),
     };
+    let turned = turn(frame, character, pointer);
     let posed = MotionFrame {
-        sx: frame.sx * fit,
-        sy: frame.sy * fit,
-        ty: frame.ty + drop,
-        roll: frame.roll - character.rest_roll_deg.to_radians() * rest,
-        yaw_deg: (frame.yaw_deg + REST_YAW_DEG * rest + pointer.x * MAX_YAW_DEG)
-            .clamp(-MAX_YAW_DEG, MAX_YAW_DEG),
-        pitch_deg: (frame.pitch_deg + REST_PITCH_DEG * rest - pointer.y * MAX_PITCH_DEG)
-            .clamp(-MAX_PITCH_DEG, MAX_PITCH_DEG),
-        ..*frame
+        sx: turned.sx * fit,
+        sy: turned.sy * fit,
+        tx: turned.tx + spec.centring.x * fit,
+        ty: turned.ty + spec.centring.y * fit + drop,
+        ..turned
     };
     let look = Vec2::new(
         (character.rest_look.x * rest + frame.gaze_x + pointer.x * MAX_EYE_SHIFT_X / spec.size)
@@ -791,7 +829,7 @@ mod tests {
     }
 
     #[test]
-    fn attending_turns_upright_within_150_ms_with_centred_larger_eyes() {
+    fn attending_turns_upright_over_350_ms_with_centred_larger_eyes() {
         let id = Identity {
             extras: Extras::default(),
             shape: Shape::Clover,
@@ -807,16 +845,20 @@ mod tests {
         );
         rig.set_attending(true);
         let mut prev = rest_tilt;
-        for step in 1..=36 {
+        for step in 1..=42 {
             rig.advance(1.0 / 120.0);
             let tilt = rig.pose().eyes[0].tilt;
             assert!(tilt >= prev - 1e-4 && tilt <= 1e-3, "{prev} -> {tilt}");
             if step == 18 {
-                assert!(tilt > 0.2 * rest_tilt, "turn at 150 ms only reached {tilt}");
+                let turned = 1.0 - tilt / rest_tilt;
+                assert!(
+                    (0.7..=0.8).contains(&turned),
+                    "turn at 150 ms reached {turned} of the way"
+                );
             }
             prev = tilt;
         }
-        assert!(prev.abs() < 0.03, "upright after 0.3 s, got {prev}");
+        assert!(prev.abs() < 0.03, "upright after 0.35 s, got {prev}");
         let attended = rig.pose();
         let look = face(&attended);
         assert!(
@@ -830,10 +872,14 @@ mod tests {
             "attending eyes grow {grown} times in area"
         );
         rig.set_attending(false);
-        for _ in 0..36 {
+        for _ in 0..18 {
             rig.advance(1.0 / 120.0);
         }
-        assert!((rig.pose().eyes[0].tilt - rest_tilt).abs() < 0.03 * rest_tilt.abs());
+        let back = rig.pose().eyes[0].tilt / rest_tilt;
+        assert!(
+            (0.85..=1.05).contains(&back),
+            "leaving is {back} of the way back at 150 ms"
+        );
     }
 
     #[test]
@@ -1082,7 +1128,7 @@ mod tests {
             let mut prev = start;
             let increasing = target > start;
             for _ in 0..180 {
-                let cur = spring.step(target, 1.0 / 120.0);
+                let cur = spring.step(target, 1.0 / 120.0, SPRING_OMEGA);
                 if increasing {
                     assert!(cur >= prev - 1e-6 && cur <= target + 1e-6);
                 } else {
@@ -1257,6 +1303,32 @@ mod tests {
     }
 
     #[test]
+    fn rest_pose_ink_is_centred_in_its_box_at_every_size() {
+        for &shape in &Shape::ALL {
+            let id = Identity {
+                extras: Extras::default(),
+                shape,
+                color: Color::Lemon,
+                seed: 0,
+            };
+            let ink = sample_outline_polygon(&still(id).body, 16);
+            let (lo, hi) = ink.iter().fold((CENTER, CENTER), |(lo, hi), p| {
+                (
+                    Vec2::new(lo.x.min(p.x), lo.y.min(p.y)),
+                    Vec2::new(hi.x.max(p.x), hi.y.max(p.y)),
+                )
+            });
+            for size in [36.0, 40.0, 60.0, 112.0] {
+                let off = ((lo + hi) * 0.5 - CENTER) * (size * BLEED);
+                assert!(
+                    off.x.abs() <= 0.5 && off.y.abs() <= 0.5,
+                    "{shape:?} rest ink is {off:?} px off centre at {size} px"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn picker_eyes_stay_in_the_measured_band() {
         for &shape in &Shape::PICKER {
             let id = Identity {
@@ -1348,6 +1420,55 @@ mod tests {
         let pose = rig.pose();
         let (_, body) = area_and_centroid(&sample_outline_polygon(&pose.body, 8));
         ((pose.eyes[0].center + pose.eyes[1].center) * 0.5 - body) * BLEED
+    }
+
+    fn eye_progress(rig: &mut AvatarRig) -> Vec<f32> {
+        let from = eye_shift(rig).x;
+        let curve: Vec<f32> = (0..72)
+            .map(|_| {
+                rig.advance(1.0 / 120.0);
+                eye_shift(rig).x
+            })
+            .collect();
+        let to = curve[71];
+        curve.iter().map(|x| (x - from) / (to - from)).collect()
+    }
+
+    #[test]
+    fn attending_eyes_ease_in_and_across_over_350_ms_and_leave_within_150_ms() {
+        let id = Identity {
+            extras: Extras::default(),
+            shape: Shape::Blob,
+            color: Color::Black,
+            seed: 9,
+        };
+        let mut rig = AvatarRig::new(id);
+        rig.set_pointer(Vec2::new(-0.3, 0.0));
+        rig.set_attending(true);
+        let enter = eye_progress(&mut rig);
+        rig.set_pointer(Vec2::new(0.3, 0.0));
+        let jump = eye_progress(&mut rig);
+        rig.set_attending(false);
+        let leave = eye_progress(&mut rig);
+        for (name, curve, overshoot) in [("enter", &enter, 0.01), ("gaze jump", &jump, 0.05)] {
+            assert!(
+                (0.7..=0.8).contains(&curve[17]),
+                "{name} is {} of the way at 150 ms",
+                curve[17]
+            );
+            assert!(
+                curve.iter().all(|p| *p <= 1.0 + overshoot),
+                "{name} overshoots"
+            );
+            assert!(
+                curve[41..].iter().all(|p| (p - 1.0).abs() <= 0.02),
+                "{name} still moving after 350 ms"
+            );
+        }
+        assert!(
+            leave[17..].iter().all(|p| (p - 1.0).abs() <= 0.05),
+            "leaving still moving after 150 ms"
+        );
     }
 
     #[test]

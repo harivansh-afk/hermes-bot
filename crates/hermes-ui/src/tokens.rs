@@ -71,6 +71,7 @@ pub struct Palette {
     pub bg_sidebar: u32,
     pub bg_elevated: u32,
     pub bg_elevated_hover: u32,
+    pub bg_row_hover: u32,
     pub bg_code: u32,
     pub bg_scrim: u32,
     pub bg_hover: u32,
@@ -129,6 +130,7 @@ pub const LIGHT: Palette = Palette {
     bg_sidebar: 0xf5f5f5,
     bg_elevated: 0xffffff,
     bg_elevated_hover: 0xf1f1f1,
+    bg_row_hover: 0xfbfbfb,
     bg_code: 0xfafafa,
     bg_scrim: 0x00000080,
     bg_hover: 0x1c1c1c0f,
@@ -179,8 +181,9 @@ pub const DARK: Palette = Palette {
     bg_sidebar: 0x0e0e0e,
     bg_elevated: 0x1f1f1f,
     bg_elevated_hover: 0x2c2c2c,
+    bg_row_hover: 0x1b1b1b,
     bg_code: 0x161616,
-    bg_scrim: 0x000000b2,
+    bg_scrim: 0x000000a6,
     bg_hover: 0xf5f5f50f,
     bg_active: 0xf5f5f514,
     bg_primary: 0xf5f5f5,
@@ -487,7 +490,6 @@ pub const DETAILS_LABEL_PAD_X: f32 = 12.0;
 pub const DETAILS_LABEL_GAP: f32 = 10.0;
 pub const DETAILS_SECTION_GAP: f32 = 20.0;
 pub const DETAILS_CARD_PAD: f32 = 5.0;
-pub const DETAILS_CARD_RADIUS: f32 = 12.0;
 pub const DETAILS_ROW_HEIGHT: f32 = 36.0;
 pub const DETAILS_ROW_HEIGHT_TWO_LINE: f32 = 52.0;
 pub const DETAILS_ROW_PAD_X: f32 = 12.0;
@@ -522,6 +524,7 @@ pub const TRANSCRIPT_END_GAP: f32 = 16.0;
 pub const TRANSCRIPT_TOP_FADE: f32 = 60.0;
 pub const TRANSCRIPT_SAME_SENDER_GAP: f32 = 4.0;
 pub const TRANSCRIPT_OVERDRAW: f32 = 200.0;
+pub const TRANSCRIPT_PAGE_OVERLAP: f32 = 40.0;
 pub const MARKDOWN_HEADINGS: [(f32, f32); 3] = [(17.0, 24.0), (15.0, 22.0), (14.0, 20.0)];
 pub const MARKDOWN_PARAGRAPH_GAP_REMS: f32 = 0.625;
 
@@ -617,6 +620,14 @@ pub const RADIUS_OVERLAY: f32 = 16.0;
 pub const RADIUS_BUBBLE: f32 = 18.0;
 pub const RADIUS_COMPOSER_COLLAPSED: f32 = 22.0;
 pub const RADIUS_COMPOSER_WRAPPED: f32 = 20.0;
+pub const RADIUS_SETTINGS: f32 = 24.0;
+pub const RADIUS_SETTINGS_CARD: f32 = 24.0;
+pub const RADIUS_NAV_ROW: f32 = 8.0;
+pub const RADIUS_CONTROL: f32 = 8.0;
+pub const RADIUS_KEYCAP: f32 = 4.0;
+pub const RADIUS_PALETTE: f32 = 24.0;
+pub const RADIUS_PALETTE_ROW: f32 = 14.0;
+pub const RADIUS_CARD: f32 = 12.0;
 
 pub const BORDER_HAIRLINE: f32 = 0.5;
 pub const BORDER_CONTROL: f32 = 1.0;
@@ -949,7 +960,6 @@ pub const PALETTE_ROW_HEIGHT: f32 = 48.0;
 pub const PALETTE_ROW_SPACING: f32 = 2.0;
 pub const PALETTE_ROW_PAD_X: f32 = 8.0;
 pub const PALETTE_ROW_GAP: f32 = 8.0;
-pub const PALETTE_ROW_RADIUS: f32 = 12.0;
 pub const PALETTE_LEADING_SLOT: f32 = 32.0;
 pub const PALETTE_ICON_SIZE: f32 = 14.0;
 pub const PALETTE_TITLE_LINE_HEIGHT: f32 = 18.0;
@@ -990,7 +1000,6 @@ pub const SETTINGS_TITLE_LINE_HEIGHT: f32 = 26.0;
 pub const SETTINGS_TITLE_GAP: f32 = 29.0;
 pub const SETTINGS_SECTION_GAP: f32 = 23.0;
 pub const SETTINGS_LABEL_GAP: f32 = 13.0;
-pub const SETTINGS_CARD_RADIUS: f32 = 12.0;
 pub const SETTINGS_ROW_HEIGHT: f32 = 60.0;
 pub const SETTINGS_ROW_PAD_X: f32 = 15.0;
 pub const SETTINGS_CONTROL_HEIGHT: f32 = 32.0;
@@ -1002,9 +1011,8 @@ pub const SETTINGS_DROPDOWN_PAD_LEFT: f32 = 8.0;
 pub const SETTINGS_DROPDOWN_PAD_RIGHT: f32 = 5.0;
 pub const SETTINGS_DROPDOWN_GAP: f32 = 4.0;
 pub const SETTINGS_DROPDOWN_CHEVRON: f32 = 12.0;
-pub const SETTINGS_KEYCAP_SIZE: f32 = 20.0;
-pub const SETTINGS_KEYCAP_RADIUS: f32 = 5.0;
-pub const SETTINGS_KEYCAP_GAP: f32 = 4.0;
+pub const KEYCAP_SIZE: f32 = 20.0;
+pub const KEYCAP_GAP: f32 = 4.0;
 
 pub const BANNER_RETRY_HEIGHT: f32 = 22.0;
 pub const BANNER_RETRY_PAD_X: f32 = 8.0;
@@ -1078,30 +1086,40 @@ pub const SECTION_HEADER_GAP: f32 = 4.0;
 
 pub const DIALOG_WIDTH: f32 = 440.0;
 pub const RADIUS_DIALOG: f32 = 20.0;
-pub const DIALOG_HEADER_HEIGHT: f32 = 52.0;
 pub const DIALOG_PAD_X: f32 = 16.0;
+pub const DIALOG_PAD_TOP: f32 = 20.0;
+pub const DIALOG_PAD_BOTTOM: f32 = 15.0;
+pub const DIALOG_TITLE_HEIGHT: f32 = 25.0;
+pub const DIALOG_TITLE_SIZE: f32 = 17.0;
 pub const DIALOG_CLOSE_SIZE: f32 = 32.0;
-pub const DIALOG_CLOSE_INSET: f32 = 10.0;
-pub const DIALOG_FOOTER_PAD: f32 = 12.0;
-pub const DIALOG_BUTTON_HEIGHT: f32 = 32.0;
-pub const DIALOG_PRIMARY_WIDTH: f32 = 68.0;
-pub const DIALOG_SECONDARY_WIDTH: f32 = 71.0;
+pub const DIALOG_CLOSE_TOP: f32 = -4.0;
 pub const DIALOG_PREVIEW_SIZE: f32 = 112.0;
-pub const DIALOG_PREVIEW_PAD_TOP: f32 = 8.0;
-pub const DIALOG_FIELD_GAP: f32 = 8.0;
+pub const DIALOG_PREVIEW_GAP: f32 = 19.0;
+pub const DIALOG_LABEL_INSET: f32 = 16.0;
+pub const DIALOG_LABEL_GAP: f32 = 5.0;
 pub const DIALOG_FIELD_HEIGHT: f32 = 36.0;
-pub const DIALOG_SHAPES_GAP: f32 = 21.0;
-pub const DIALOG_COLORS_GAP: f32 = 25.0;
-pub const DIALOG_EXTRAS_GAP: f32 = 20.0;
-pub const DIALOG_FOOTER_GAP: f32 = 25.0;
+pub const DIALOG_FIELD_PAD_X: f32 = 16.0;
+pub const DIALOG_FIELD_GAP: f32 = 13.0;
+pub const DIALOG_AVATAR_LABEL_GAP: f32 = 6.0;
+pub const DIALOG_AVATAR_CARD_HEIGHT: f32 = 186.0;
+pub const DIALOG_AVATAR_CARD_PAD_X: f32 = 16.0;
+pub const DIALOG_AVATAR_CARD_PAD_TOP: f32 = 12.0;
+pub const DIALOG_SHAPE_ROW_GAP: f32 = 8.0;
+pub const DIALOG_HAIRLINE_GAP_ABOVE: f32 = 15.0;
+pub const DIALOG_HAIRLINE_GAP_BELOW: f32 = 13.0;
+pub const DIALOG_FOOTER_GAP: f32 = 21.0;
+pub const DIALOG_BUTTON_WIDTH: f32 = 200.0;
+pub const DIALOG_BUTTON_HEIGHT: f32 = 33.0;
+pub const RADIUS_DIALOG_FIELD: f32 = 12.0;
+pub const DIALOG_EXTRAS_GAP: f32 = 12.0;
 pub const EXTRA_CHIP_HEIGHT: f32 = 28.0;
 pub const EXTRA_CHIP_PAD_X: f32 = 12.0;
 pub const EXTRA_CHIP_GAP: f32 = 6.0;
 pub const PICKER_SHAPE_CELL: f32 = 48.0;
-pub const PICKER_SHAPE_PITCH: f32 = 56.0;
+pub const PICKER_SHAPE_GAP: f32 = 20.0 / 3.0;
 pub const PICKER_SHAPE_AVATAR: f32 = 36.0;
-pub const PICKER_COLOR_CELL: f32 = 32.0;
-pub const PICKER_COLOR_PITCH: f32 = 40.0;
-pub const PICKER_COLOR_SWATCH: f32 = 24.0;
+pub const PICKER_COLOR_CELL: f32 = 28.0;
+pub const PICKER_COLOR_GAP: f32 = 40.0 / 11.0;
+pub const PICKER_COLOR_SWATCH: f32 = 22.0;
 pub const PICKER_RING_WIDTH: f32 = 1.5;
 pub const PICKER_HALO_SCALE: f32 = 1.22;

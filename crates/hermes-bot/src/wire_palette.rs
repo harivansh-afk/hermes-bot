@@ -346,6 +346,7 @@ mod tests {
             look_color: String::new(),
             look_extras: Vec::new(),
             hidden: false,
+            bot_chat_id: None,
         }
     }
 

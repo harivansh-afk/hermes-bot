@@ -349,7 +349,7 @@ fn tooltip_bubble(
         .py(px(tokens::TOOLTIP_PAD_Y))
         .rounded(px(tokens::RADIUS_SM))
         .bg(rgb(palette.bg_elevated))
-        .border(px(tokens::BORDER_CONTROL))
+        .border(px(tokens::BORDER_HAIRLINE))
         .border_color(rgba(palette.border_secondary))
         .shadow(tokens::inline_shadows(palette))
         .text_size(px(tokens::FONT_SIZE_XS))
@@ -865,11 +865,13 @@ fn pinned_tile(
     let hovered = hover_flag(format!("pinned-hover-{}", bot.profile), window, cx);
     let show_card = *hovered.read(cx) && !cx.has_active_drag();
     let attend = props.avatars.attend(&bot.profile);
+    let group = SharedString::from(format!("roster-row-{}", bot.profile));
     let track = track_hover(hovered);
 
     div()
-        .id(SharedString::from(format!("roster-row-{}", bot.profile)))
+        .id(group.clone())
         .test_support()
+        .group(group.clone())
         .role(Role::ListItem)
         .aria_label(row_label(bot))
         .aria_selected(selected)
@@ -886,7 +888,7 @@ fn pinned_tile(
         .gap(px(tokens::PINNED_NAME_GAP))
         .cursor_pointer()
         .when(selected, |d| d.bg(rgb(palette.bg_elevated)))
-        .when(!selected, |d| d.hover(|s| s.bg(rgb(palette.bg_elevated))))
+        .when(!selected, |d| d.hover(|s| s.bg(rgb(palette.bg_row_hover))))
         .on_hover(move |hovered, window, cx| {
             attend(hovered, window, cx);
             track(hovered, window, cx);
@@ -937,7 +939,7 @@ fn pinned_tile(
                     tokens::PINNED_AVATAR_PAINT,
                 ))
                 .when(bot.is_default, |d| {
-                    d.child(star_badge(StarSize::Tile, palette))
+                    d.child(star_badge(StarSize::Tile, palette, selected, group.clone()))
                 })
                 .when_some(attention_color, |d, color| {
                     d.child(
@@ -1312,7 +1314,7 @@ fn chat_subrow(
             .gap(px(tokens::CHAT_SUBROW_GAP))
             .cursor_pointer()
             .when(selected, |d| d.bg(rgb(palette.bg_elevated)))
-            .when(!selected, |d| d.hover(|s| s.bg(rgb(palette.bg_elevated))))
+            .when(!selected, |d| d.hover(|s| s.bg(rgb(palette.bg_row_hover))))
             .on_click(move |_, window, cx| on_select(&profile_click, &sid_click, window, cx))
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 cx.stop_propagation();
@@ -1406,7 +1408,7 @@ fn new_chat_row(
         .items_center()
         .gap(px(tokens::CHAT_SUBROW_GAP))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(palette.bg_elevated)))
+        .hover(|s| s.bg(rgb(palette.bg_row_hover)))
         .child(icon(
             Icon::Plus,
             tokens::SECTION_CHEVRON_SIZE,
@@ -1558,7 +1560,7 @@ fn section_label_row(
         .items_center()
         .gap(px(tokens::SECTION_HEADER_GAP))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(palette.bg_elevated)))
+        .hover(|s| s.bg(rgb(palette.bg_row_hover)))
         .child(icon(
             chevron,
             tokens::SECTION_CHEVRON_SIZE,
@@ -1604,7 +1606,7 @@ fn hidden_bot_row(
         .flex_row()
         .items_center()
         .gap(px(tokens::ROSTER_ROW_GAP))
-        .hover(|s| s.bg(rgb(palette.bg_elevated)))
+        .hover(|s| s.bg(rgb(palette.bg_row_hover)))
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             cx.stop_propagation();
             on_ctx(bot_ctx.clone(), event.position, window, cx);
@@ -1753,7 +1755,7 @@ fn rail_item(
                 .justify_center()
                 .when(selected, |d| d.bg(rgb(palette.bg_elevated)))
                 .when(!selected, |d| {
-                    d.group_hover(group, |s| s.bg(rgb(palette.bg_elevated)))
+                    d.group_hover(group.clone(), |s| s.bg(rgb(palette.bg_row_hover)))
                 })
                 .child(
                     div()
@@ -1769,7 +1771,7 @@ fn rail_item(
                             tokens::ROSTER_AVATAR_PAINT,
                         ))
                         .when(bot.is_default, |d| {
-                            d.child(star_badge(StarSize::Row, palette))
+                            d.child(star_badge(StarSize::Row, palette, selected, group.clone()))
                         })
                         .when_some(attention_color, |d, color| {
                             d.child(
@@ -2241,7 +2243,7 @@ fn roster_row(
                 .gap(px(tokens::ROSTER_ROW_GAP))
                 .when(selected, |d| d.bg(rgb(palette.bg_elevated)))
                 .when(!selected, |d| {
-                    d.group_hover(group, |s| s.bg(rgb(palette.bg_elevated)))
+                    d.group_hover(group.clone(), |s| s.bg(rgb(palette.bg_row_hover)))
                 })
                 .child(
                     div()
@@ -2257,7 +2259,7 @@ fn roster_row(
                             tokens::ROSTER_AVATAR_PAINT,
                         ))
                         .when(bot.is_default, |d| {
-                            d.child(star_badge(StarSize::Row, palette))
+                            d.child(star_badge(StarSize::Row, palette, selected, group.clone()))
                         }),
                 )
                 .child(
@@ -2327,26 +2329,45 @@ enum StarSize {
     Row,
 }
 
-fn star_badge(size: StarSize, palette: Palette) -> impl IntoElement {
+fn star_badge(
+    size: StarSize,
+    palette: Palette,
+    selected: bool,
+    group: SharedString,
+) -> impl IntoElement {
+    let ring = |color: u32| {
+        vec![BoxShadow {
+            color: rgb(color).into(),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(tokens::STAR_BADGE_RING),
+            inset: false,
+        }]
+    };
+    let surface = if selected {
+        palette.bg_elevated
+    } else {
+        palette.bg_sidebar
+    };
     let (disc, glyph) = match size {
         StarSize::Tile => (tokens::STAR_BADGE_DISC, tokens::STAR_BADGE_GLYPH),
         StarSize::Row => (tokens::STAR_BADGE_DISC_ROW, tokens::STAR_BADGE_GLYPH_ROW),
     };
-    let outer = disc + tokens::STAR_BADGE_RING * 2.0;
-    let inset = tokens::STAR_BADGE_OVERHANG + tokens::STAR_BADGE_RING;
     div()
         .id("roster-star-badge")
         .test_support()
         .role(Role::Image)
         .aria_label("Default Bot")
         .absolute()
-        .bottom(px(-inset))
-        .right(px(-inset))
-        .w(px(outer))
-        .h(px(outer))
+        .bottom(px(-tokens::STAR_BADGE_OVERHANG))
+        .right(px(-tokens::STAR_BADGE_OVERHANG))
+        .w(px(disc))
+        .h(px(disc))
         .rounded_full()
-        .border(px(tokens::STAR_BADGE_RING))
-        .border_color(rgb(palette.bg_sidebar))
+        .shadow(ring(surface))
+        .when(!selected, |d| {
+            d.group_hover(group, move |s| s.shadow(ring(palette.bg_row_hover)))
+        })
         .bg(rgb(palette.warn_primary))
         .flex()
         .items_center()

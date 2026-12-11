@@ -212,7 +212,7 @@ mod tests {
                     let expected_action = action_for(row.id, slot);
                     let expected_type = expected_action.as_any().type_id();
                     assert!(
-                        menu_actions.contains(&expected_type),
+                        row.menu.is_none() || menu_actions.contains(&expected_type),
                         "shortcut row {:?} ({expected_key}) is missing a menu item",
                         row.id
                     );

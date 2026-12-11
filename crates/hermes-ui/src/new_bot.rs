@@ -37,6 +37,7 @@ pub(crate) struct NewBot {
     look: Look,
     rig: Rc<RefCell<AvatarRig>>,
     preview: AnyView,
+    preview_zoom: f32,
     refusal: Option<Refusal>,
     pending: bool,
     open: bool,
@@ -74,7 +75,6 @@ impl NewBot {
             on_exited,
         } = config;
         let name = text_field("Name", NAME_PLACEHOLDER, appearance, window, cx);
-        name.update(cx, |state, cx| state.set_text_align(TextAlign::Center, cx));
         let subscription = cx.subscribe_in(&name, window, Self::on_input_event);
         let focus = name.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
@@ -91,6 +91,7 @@ impl NewBot {
             look,
             rig,
             preview,
+            preview_zoom: tokens::zoom(),
             refusal: None,
             pending,
             open: true,
@@ -185,6 +186,7 @@ impl NewBot {
     }
 
     fn rebuild_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview_zoom = tokens::zoom();
         self.preview = Avatar::animated(
             self.rig.clone(),
             px(tokens::DIALOG_PREVIEW_SIZE),
@@ -210,6 +212,9 @@ impl NewBot {
 
 impl Render for NewBot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.preview_zoom != tokens::zoom() {
+            self.rebuild_preview(cx);
+        }
         let policy = if self.open {
             Transition::new(tokens::DURATION_DIALOG_IN).easing(tokens::EASE_DECEL)
         } else {
@@ -312,14 +317,11 @@ fn name_field(
         .items_center()
         .w_full()
         .h(px(tokens::DIALOG_FIELD_HEIGHT))
-        .px(px(tokens::CONNECT_FIELD_PAD_X))
-        .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
+        .px(px(tokens::DIALOG_FIELD_PAD_X))
+        .rounded(px(tokens::RADIUS_DIALOG_FIELD))
+        .bg(rgb(palette.bg_elevated))
         .border(px(tokens::BORDER_CONTROL))
-        .border_color(rgba(if focused {
-            palette.border_primary
-        } else {
-            palette.border_tertiary
-        }))
+        .border_color(rgba(palette.border_primary))
         .text_size(px(tokens::FONT_SIZE_BASE))
         .line_height(px(tokens::LINE_HEIGHT_BASE))
         .text_color(rgb(palette.text_primary))

@@ -48,9 +48,9 @@ use crate::settings::{
 };
 use crate::shortcuts::{
     CloseWindow, DismissOverlay, FocusComposer, NewBotAction, NewChatAction, NextBot, OpenPalette,
-    OpenSettings, OpenShortcuts, PreviousBot, ResetZoom, SearchBots, SelectBot1, SelectBot2,
-    SelectBot3, SelectBot4, SelectBot5, SelectBot6, SelectBot7, SelectBot8, SelectBot9,
-    ShortcutsSheet, ToggleDetails, ZoomIn, ZoomOut,
+    OpenSettings, OpenShortcuts, PageDown, PageUp, PreviousBot, ResetZoom, ScrollToBottom,
+    ScrollToTop, SearchBots, SelectBot1, SelectBot2, SelectBot3, SelectBot4, SelectBot5,
+    SelectBot6, SelectBot7, SelectBot8, SelectBot9, ShortcutsSheet, ToggleDetails, ZoomIn, ZoomOut,
 };
 use crate::sidebar::{
     BoundsHandler, ClickHandler, DraggedBot, DropTarget, InlineRename, InlineRenameTarget,
@@ -505,7 +505,7 @@ impl BotWindow {
         let on_close = Self::handler(cx, |this, window, cx| this.close_palette(window, cx));
         let on_exited = Self::handler(cx, |this, window, cx| this.finish_close_palette(window, cx));
         let spec = PaletteSpec {
-            bots: self.bots.clone(),
+            bots: sidebar_bots(&self.bots),
             chats: self.chats.clone(),
             theme_mode: self.user_prefs.theme,
             appearance: self.appearance,
@@ -675,6 +675,10 @@ impl BotWindow {
     }
 
     pub fn select_bot_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(palette) = self.palette.clone() {
+            palette.update(cx, |palette, cx| palette.choose(index, window, cx));
+            return;
+        }
         let ordered = ordered_visible_profiles(&self.bots);
         if let Some(profile) = ordered.get(index).cloned() {
             self.select(&profile, window, cx);
@@ -821,7 +825,7 @@ impl BotWindow {
             });
         }
         if let Some(palette) = &self.palette {
-            let bots = self.bots.clone();
+            let bots = sidebar_bots(&self.bots);
             let chats = self.chats.clone();
             let theme_mode = self.user_prefs.theme;
             palette.update(cx, |palette, cx| {
@@ -2072,6 +2076,11 @@ impl BotWindow {
             BotAction::Rename => {
                 entity.update(cx, |this, cx| this.rename_bot(bot, rail, window, cx))
             }
+            BotAction::CopyConversationId => {
+                if let Some(id) = &bot.bot_chat_id {
+                    cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+                }
+            }
             BotAction::Delete => entity.update(cx, |this, cx| this.confirm_delete_bot(bot, cx)),
         }
     }
@@ -2658,6 +2667,20 @@ impl Render for BotWindow {
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| {
                 window.remove_window();
             }))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| {
+                this.transcript
+                    .update(cx, |transcript, cx| transcript.scroll_pages(-1.0, cx));
+            }))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| {
+                this.transcript
+                    .update(cx, |transcript, cx| transcript.scroll_pages(1.0, cx));
+            }))
+            .on_action(cx.listener(|this, _: &ScrollToTop, _, cx| {
+                this.transcript.update(cx, Transcript::scroll_to_top);
+            }))
+            .on_action(cx.listener(|this, _: &ScrollToBottom, _, cx| {
+                this.transcript.update(cx, Transcript::scroll_to_bottom);
+            }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if event.pressed_button == Some(MouseButton::Left) {
                     this.handle_drag_move(event.position, window, cx);
@@ -2707,12 +2730,15 @@ fn bind_keys_once(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-fn ordered_visible_profiles(bots: &[BotSummary]) -> Vec<String> {
+fn sidebar_bots(bots: &[BotSummary]) -> Vec<BotSummary> {
     let (pinned, unpinned) = roster_order(bots.iter().filter(|bot| !bot.hidden));
-    pinned
+    pinned.into_iter().chain(unpinned).cloned().collect()
+}
+
+fn ordered_visible_profiles(bots: &[BotSummary]) -> Vec<String> {
+    sidebar_bots(bots)
         .into_iter()
-        .chain(unpinned)
-        .map(|bot| bot.profile.clone())
+        .map(|bot| bot.profile)
         .collect()
 }
 

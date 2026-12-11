@@ -7,3 +7,6 @@ check:
 
 build:
     nix build .#hermes-bot
+
+render *args:
+    nix develop -c bash -c 'eval "$preCheck" && cargo test -p hermes-ui --test render -- {{args}}'

@@ -2779,6 +2779,7 @@ impl Bot {
             look_color: self.meta.color.clone(),
             look_extras: self.meta.extras.clone(),
             hidden: self.meta.hidden,
+            bot_chat_id: self.bot_chat_id.clone(),
         }
     }
 
