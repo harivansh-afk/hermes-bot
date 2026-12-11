@@ -883,11 +883,14 @@ fn assert_rail_layout(window: &mut Window) {
         .into_iter()
         .enumerate()
     {
-        assert_box(
-            window,
-            id,
-            (29.0, 630.0 + 34.0 * index as f32),
-            (28.0, 28.0),
+        let button = window.find(id).bounds();
+        assert_eq!(
+            button,
+            Bounds::new(
+                point(px(29.5), px(630.0 + 34.0 * index as f32)),
+                size(px(28.0), px(28.0))
+            ),
+            "{id} sits on the rail centre line 43.5, so its frame rounds out to 29x28 at x=29"
         );
     }
     assert_box(window, "sidebar-server", (16.0, 698.0), (55.0, 54.0));
