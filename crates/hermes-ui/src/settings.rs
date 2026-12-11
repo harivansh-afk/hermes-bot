@@ -454,8 +454,8 @@ pub(crate) fn settings_layout(
             },
             icon(
                 Icon::Close,
-                tokens::CLOSE_ICON_SIZE,
-                tokens::CLOSE_ICON_SIZE,
+                tokens::SETTINGS_CLOSE_ICON_SIZE,
+                tokens::SETTINGS_CLOSE_ICON_SIZE,
                 rgba(palette.icon_secondary),
             ),
             Some(Box::new(move |window, cx| on_close(window, cx))),
@@ -542,15 +542,10 @@ fn nav_item(
     } else {
         Hsla::from(rgba(palette.text_secondary))
     };
-    let (icon_w, icon_h) = match tab.icon() {
-        Icon::Plug => (
-            tokens::SETTINGS_NAV_ICON_SIZE * (tokens::PLUG_ICON_WIDTH / tokens::PLUG_ICON_HEIGHT),
-            tokens::SETTINGS_NAV_ICON_SIZE,
-        ),
-        _ => (
-            tokens::SETTINGS_NAV_ICON_SIZE,
-            tokens::SETTINGS_NAV_ICON_SIZE,
-        ),
+    let icon_size = if tab.icon() == Icon::Plug {
+        tokens::SETTINGS_PLUG_ICON_SIZE
+    } else {
+        tokens::SETTINGS_NAV_ICON_SIZE
     };
     div()
         .id(SharedString::from(format!("settings-tab-{}", tab.slug())))
@@ -577,13 +572,12 @@ fn nav_item(
         .on_click(move |_, window, cx| on_tab(tab, window, cx))
         .child(
             div()
-                .w(px(tokens::SETTINGS_NAV_ICON_SIZE))
-                .h(px(tokens::SETTINGS_NAV_ICON_SIZE))
+                .size(px(tokens::SETTINGS_NAV_ICON_SLOT))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(tab.icon(), icon_w, icon_h, icon_color)),
+                .child(icon(tab.icon(), icon_size, icon_size, icon_color)),
         )
         .when(!compact, |d| {
             d.child(

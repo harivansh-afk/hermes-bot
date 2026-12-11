@@ -300,6 +300,7 @@ pub(crate) struct Sidebar<'a> {
     pub appearance: Appearance,
     pub width: f32,
     pub rail: bool,
+    pub menu_open: bool,
     pub collapsed_sections: &'a HashSet<String>,
     pub hidden_expanded: bool,
     pub inline_rename: Option<InlineRename<'a>>,
@@ -1733,10 +1734,12 @@ fn rail_item(
         .pb(px(slop))
         .cursor_pointer()
         .on_hover(props.avatars.attend(&bot.profile))
-        .tooltip_show_delay(RAIL_TOOLTIP_DELAY)
-        .tooltip(move |_, cx| {
-            let name = tooltip_name.clone();
-            cx.new(|_| RailTooltip { name, palette }).into()
+        .when(!props.menu_open, |d| {
+            d.tooltip_show_delay(RAIL_TOOLTIP_DELAY)
+                .tooltip(move |_, cx| {
+                    let name = tooltip_name.clone();
+                    cx.new(|_| RailTooltip { name, palette }).into()
+                })
         })
         .on_click(move |_, window, cx| on_select(&profile, window, cx))
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
