@@ -10,6 +10,7 @@ use hermes_core::ModelChoice;
 use crate::form::field_editor_style;
 use crate::icon::{Icon, icon};
 use crate::sidebar::ClickHandler;
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
 pub type PickModelHandler = Rc<dyn Fn(String, Option<String>, &mut Window, &mut App)>;

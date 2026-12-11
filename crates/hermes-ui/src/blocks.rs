@@ -17,6 +17,7 @@ use hermes_blocks::{
 use hermes_core::{Attachment, RowId};
 
 use crate::icon::{Icon, icon};
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, BotAccent, Palette};
 
 pub type OpenUrlHandler = Arc<dyn Fn(&str, &mut Window, &mut App) + Send + Sync>;

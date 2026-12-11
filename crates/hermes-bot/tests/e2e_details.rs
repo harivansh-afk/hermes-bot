@@ -101,7 +101,7 @@ fn verify_send_and_stop(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
 }
 
 fn verify_details_routines_skills_and_tools(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
-    click(cx, handle, "chat-header-inspector");
+    click(cx, handle, "chat-header-identity");
     wait_until(cx, handle, "details sections loaded", |window| {
         window
             .try_find("inspector")
@@ -221,7 +221,7 @@ fn verify_image_attachment(cx: &mut HeadlessAppContext, handle: AnyWindowHandle)
         shows(window, "Received your attached image.")
     });
 
-    click(cx, handle, "chat-header-inspector");
+    click(cx, handle, "chat-header-identity");
     wait_until(cx, handle, "inspector open for library", |window| {
         window
             .try_find("inspector")

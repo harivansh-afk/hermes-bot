@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::time::Duration;
 
 use gpui_kit::{
@@ -5,6 +6,48 @@ use gpui_kit::{
     *,
 };
 use hermes_avatar::Color;
+
+pub const ZOOM_DEFAULT: f32 = 1.0;
+pub const ZOOM_MIN: f32 = 0.5;
+pub const ZOOM_MAX: f32 = 2.0;
+pub const ZOOM_STEP: f32 = 0.1;
+pub const REM_SIZE: f32 = 16.0;
+
+thread_local! {
+    static ZOOM: Cell<f32> = const { Cell::new(ZOOM_DEFAULT) };
+}
+
+pub fn zoom() -> f32 {
+    ZOOM.with(Cell::get)
+}
+
+pub fn set_zoom(zoom: f32) {
+    ZOOM.with(|cell| cell.set(zoom));
+}
+
+pub fn zoom_step(zoom: f32, steps: f32) -> f32 {
+    let stepped = ((zoom / ZOOM_STEP).round() + steps) * ZOOM_STEP;
+    (stepped * 100.0)
+        .round()
+        .clamp(ZOOM_MIN * 100.0, ZOOM_MAX * 100.0)
+        / 100.0
+}
+
+pub fn px(value: f32) -> Pixels {
+    gpui_kit::px(value * zoom())
+}
+
+pub fn unzoom(value: Pixels) -> f32 {
+    f32::from(value) / zoom()
+}
+
+pub fn unzoom_size(size: Size<Pixels>) -> Size<Pixels> {
+    size.map(|value| gpui_kit::px(unzoom(value)))
+}
+
+pub fn unzoom_point(point: Point<Pixels>) -> Point<Pixels> {
+    point.map(|value| gpui_kit::px(unzoom(value)))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Appearance {
@@ -25,7 +68,6 @@ impl From<WindowAppearance> for Appearance {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub bg_pane: u32,
-    pub bg_chrome: u32,
     pub bg_sidebar: u32,
     pub bg_elevated: u32,
     pub bg_elevated_hover: u32,
@@ -84,7 +126,6 @@ pub struct BotAccent {
 
 pub const LIGHT: Palette = Palette {
     bg_pane: 0xffffff,
-    bg_chrome: 0xfcfcfc,
     bg_sidebar: 0xf5f5f5,
     bg_elevated: 0xffffff,
     bg_elevated_hover: 0xf1f1f1,
@@ -133,8 +174,7 @@ pub const LIGHT: Palette = Palette {
 };
 
 pub const DARK: Palette = Palette {
-    bg_pane: 0x161616,
-    bg_chrome: 0x121212,
+    bg_pane: 0x121212,
     bg_sidebar: 0x0e0e0e,
     bg_elevated: 0x1f1f1f,
     bg_elevated_hover: 0x2c2c2c,
@@ -340,6 +380,7 @@ pub const WINDOW_MIN_WIDTH: f32 = 512.0;
 pub const WINDOW_MIN_HEIGHT: f32 = 520.0;
 pub const TRAFFIC_LIGHT_X: f32 = 16.0;
 pub const TRAFFIC_LIGHT_Y: f32 = 15.0;
+pub const TITLEBAR_HEIGHT: f32 = 52.0;
 
 pub const CHAT_MIN_WIDTH: f32 = 424.0;
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 280.0;
@@ -398,36 +439,57 @@ pub const PLUG_ICON_HEIGHT: f32 = 14.0;
 pub const PERSON_ICON_SIZE: f32 = 14.0;
 
 pub const HEADER_BLOCK_PAD: f32 = 10.0;
-pub const HEADER_INLINE_PAD: f32 = 12.0;
-pub const HEADER_INLINE_PAD_NARROW: f32 = 10.0;
-pub const HEADER_NARROW_BREAKPOINT: f32 = 560.0;
 pub const HEADER_PILL_HEIGHT: f32 = 40.0;
-pub const HEADER_PILL_PAD_Y: f32 = 8.0;
 pub const HEADER_PILL_PAD_LEFT: f32 = 8.0;
 pub const HEADER_PILL_PAD_RIGHT: f32 = 14.0;
 pub const HEADER_PILL_GAP: f32 = 8.0;
 pub const HEADER_AVATAR_SIZE: f32 = 24.0;
+pub const HEADER_NAME_FONT_SIZE: f32 = 14.0;
+pub const HEADER_NAME_LINE_HEIGHT: f32 = 20.0;
 pub const HEADER_CHEVRON_SIZE: f32 = 14.0;
-pub const HEADER_BUTTON_SIZE: f32 = 36.0;
-pub const HEADER_BUTTON_PAD_X: f32 = 14.0;
-pub const HEADER_BUTTON_GAP: f32 = 6.0;
 
 pub const DETAILS_DEFAULT_WIDTH: f32 = 320.0;
 pub const DETAILS_MIN_WIDTH: f32 = 300.0;
 pub const DETAILS_DRAG_CLOSE_WIDTH: f32 = 244.0;
 pub const DETAILS_OVERLAY_INSET: f32 = 16.0;
-pub const DETAILS_PAD_X: f32 = 12.0;
+pub const DETAILS_SPLITTER_WIDTH: f32 = 6.0;
+pub const DETAILS_HEADER_INSET: f32 = 12.0;
+pub const DETAILS_HEADER_ICON_SIZE: f32 = 16.0;
+pub const DETAILS_PAD_X: f32 = 16.0;
 pub const DETAILS_AVATAR_SIZE: f32 = 64.0;
-pub const DETAILS_IDENTITY_GAP: f32 = 8.0;
-pub const DETAILS_IDENTITY_PAD_Y: f32 = 16.0;
-pub const DETAILS_HEADER_HEIGHT: f32 = 48.0;
+pub const DETAILS_AVATAR_TOP_GAP: f32 = 20.0;
+pub const DETAILS_IDENTITY_GAP: f32 = 17.0;
+pub const DETAILS_NAME_FONT_SIZE: f32 = 20.0;
+pub const DETAILS_NAME_LINE_HEIGHT: f32 = 28.0;
+pub const DETAILS_NAME_EDITOR_WIDTH: f32 = 200.0;
+pub const DETAILS_NAME_EDITOR_PAD_X: f32 = 8.0;
+pub const DETAILS_TAB_HEIGHT: f32 = 26.0;
+pub const DETAILS_TAB_PAD_X: f32 = 8.0;
+pub const DETAILS_TAB_GAP: f32 = 2.0;
+pub const DETAILS_TABS_BOTTOM_GAP: f32 = 18.0;
+pub const DETAILS_LABEL_HEIGHT: f32 = 20.0;
+pub const DETAILS_LABEL_PAD_X: f32 = 12.0;
+pub const DETAILS_LABEL_GAP: f32 = 10.0;
+pub const DETAILS_SECTION_GAP: f32 = 20.0;
+pub const DETAILS_CARD_PAD: f32 = 5.0;
+pub const DETAILS_CARD_RADIUS: f32 = 12.0;
+pub const DETAILS_ROW_HEIGHT: f32 = 36.0;
+pub const DETAILS_ROW_HEIGHT_TWO_LINE: f32 = 52.0;
+pub const DETAILS_ROW_PAD_X: f32 = 12.0;
+pub const DETAILS_ROW_GAP: f32 = 10.0;
+pub const DETAILS_ROW_ICON_SIZE: f32 = 16.0;
+pub const DETAILS_CHEVRON_SIZE: f32 = 12.0;
+pub const DETAILS_THUMB_SIZE: f32 = 20.0;
+pub const DETAILS_SKILL_CONTENT_MAX_HEIGHT: f32 = 180.0;
+pub const DETAILS_SWITCH_WIDTH: f32 = 32.0;
+pub const DETAILS_SWITCH_HEIGHT: f32 = 18.0;
+pub const DETAILS_SWITCH_THUMB: f32 = 14.0;
+pub const DETAILS_SWITCH_INSET: f32 = 2.0;
 pub const CLOSE_ICON_SIZE: f32 = 12.0;
 pub const ROUTINE_ROW_PAD_X: f32 = 8.0;
 pub const ROUTINE_ROW_PAD_Y: f32 = 6.0;
 pub const ROUTINE_ROW_GAP: f32 = 8.0;
 pub const ROUTINE_ICON_SIZE: f32 = 14.0;
-pub const ROUTINE_HEADING_PAD_TOP: f32 = 8.0;
-pub const ROUTINE_HEADING_PAD_BOTTOM: f32 = 6.0;
 pub const ROUTINE_LIST_GAP: f32 = 2.0;
 
 pub const PAGE_HEADER_HEIGHT: f32 = 52.0;
@@ -555,14 +617,6 @@ pub const DURATION_DETAILS: Duration = Duration::from_millis(300);
 pub const DURATION_COMPOSER: Duration = Duration::from_millis(300);
 pub const DURATION_STOP_MORPH: Duration = Duration::from_millis(150);
 
-pub const DETAILS_SWITCH_WIDTH: f32 = 32.0;
-pub const DETAILS_SWITCH_HEIGHT: f32 = 18.0;
-pub const DETAILS_SWITCH_THUMB: f32 = 14.0;
-pub const DETAILS_SWITCH_INSET: f32 = 2.0;
-pub const DETAILS_TAB_HEIGHT: f32 = 30.0;
-pub const DETAILS_TAB_PAD_X: f32 = 12.0;
-pub const DETAILS_SECTION_GAP: f32 = 12.0;
-pub const DETAILS_CARD_PAD: f32 = 8.0;
 pub const ROUTINE_DIALOG_WIDTH: f32 = 420.0;
 pub const ROUTINE_DIALOG_PAD: f32 = 20.0;
 pub const ROUTINE_DIALOG_GAP: f32 = 12.0;
@@ -576,7 +630,6 @@ pub const COMPOSER_ATTACH_THUMB_SIZE: f32 = 24.0;
 pub const COMPOSER_REPLY_BAR_HEIGHT: f32 = 28.0;
 pub const COMPOSER_SLASH_MAX_HEIGHT: f32 = 260.0;
 pub const COMPOSER_MAX_ATTACHMENTS: usize = 6;
-pub const LIBRARY_IMAGE_TILE_HEIGHT: f32 = 96.0;
 
 pub const BUTTON_PRESS_SCALE: f32 = 0.98;
 pub const DIALOG_CLOSED_SCALE: f32 = 0.97;
@@ -846,18 +899,28 @@ pub const REACTION_GAP: f32 = 4.0;
 pub const CTX_MENU_WIDTH: f32 = 216.0;
 pub const ATTACHMENT_THUMB_W: f32 = 128.0;
 pub const ATTACHMENT_THUMB_H: f32 = 96.0;
-pub const PALETTE_WIDTH: f32 = 560.0;
-pub const PALETTE_MAX_HEIGHT: f32 = 520.0;
-pub const PALETTE_TOP_INSET: f32 = 84.0;
-pub const PALETTE_HEADER_HEIGHT: f32 = 52.0;
-pub const PALETTE_HEADER_PAD_X: f32 = 16.0;
-pub const PALETTE_LIST_INSET: f32 = 8.0;
-pub const PALETTE_ROW_HEIGHT: f32 = 44.0;
-pub const PALETTE_ROW_INSET: f32 = 8.0;
+pub const PALETTE_WIDTH: f32 = 612.0;
+pub const PALETTE_INSET_Y: f32 = 22.0;
+pub const PALETTE_MARGIN_X: f32 = 16.0;
+pub const PALETTE_HEADER_PAD_TOP: f32 = 22.0;
+pub const PALETTE_HEADER_PAD_BOTTOM: f32 = 21.0;
+pub const PALETTE_HEADER_PAD_LEFT: f32 = 24.0;
+pub const PALETTE_HEADER_PAD_RIGHT: f32 = 20.0;
+pub const PALETTE_SEARCH_ICON_SIZE: f32 = 20.0;
+pub const PALETTE_SEARCH_GAP: f32 = 16.0;
+pub const PALETTE_INPUT_HEIGHT: f32 = 26.0;
+pub const PALETTE_INPUT_FONT_SIZE: f32 = 20.0;
+pub const PALETTE_LIST_INSET: f32 = 10.0;
+pub const PALETTE_GROUP_GAP: f32 = 12.0;
+pub const PALETTE_LABEL_HEIGHT: f32 = 32.0;
+pub const PALETTE_LABEL_PAD_X: f32 = 11.0;
+pub const PALETTE_ROW_HEIGHT: f32 = 56.0;
+pub const PALETTE_ROW_SPACING: f32 = 2.0;
+pub const PALETTE_ROW_PAD_X: f32 = 12.0;
 pub const PALETTE_ROW_GAP: f32 = 10.0;
-pub const PALETTE_LEADING_SLOT: f32 = 24.0;
-pub const PALETTE_ICON_SIZE: f32 = 14.0;
-pub const PALETTE_SEARCH_ICON_SIZE: f32 = 16.0;
+pub const PALETTE_ROW_RADIUS: f32 = 12.0;
+pub const PALETTE_LEADING_SLOT: f32 = 36.0;
+pub const PALETTE_ICON_SIZE: f32 = 18.0;
 
 pub const SHORTCUTS_WIDTH: f32 = 580.0;
 pub const SHORTCUTS_MAX_HEIGHT: f32 = 520.0;
@@ -869,24 +932,39 @@ pub const SHORTCUTS_KEYCAP_PAD_X: f32 = 6.0;
 pub const SHORTCUTS_KEYCAP_PAD_Y: f32 = 2.0;
 pub const SHORTCUTS_SINGLE_COL_BREAKPOINT: f32 = 560.0;
 
-pub const SETTINGS_WIDTH: f32 = 720.0;
-pub const SETTINGS_HEIGHT: f32 = 540.0;
+pub const SETTINGS_WIDTH: f32 = 900.0;
+pub const SETTINGS_HEIGHT: f32 = 668.0;
 pub const SETTINGS_MODAL_MARGIN_X: f32 = 16.0;
-pub const SETTINGS_MODAL_MARGIN_Y: f32 = 48.0;
-pub const SETTINGS_NAV_WIDTH: f32 = 196.0;
+pub const SETTINGS_MODAL_MARGIN_Y: f32 = 46.0;
+pub const SETTINGS_NAV_WIDTH: f32 = 217.0;
 pub const SETTINGS_NAV_COMPACT_WIDTH: f32 = 53.0;
 pub const SETTINGS_NAV_BREAKPOINT: f32 = 640.0;
-pub const SETTINGS_NAV_PAD: f32 = 12.0;
+pub const SETTINGS_NAV_PAD_X: f32 = 12.0;
+pub const SETTINGS_NAV_PAD_TOP: f32 = 14.0;
 pub const SETTINGS_NAV_ROW_HEIGHT: f32 = 36.0;
+pub const SETTINGS_NAV_ROW_GAP: f32 = 2.0;
+pub const SETTINGS_NAV_ITEM_PAD_X: f32 = 12.0;
 pub const SETTINGS_NAV_ICON_SIZE: f32 = 16.0;
-pub const SETTINGS_CONTENT_PAD: f32 = 24.0;
-pub const SETTINGS_SECTION_GAP: f32 = 20.0;
-pub const SETTINGS_ROW_HEIGHT: f32 = 48.0;
+pub const SETTINGS_CLOSE_SIZE: f32 = 32.0;
+pub const SETTINGS_CLOSE_TOP: f32 = 12.0;
+pub const SETTINGS_CLOSE_RIGHT: f32 = 10.0;
+pub const SETTINGS_CONTENT_PAD_X: f32 = 32.0;
+pub const SETTINGS_CONTENT_PAD_TOP: f32 = 34.0;
+pub const SETTINGS_TEXT_INSET: f32 = 16.0;
+pub const SETTINGS_TITLE_FONT_SIZE: f32 = 20.0;
+pub const SETTINGS_TITLE_LINE_HEIGHT: f32 = 28.0;
+pub const SETTINGS_TITLE_GAP: f32 = 27.0;
+pub const SETTINGS_SECTION_GAP: f32 = 23.0;
+pub const SETTINGS_LABEL_GAP: f32 = 13.0;
+pub const SETTINGS_CARD_RADIUS: f32 = 12.0;
+pub const SETTINGS_ROW_HEIGHT: f32 = 60.0;
+pub const SETTINGS_ROW_PAD_X: f32 = 15.0;
+pub const SETTINGS_CONTROL_HEIGHT: f32 = 32.0;
 pub const SETTINGS_TOGGLE_WIDTH: f32 = 40.0;
 pub const SETTINGS_TOGGLE_HEIGHT: f32 = 24.0;
 pub const SETTINGS_TOGGLE_KNOB: f32 = 20.0;
 pub const SETTINGS_TOGGLE_PAD: f32 = 2.0;
-pub const SETTINGS_SEGMENT_HEIGHT: f32 = 28.0;
+pub const SETTINGS_SEGMENT_PAD: f32 = 2.0;
 pub const SETTINGS_SEGMENT_PAD_X: f32 = 10.0;
 
 pub const BANNER_RETRY_HEIGHT: f32 = 22.0;

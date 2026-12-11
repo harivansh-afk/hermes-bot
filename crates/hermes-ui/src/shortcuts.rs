@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::{
@@ -9,6 +10,7 @@ use gpui_kit::{
 use crate::icon::{Icon, icon};
 use crate::motion::{RoundButton, round_button};
 use crate::sidebar::ClickHandler;
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 use crate::window::ToggleSidebar;
 
@@ -16,12 +18,13 @@ actions!(
     hermes_ui,
     [
         OpenPalette,
+        SearchBots,
         NewBotAction,
         NewChatAction,
+        FocusComposer,
         ToggleDetails,
         OpenSettings,
         OpenShortcuts,
-        FocusSearch,
         PreviousBot,
         NextBot,
         SelectBot1,
@@ -33,6 +36,9 @@ actions!(
         SelectBot7,
         SelectBot8,
         SelectBot9,
+        ZoomIn,
+        ZoomOut,
+        ResetZoom,
         DismissOverlay,
         CloseWindow,
     ]
@@ -83,17 +89,21 @@ pub enum MenuSection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShortcutId {
     OpenPalette,
+    SearchBots,
     NewBot,
     NewChat,
     SelectBotRange,
     ToggleSidebar,
     OpenSettings,
     OpenShortcuts,
-    FocusSearch,
+    FocusComposer,
     PreviousBot,
     NextBot,
     ToggleDetails,
     DismissOverlay,
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
     CloseWindow,
 }
 
@@ -101,19 +111,31 @@ impl ShortcutId {
     pub const fn slug(self) -> &'static str {
         match self {
             Self::OpenPalette => "open-palette",
+            Self::SearchBots => "search-bots",
             Self::NewBot => "new-bot",
             Self::NewChat => "new-chat",
             Self::SelectBotRange => "select-bot",
             Self::ToggleSidebar => "toggle-sidebar",
             Self::OpenSettings => "open-settings",
             Self::OpenShortcuts => "open-shortcuts",
-            Self::FocusSearch => "focus-search",
+            Self::FocusComposer => "focus-composer",
             Self::PreviousBot => "previous-bot",
             Self::NextBot => "next-bot",
             Self::ToggleDetails => "toggle-details",
             Self::DismissOverlay => "dismiss-overlay",
+            Self::ZoomIn => "zoom-in",
+            Self::ZoomOut => "zoom-out",
+            Self::ResetZoom => "reset-zoom",
             Self::CloseWindow => "close-window",
         }
+    }
+
+    pub fn display_keys(self) -> String {
+        SHORTCUTS
+            .iter()
+            .find(|row| row.id == self)
+            .map(|row| row.display_keys.concat())
+            .unwrap_or_default()
     }
 }
 
@@ -130,168 +152,200 @@ pub struct ShortcutRow {
     pub global_context: bool,
 }
 
+const fn row(
+    id: ShortcutId,
+    group: ShortcutGroup,
+    label: &'static str,
+    display_keys: &'static [&'static str],
+    keystrokes: &'static [&'static str],
+    menu: (MenuSection, &'static str),
+) -> ShortcutRow {
+    ShortcutRow {
+        id,
+        group,
+        label,
+        display_keys,
+        keystrokes,
+        menu_section: menu.0,
+        menu_label: menu.1,
+        override_input: false,
+        global_context: false,
+    }
+}
+
+const fn over_input(row: ShortcutRow) -> ShortcutRow {
+    ShortcutRow {
+        override_input: true,
+        ..row
+    }
+}
+
+const fn global(row: ShortcutRow) -> ShortcutRow {
+    ShortcutRow {
+        global_context: true,
+        ..row
+    }
+}
+
 pub const SHORTCUTS: &[ShortcutRow] = &[
-    ShortcutRow {
-        id: ShortcutId::OpenPalette,
-        group: ShortcutGroup::Essentials,
-        label: "Command palette",
-        display_keys: &["⌘", "K"],
-        keystrokes: &["cmd-k"],
-        menu_section: MenuSection::View,
-        menu_label: "Command Palette",
-        override_input: false,
-        global_context: false,
-    },
-    ShortcutRow {
-        id: ShortcutId::NewBot,
-        group: ShortcutGroup::Essentials,
-        label: "New Bot",
-        display_keys: &["⌘", "N"],
-        keystrokes: &["cmd-n"],
-        menu_section: MenuSection::File,
-        menu_label: "New Bot",
-        override_input: false,
-        global_context: false,
-    },
-    ShortcutRow {
-        id: ShortcutId::NewChat,
-        group: ShortcutGroup::Essentials,
-        label: "New chat",
-        display_keys: &["⌘", "T"],
-        keystrokes: &["cmd-t"],
-        menu_section: MenuSection::File,
-        menu_label: "New Chat",
-        override_input: false,
-        global_context: false,
-    },
-    ShortcutRow {
-        id: ShortcutId::SelectBotRange,
-        group: ShortcutGroup::Essentials,
-        label: "Go to Bot",
-        display_keys: &["⌘", "1–9"],
-        keystrokes: &[
+    over_input(row(
+        ShortcutId::SearchBots,
+        ShortcutGroup::Essentials,
+        "Search Bots",
+        &["⌘", "⇧", "F"],
+        &["cmd-shift-f"],
+        (MenuSection::Edit, "Search Bots"),
+    )),
+    over_input(row(
+        ShortcutId::OpenPalette,
+        ShortcutGroup::Essentials,
+        "Command palette",
+        &["⌘", "K"],
+        &["cmd-k"],
+        (MenuSection::View, "Command Palette"),
+    )),
+    row(
+        ShortcutId::NewBot,
+        ShortcutGroup::Essentials,
+        "New Bot",
+        &["⌘", "N"],
+        &["cmd-n"],
+        (MenuSection::File, "New Bot"),
+    ),
+    row(
+        ShortcutId::NewChat,
+        ShortcutGroup::Essentials,
+        "New chat",
+        &["⌘", "T"],
+        &["cmd-t"],
+        (MenuSection::File, "New Chat"),
+    ),
+    row(
+        ShortcutId::OpenSettings,
+        ShortcutGroup::Essentials,
+        "Settings",
+        &["⌘", ","],
+        &["cmd-,"],
+        (MenuSection::App, "Settings..."),
+    ),
+    row(
+        ShortcutId::OpenShortcuts,
+        ShortcutGroup::Essentials,
+        "Keyboard shortcuts",
+        &["⌘", "/"],
+        &["cmd-/"],
+        (MenuSection::Help, "Keyboard Shortcuts"),
+    ),
+    over_input(row(
+        ShortcutId::FocusComposer,
+        ShortcutGroup::Chat,
+        "Focus chat box",
+        &["⌘", "I"],
+        &["cmd-i"],
+        (MenuSection::Edit, "Focus Chat Box"),
+    )),
+    row(
+        ShortcutId::SelectBotRange,
+        ShortcutGroup::Navigation,
+        "Go to Bot",
+        &["⌘", "1–9"],
+        &[
             "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
         ],
-        menu_section: MenuSection::Bot,
-        menu_label: "Go to Bot",
-        override_input: false,
-        global_context: false,
-    },
-    ShortcutRow {
-        id: ShortcutId::ToggleSidebar,
-        group: ShortcutGroup::Essentials,
-        label: "Compact sidebar",
-        display_keys: &["⌘", "B"],
-        keystrokes: &["cmd-b"],
-        menu_section: MenuSection::View,
-        menu_label: "Compact Sidebar",
-        override_input: false,
-        global_context: false,
-    },
-    ShortcutRow {
-        id: ShortcutId::OpenSettings,
-        group: ShortcutGroup::Essentials,
-        label: "Settings",
-        display_keys: &["⌘", ","],
-        keystrokes: &["cmd-,"],
-        menu_section: MenuSection::App,
-        menu_label: "Settings...",
-        override_input: false,
-        global_context: false,
-    },
-    ShortcutRow {
-        id: ShortcutId::OpenShortcuts,
-        group: ShortcutGroup::Essentials,
-        label: "Keyboard shortcuts",
-        display_keys: &["⌘", "/"],
-        keystrokes: &["cmd-/"],
-        menu_section: MenuSection::Help,
-        menu_label: "Keyboard Shortcuts",
-        override_input: false,
-        global_context: false,
-    },
-    ShortcutRow {
-        id: ShortcutId::FocusSearch,
-        group: ShortcutGroup::Chat,
-        label: "Search",
-        display_keys: &["⌘", "F"],
-        keystrokes: &["cmd-f"],
-        menu_section: MenuSection::Edit,
-        menu_label: "Find",
-        override_input: true,
-        global_context: false,
-    },
-    ShortcutRow {
-        id: ShortcutId::PreviousBot,
-        group: ShortcutGroup::Navigation,
-        label: "Previous Bot",
-        display_keys: &["⌘", "["],
-        keystrokes: &["cmd-["],
-        menu_section: MenuSection::Bot,
-        menu_label: "Previous Bot",
-        override_input: true,
-        global_context: false,
-    },
-    ShortcutRow {
-        id: ShortcutId::NextBot,
-        group: ShortcutGroup::Navigation,
-        label: "Next Bot",
-        display_keys: &["⌘", "]"],
-        keystrokes: &["cmd-]"],
-        menu_section: MenuSection::Bot,
-        menu_label: "Next Bot",
-        override_input: true,
-        global_context: false,
-    },
-    ShortcutRow {
-        id: ShortcutId::ToggleDetails,
-        group: ShortcutGroup::Panels,
-        label: "Details",
-        display_keys: &["⌘", "I"],
-        keystrokes: &["cmd-i"],
-        menu_section: MenuSection::View,
-        menu_label: "Toggle Details",
-        override_input: false,
-        global_context: false,
-    },
-    ShortcutRow {
-        id: ShortcutId::DismissOverlay,
-        group: ShortcutGroup::Panels,
-        label: "Close overlay",
-        display_keys: &["Esc"],
-        keystrokes: &["escape"],
-        menu_section: MenuSection::Window,
-        menu_label: "Close Overlay",
-        override_input: false,
-        global_context: false,
-    },
-    ShortcutRow {
-        id: ShortcutId::CloseWindow,
-        group: ShortcutGroup::Window,
-        label: "Close window",
-        display_keys: &["⌘", "W"],
-        keystrokes: &["cmd-w"],
-        menu_section: MenuSection::File,
-        menu_label: "Close Window",
-        override_input: false,
-        global_context: true,
-    },
+        (MenuSection::Bot, "Go to Bot"),
+    ),
+    over_input(row(
+        ShortcutId::PreviousBot,
+        ShortcutGroup::Navigation,
+        "Previous Bot",
+        &["⌘", "["],
+        &["cmd-["],
+        (MenuSection::Bot, "Previous Bot"),
+    )),
+    over_input(row(
+        ShortcutId::NextBot,
+        ShortcutGroup::Navigation,
+        "Next Bot",
+        &["⌘", "]"],
+        &["cmd-]"],
+        (MenuSection::Bot, "Next Bot"),
+    )),
+    over_input(row(
+        ShortcutId::ToggleDetails,
+        ShortcutGroup::Panels,
+        "Details",
+        &["⌘", "⇧", "I"],
+        &["cmd-shift-i"],
+        (MenuSection::View, "Toggle Details"),
+    )),
+    row(
+        ShortcutId::ToggleSidebar,
+        ShortcutGroup::Panels,
+        "Compact sidebar",
+        &["⌘", "B"],
+        &["cmd-b"],
+        (MenuSection::View, "Compact Sidebar"),
+    ),
+    row(
+        ShortcutId::DismissOverlay,
+        ShortcutGroup::Panels,
+        "Close overlay",
+        &["Esc"],
+        &["escape"],
+        (MenuSection::Window, "Close Overlay"),
+    ),
+    over_input(row(
+        ShortcutId::ResetZoom,
+        ShortcutGroup::Window,
+        "Actual size",
+        &["⌘", "0"],
+        &["cmd-0"],
+        (MenuSection::View, "Actual Size"),
+    )),
+    over_input(row(
+        ShortcutId::ZoomIn,
+        ShortcutGroup::Window,
+        "Zoom in",
+        &["⌘", "+"],
+        &["cmd-=", "cmd-+"],
+        (MenuSection::View, "Zoom In"),
+    )),
+    over_input(row(
+        ShortcutId::ZoomOut,
+        ShortcutGroup::Window,
+        "Zoom out",
+        &["⌘", "−"],
+        &["cmd--"],
+        (MenuSection::View, "Zoom Out"),
+    )),
+    global(row(
+        ShortcutId::CloseWindow,
+        ShortcutGroup::Window,
+        "Close window",
+        &["⌘", "W"],
+        &["cmd-w"],
+        (MenuSection::File, "Close Window"),
+    )),
 ];
 
 pub fn action_for(id: ShortcutId, slot: usize) -> Box<dyn Action> {
     match id {
         ShortcutId::OpenPalette => Box::new(OpenPalette),
+        ShortcutId::SearchBots => Box::new(SearchBots),
         ShortcutId::NewBot => Box::new(NewBotAction),
         ShortcutId::NewChat => Box::new(NewChatAction),
         ShortcutId::SelectBotRange => select_bot_action(slot),
         ShortcutId::ToggleSidebar => Box::new(ToggleSidebar),
         ShortcutId::OpenSettings => Box::new(OpenSettings),
         ShortcutId::OpenShortcuts => Box::new(OpenShortcuts),
-        ShortcutId::FocusSearch => Box::new(FocusSearch),
+        ShortcutId::FocusComposer => Box::new(FocusComposer),
         ShortcutId::PreviousBot => Box::new(PreviousBot),
         ShortcutId::NextBot => Box::new(NextBot),
         ShortcutId::ToggleDetails => Box::new(ToggleDetails),
         ShortcutId::DismissOverlay => Box::new(DismissOverlay),
+        ShortcutId::ZoomIn => Box::new(ZoomIn),
+        ShortcutId::ZoomOut => Box::new(ZoomOut),
+        ShortcutId::ResetZoom => Box::new(ResetZoom),
         ShortcutId::CloseWindow => Box::new(CloseWindow),
     }
 }
@@ -310,60 +364,36 @@ fn select_bot_action(slot: usize) -> Box<dyn Action> {
     }
 }
 
-fn make_binding(
-    id: ShortcutId,
-    slot: usize,
-    keystroke: &'static str,
-    context: Option<&str>,
-) -> KeyBinding {
-    match id {
-        ShortcutId::OpenPalette => KeyBinding::new(keystroke, OpenPalette, context),
-        ShortcutId::NewBot => KeyBinding::new(keystroke, NewBotAction, context),
-        ShortcutId::NewChat => KeyBinding::new(keystroke, NewChatAction, context),
-        ShortcutId::SelectBotRange => select_bot_binding(slot, keystroke, context),
-        ShortcutId::ToggleSidebar => KeyBinding::new(keystroke, ToggleSidebar, context),
-        ShortcutId::OpenSettings => KeyBinding::new(keystroke, OpenSettings, context),
-        ShortcutId::OpenShortcuts => KeyBinding::new(keystroke, OpenShortcuts, context),
-        ShortcutId::FocusSearch => KeyBinding::new(keystroke, FocusSearch, context),
-        ShortcutId::PreviousBot => KeyBinding::new(keystroke, PreviousBot, context),
-        ShortcutId::NextBot => KeyBinding::new(keystroke, NextBot, context),
-        ShortcutId::ToggleDetails => KeyBinding::new(keystroke, ToggleDetails, context),
-        ShortcutId::DismissOverlay => KeyBinding::new(keystroke, DismissOverlay, context),
-        ShortcutId::CloseWindow => KeyBinding::new(keystroke, CloseWindow, context),
-    }
-}
-
-fn select_bot_binding(slot: usize, keystroke: &'static str, context: Option<&str>) -> KeyBinding {
-    match slot {
-        0 => KeyBinding::new(keystroke, SelectBot1, context),
-        1 => KeyBinding::new(keystroke, SelectBot2, context),
-        2 => KeyBinding::new(keystroke, SelectBot3, context),
-        3 => KeyBinding::new(keystroke, SelectBot4, context),
-        4 => KeyBinding::new(keystroke, SelectBot5, context),
-        5 => KeyBinding::new(keystroke, SelectBot6, context),
-        6 => KeyBinding::new(keystroke, SelectBot7, context),
-        7 => KeyBinding::new(keystroke, SelectBot8, context),
-        _ => KeyBinding::new(keystroke, SelectBot9, context),
-    }
-}
-
-pub fn key_bindings() -> Vec<KeyBinding> {
+pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
+    let window_context = KeyBindingContextPredicate::parse("BotWindow")
+        .ok()
+        .map(Rc::new);
+    let input_context = KeyBindingContextPredicate::parse("BotWindow && Input")
+        .ok()
+        .map(Rc::new);
     let mut bindings = Vec::new();
     for row in SHORTCUTS {
-        let context = if row.global_context {
+        let mut contexts = vec![if row.global_context {
             None
         } else {
-            Some("BotWindow")
-        };
+            window_context.clone()
+        }];
+        if row.override_input {
+            contexts.push(input_context.clone());
+        }
         for (slot, keystroke) in row.keystrokes.iter().enumerate() {
-            bindings.push(make_binding(row.id, slot, keystroke, context));
-            if row.override_input {
-                bindings.push(make_binding(
-                    row.id,
-                    slot,
-                    keystroke,
-                    Some("BotWindow && Input"),
-                ));
+            for context in &contexts {
+                bindings.extend(
+                    KeyBinding::load(
+                        keystroke,
+                        action_for(row.id, slot),
+                        context.clone(),
+                        false,
+                        None,
+                        cx,
+                    )
+                    .ok(),
+                );
             }
         }
     }
@@ -467,7 +497,7 @@ impl Render for ShortcutsSheet {
             tokens::DIALOG_CLOSED_SCALE + (1.0 - tokens::DIALOG_CLOSED_SCALE) * progress
         };
         let palette = tokens::palette(self.appearance);
-        let viewport = window.viewport_size();
+        let viewport = tokens::unzoom_size(window.viewport_size());
         let win_w: f32 = viewport.width.into();
         let win_h: f32 = viewport.height.into();
         let card_w = tokens::SHORTCUTS_WIDTH.min((win_w - 32.0).max(280.0)) * scale;

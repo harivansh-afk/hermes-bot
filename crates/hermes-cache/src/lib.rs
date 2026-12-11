@@ -49,6 +49,7 @@ pub struct SavedPrefs {
     pub queue_while_busy: bool,
     pub notifications: bool,
     pub notification_sound: bool,
+    pub zoom: f32,
 }
 
 impl Default for SavedPrefs {
@@ -63,6 +64,7 @@ impl Default for SavedPrefs {
             queue_while_busy: false,
             notifications: true,
             notification_sound: true,
+            zoom: 1.0,
         }
     }
 }
@@ -138,6 +140,10 @@ impl Cache {
                 .get("notification_sound")
                 .and_then(Value::as_bool)
                 .unwrap_or(defaults.notification_sound),
+            zoom: value
+                .get("zoom")
+                .and_then(Value::as_f64)
+                .map_or(defaults.zoom, |zoom| zoom as f32),
         })
     }
 
@@ -161,6 +167,7 @@ impl Cache {
             "queue_while_busy": prefs.queue_while_busy,
             "notifications": prefs.notifications,
             "notification_sound": prefs.notification_sound,
+            "zoom": prefs.zoom,
         });
         if !existing_drafts.is_empty()
             && let Some(obj) = payload.as_object_mut()

@@ -31,7 +31,7 @@ use crate::context_menu::{
     build_section_menu, confirm_dialog, context_menu_overlay,
 };
 use crate::form::field_editor_style;
-use crate::header::{ChatHeader, chat_header, page_header, panel_header};
+use crate::header::{ChatHeader, chat_header, page_header};
 use crate::inspector::{
     DetailsCallbacks, DetailsPanel, DetailsTab, SkillItem, StringHandler, inspector,
 };
@@ -48,15 +48,17 @@ use crate::settings::{
     SettingsViewProps, ThemeMode, UserPrefs, UserPrefsHandler,
 };
 use crate::shortcuts::{
-    CloseWindow, DismissOverlay, FocusSearch, NewBotAction, NewChatAction, NextBot, OpenPalette,
-    OpenSettings, OpenShortcuts, PreviousBot, SelectBot1, SelectBot2, SelectBot3, SelectBot4,
-    SelectBot5, SelectBot6, SelectBot7, SelectBot8, SelectBot9, ShortcutsSheet, ToggleDetails,
+    CloseWindow, DismissOverlay, FocusComposer, NewBotAction, NewChatAction, NextBot, OpenPalette,
+    OpenSettings, OpenShortcuts, PreviousBot, ResetZoom, SearchBots, SelectBot1, SelectBot2,
+    SelectBot3, SelectBot4, SelectBot5, SelectBot6, SelectBot7, SelectBot8, SelectBot9,
+    ShortcutsSheet, ToggleDetails, ZoomIn, ZoomOut,
 };
 use crate::sidebar::{
     ClickHandler, DraggedBot, DropTarget, FooterRow, InlineRename, InlineRenameTarget,
     MessageSearchHit, RailPopoverSpec, SelectBotHandler, Sidebar, SidebarActions, SidebarAvatars,
     activity_to_avatar_state, rail_chats_popover, roster_order, sidebar,
 };
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 use crate::transcript::{AnswerHandler, ReactHandler, ReplyHandler, Transcript};
 
@@ -519,6 +521,9 @@ impl BotWindow {
         cx: &mut Context<Self>,
     ) {
         self.user_prefs = prefs;
+        tokens::set_zoom(prefs.zoom);
+        window.set_rem_size(tokens::px(tokens::REM_SIZE));
+        window.refresh();
         self.composer.update(cx, |composer, cx| {
             composer.set_send_with_cmd_enter(prefs.send_key == SendKey::CmdEnter, cx);
             composer.set_busy_send(prefs.busy_send);
@@ -709,14 +714,32 @@ impl BotWindow {
         }
     }
 
-    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.prefs.sidebar_compact {
-            self.prefs.sidebar_compact = false;
-            self.emit_prefs(window, cx);
-        }
-        let handle = self.search.read(cx).focus_handle(cx);
-        window.focus(&handle, cx);
-        cx.notify();
+    pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.focus(window, cx));
+    }
+
+    pub fn zoom_by(&mut self, steps: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let zoom = tokens::zoom_step(self.user_prefs.zoom, steps);
+        self.apply_user_prefs(
+            UserPrefs {
+                zoom,
+                ..self.user_prefs
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub fn reset_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_user_prefs(
+            UserPrefs {
+                zoom: tokens::ZOOM_DEFAULT,
+                ..self.user_prefs
+            },
+            window,
+            cx,
+        );
     }
 
     pub fn select_bot_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1483,6 +1506,7 @@ impl BotWindow {
         let entity = cx.entity();
         DetailsCallbacks {
             on_close: close_details,
+            on_manage: Self::handler(cx, |this, window, cx| this.open_bot_menu(window, cx)),
             on_resize_start: start_details_resize,
             on_resize_reset: reset_details,
             on_select_tab: Rc::new({
@@ -1607,8 +1631,8 @@ impl BotWindow {
         let Some(kind) = self.drag else {
             return;
         };
-        let window_width: f32 = window.viewport_size().width.into();
-        let x: f32 = position.x.into();
+        let window_width = tokens::unzoom(window.viewport_size().width);
+        let x = tokens::unzoom(position.x);
         match kind {
             ResizeDrag::Sidebar => {
                 let can_expand = window_width >= tokens::SIDEBAR_MIN_WIDTH + tokens::CHAT_MIN_WIDTH;
@@ -1780,17 +1804,14 @@ impl BotWindow {
             ChatHeader {
                 bot: active_bot.as_ref(),
                 avatar_t: self.avatar_t,
-                inspector_open: self.inspector_open,
-                header_width: chat_col_w,
                 appearance: self.appearance,
                 palette,
-                on_toggle_inspector: toggle.clone(),
+                on_toggle_inspector: toggle,
             },
             window,
             cx,
         );
         let details_panel = active_bot.as_ref().filter(|_| details_visible).map(|bot| {
-            let panel_hdr = panel_header(palette, close_details.clone(), window, cx);
             let callbacks =
                 self.details_callbacks(close_details, start_details_resize, reset_details, cx);
             inspector(
@@ -1814,7 +1835,6 @@ impl BotWindow {
                     palette,
                     callbacks,
                 },
-                panel_hdr,
                 window,
                 cx,
             )
@@ -2095,6 +2115,13 @@ impl BotWindow {
             )
         }));
         cx.notify();
+    }
+
+    fn open_bot_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bot) = self.active_bot().cloned() {
+            let anchor = window.mouse_position();
+            self.open_bot_context(bot, anchor, false, window, cx);
+        }
     }
 
     fn open_bot_context(
@@ -2456,7 +2483,7 @@ impl BotWindow {
 impl Render for BotWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = tokens::palette(self.appearance);
-        let window_width: f32 = window.viewport_size().width.into();
+        let window_width = tokens::unzoom(window.viewport_size().width);
         let effective_sidebar_w = self.effective_sidebar_width(window_width);
         let sidebar_policy = if self.drag == Some(ResizeDrag::Sidebar) {
             Transition::new(Duration::ZERO)
@@ -2678,8 +2705,12 @@ impl Render for BotWindow {
                     });
                 },
             );
-            context_menu_overlay(menu, window.viewport_size(), palette, dismiss, on_submenu)
-                .into_any_element()
+            let menu = ContextMenuState {
+                position: tokens::unzoom_point(menu.position),
+                ..menu.clone()
+            };
+            let viewport = tokens::unzoom_size(window.viewport_size());
+            context_menu_overlay(&menu, viewport, palette, dismiss, on_submenu).into_any_element()
         });
         let confirm_el = self.confirm.clone().map(|spec| {
             let on_close = Self::handler(cx, |this, _, cx| {
@@ -2689,8 +2720,7 @@ impl Render for BotWindow {
             confirm_dialog(&spec, palette, on_close, window, cx).into_any_element()
         });
 
-        div()
-            .id("app-window")
+        titlebar_drag(div().id("app-window"), window, cx)
             .test_support()
             .key_context("BotWindow")
             .track_focus(&self.focus_handle)
@@ -2715,8 +2745,20 @@ impl Render for BotWindow {
             .on_action(cx.listener(|this, _: &OpenShortcuts, window, cx| {
                 this.open_shortcuts(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-                this.focus_search(window, cx);
+            .on_action(cx.listener(|this, _: &SearchBots, window, cx| {
+                this.open_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusComposer, window, cx| {
+                this.focus_composer(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+                this.zoom_by(1.0, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                this.zoom_by(-1.0, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ResetZoom, window, cx| {
+                this.reset_zoom(window, cx);
             }))
             .on_action(cx.listener(|this, _: &PreviousBot, window, cx| {
                 this.step_bot(-1, window, cx);
@@ -2802,7 +2844,8 @@ fn bind_keys_once(cx: &mut App) {
         return;
     }
     bound.0 = true;
-    cx.bind_keys(crate::shortcuts::key_bindings());
+    let bindings = crate::shortcuts::key_bindings(cx);
+    cx.bind_keys(bindings);
 }
 
 fn ordered_visible_profiles(bots: &[BotSummary]) -> Vec<String> {
@@ -3079,4 +3122,34 @@ fn link_banner(
                 )
             }),
     )
+}
+
+pub(crate) fn titlebar_drag(
+    root: Stateful<Div>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let pressed = window.use_keyed_state("titlebar-pressed", cx, |_, _| false);
+    let down = pressed.clone();
+    let up = pressed.clone();
+    root.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+        if window.default_prevented() || tokens::unzoom(event.position.y) >= tokens::TITLEBAR_HEIGHT
+        {
+            return;
+        }
+        if event.click_count == 2 {
+            window.titlebar_double_click();
+        } else {
+            down.update(cx, |pressed, _| *pressed = true);
+        }
+    })
+    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+        up.update(cx, |pressed, _| *pressed = false);
+    })
+    .on_mouse_move(move |event, window, cx| {
+        if event.pressed_button == Some(MouseButton::Left) && *pressed.read(cx) {
+            pressed.update(cx, |pressed, _| *pressed = false);
+            window.start_window_move();
+        }
+    })
 }

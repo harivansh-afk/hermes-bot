@@ -5,6 +5,7 @@ use hermes_core::{ChecklistItem, ChecklistStatus, RowId, SubagentStatus};
 use crate::avatar::Avatar;
 use crate::cards::{card_row_wrap, card_shell, focus_ring_color, handle_tab_key};
 use crate::icon::{Icon, icon};
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
 #[derive(IntoElement)]

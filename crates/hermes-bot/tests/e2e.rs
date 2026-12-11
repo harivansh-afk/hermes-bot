@@ -136,9 +136,12 @@ fn search_details_and_plugins(cx: &mut HeadlessAppContext, handle: AnyWindowHand
         window.try_find("roster-row-default").is_some()
     });
 
-    click(cx, handle, "chat-header-inspector");
+    click(cx, handle, "chat-header-identity");
     wait_until(cx, handle, "the routines of a bot without any", |window| {
         window.try_find("inspector-no-routines").is_some()
+            && window
+                .try_find("inspector-close")
+                .is_some_and(|close| close.visible())
     });
     click(cx, handle, "inspector-close");
 

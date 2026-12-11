@@ -20,6 +20,7 @@ use crate::model_menu::{ModelMenu, PickModelHandler};
 use crate::motion::{RoundButton, round_button};
 use crate::settings::BusySend;
 use crate::sidebar::ClickHandler;
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, BotAccent, Palette};
 
 pub type SendHandler = Box<dyn Fn(String, &mut Window, &mut App)>;
@@ -639,7 +640,7 @@ impl Composer {
                 &[run(label.len())],
                 None,
             );
-            f32::from(shaped.width) + tokens::COMPOSER_GAP
+            tokens::unzoom(shaped.width) + tokens::COMPOSER_GAP
         };
         let one_row_w = capsule_w
             - 2.0 * (tokens::COMPOSER_PAD_X + tokens::COMPOSER_GAP + tokens::COMPOSER_BUTTON_SIZE)
@@ -651,7 +652,7 @@ impl Composer {
                 &[run(text.len())],
                 None,
             );
-            if f32::from(shaped.width) <= one_row_w {
+            if tokens::unzoom(shaped.width) <= one_row_w {
                 return None;
             }
         }

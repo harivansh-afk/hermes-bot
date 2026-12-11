@@ -9,6 +9,7 @@ use crate::avatar::Avatar;
 use crate::form::{ButtonKind, CardButton, card_button};
 use crate::icon::{Icon, icon};
 use crate::sidebar::{ClickHandler, SaveLookHandler};
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
 pub(crate) type PickShapeHandler = Rc<dyn Fn(Shape, &mut Window, &mut App)>;

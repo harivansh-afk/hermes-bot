@@ -103,6 +103,7 @@ fn window_prefs_roundtrip() {
         queue_while_busy: true,
         notifications: false,
         notification_sound: false,
+        zoom: 1.3,
     };
     cache.store_prefs(prefs).expect("prefs store");
     assert_eq!(Cache::open(&dir).expect("reopens").prefs(), Some(prefs));
@@ -128,6 +129,7 @@ fn older_prefs_json_loads_with_defaults_for_new_fields() {
     assert!(!prefs.queue_while_busy);
     assert!(prefs.notifications);
     assert!(prefs.notification_sound);
+    assert_eq!(prefs.zoom, 1.0);
 }
 
 #[test]

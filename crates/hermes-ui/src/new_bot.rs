@@ -22,6 +22,7 @@ use crate::form::{
 };
 use crate::icon::{Icon, icon};
 use crate::sidebar::{BotLook, ClickHandler};
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
 pub type CreateBotHandler = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
