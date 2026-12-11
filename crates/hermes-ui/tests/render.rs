@@ -1513,6 +1513,28 @@ fn assert_composer_shape_model_and_keys(cx: &mut HeadlessAppContext) {
         assert_eq!(send.left() - model.bounds().right(), px(8.0));
     });
 
+    let sidebar: f32 = cx
+        .update_window(handle, |_, window, _| {
+            window.find("chat-pane").bounds().left().into()
+        })
+        .unwrap();
+    for pane_w in [500.0, 800.0, 1200.0, 1800.0] {
+        resize_window(cx, handle, sidebar + pane_w, 760.0);
+        advance(cx, handle, 250);
+        drive(cx, handle, |window, _| {
+            let pane = window.find("chat-pane").bounds();
+            let comp = window.find("composer").bounds();
+            assert_eq!(pane.size.width, px(pane_w), "pane width");
+            assert_eq!(
+                comp.size.width,
+                px(column(pane_w)),
+                "composer at pane {pane_w}"
+            );
+            assert_eq!(comp.size.height, px(44.0));
+            assert_eq!(comp.center().x, pane.center().x);
+            assert_eq!(pane.bottom() - comp.bottom(), px(16.0));
+        });
+    }
     resize_window(cx, handle, 1280.0, 760.0);
     advance(cx, handle, 250);
     drive(cx, handle, |window, _| {
@@ -1539,9 +1561,34 @@ fn assert_composer_shape_model_and_keys(cx: &mut HeadlessAppContext) {
     resize_window(cx, handle, 1040.0, 760.0);
     advance(cx, handle, 250);
 
+    let send = cx
+        .update_window(handle, |_, window, _| window.find("composer-send").bounds())
+        .unwrap();
+    let fill_at = point(send.left() + px(5.0), send.center().y);
+    let idle = sample_pixel(cx, handle, fill_at);
+    assert_rgb_close(idle, [0xff, 0xff, 0xff], "an idle send button is white");
     drive(cx, handle, |window, cx| {
         window.click("composer-input", cx);
-        window.input("hi", cx);
+        window.input("h", cx);
+    });
+    advance(cx, handle, 50);
+    let mid = sample_pixel(cx, handle, fill_at);
+    let ready_fill =
+        hex_rgb(tokens::bot_accent(Look::from_id("kenny").color, Appearance::Light).cta_bg);
+    assert!(
+        mid[..3] != idle[..3] && mid[..3] != ready_fill[..],
+        "the send fill is mid transition at 50ms: {mid:?}"
+    );
+    advance(cx, handle, 300);
+    assert_rgb_close(
+        sample_pixel(cx, handle, fill_at),
+        ready_fill,
+        "send takes the bot colour",
+    );
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find("composer").bounds().size.height, px(44.0));
+        assert!(window.try_find("composer-controls-row").is_none());
+        window.input("i", cx);
     });
     advance(cx, handle, 350);
     drive(cx, handle, |window, _| {
@@ -2269,8 +2316,8 @@ fn assert_empty_chat(cx: &mut HeadlessAppContext) {
         let empty = window.find("chat-empty");
         assert_eq!(empty.label(), Some("Kenny"));
         let avatar = window.find("chat-empty-avatar").bounds();
-        assert_eq!(avatar.size.width, px(128.0));
-        assert_eq!(avatar.size.height, px(128.0));
+        assert_eq!(avatar.size.width, px(64.0));
+        assert_eq!(avatar.size.height, px(64.0));
         let empty_cx: f32 = empty.bounds().center().x.into();
         let avatar_cx: f32 = avatar.center().x.into();
         assert!((empty_cx - avatar_cx).abs() <= 1.0);
@@ -2356,12 +2403,354 @@ fn render_markdown(cx: &mut HeadlessAppContext) {
     drive(cx, handle, |_, cx| {
         view.update(cx, |this, cx| this.set_appearance(Appearance::Dark, cx));
     });
-    let dark = cx.capture_screenshot(handle).unwrap();
     assert!(
-        !has_light_block(dark.as_raw(), dark.width() as usize),
+        !light_block_above_composer(cx, handle),
         "dark markdown paints a light block"
     );
     save(cx, handle, &view, BotWindow::set_appearance, "markdown");
+}
+
+struct Shot {
+    rgba: Vec<u8>,
+    width: usize,
+}
+
+impl Shot {
+    fn take(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) -> Self {
+        let shot = cx.capture_screenshot(handle).unwrap();
+        Self {
+            width: shot.width() as usize,
+            rgba: shot.into_raw(),
+        }
+    }
+
+    fn pixel(&self, x: usize, y: usize) -> [i32; 3] {
+        let at = (y * self.width + x) * 4;
+        [0, 1, 2].map(|c| i32::from(self.rgba[at + c]))
+    }
+
+    fn ink(&self, area: Bounds<Pixels>, round: bool, bg_at: Point<Pixels>) -> [f32; 4] {
+        let bg = self.pixel(f32::from(bg_at.x) as usize, f32::from(bg_at.y) as usize);
+        let (left, top) = (f32::from(area.left()), f32::from(area.top()));
+        let (right, bottom) = (f32::from(area.right()), f32::from(area.bottom()));
+        let (cx, cy, r) = (
+            (left + right) / 2.0,
+            (top + bottom) / 2.0,
+            (right - left) / 2.0,
+        );
+        let mut found = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for y in top.ceil() as usize..bottom.floor() as usize {
+            for x in left.ceil() as usize..right.floor() as usize {
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                if round && (fx - cx).hypot(fy - cy) > r {
+                    continue;
+                }
+                let pixel = self.pixel(x, y);
+                let diff: i32 = (0..3).map(|c| (pixel[c] - bg[c]).abs()).sum();
+                if diff > 96 {
+                    found = [
+                        found[0].min(fx - 0.5),
+                        found[1].min(fy - 0.5),
+                        found[2].max(fx + 0.5),
+                        found[3].max(fy + 0.5),
+                    ];
+                }
+            }
+        }
+        assert!(found[0] < found[2], "no ink in {area:?}");
+        found
+    }
+}
+
+fn assert_shot_icon_centred(shot: &Shot, button: Bounds<Pixels>, inset: f32, name: &str) {
+    let r = f32::from(button.size.width) / 2.0 - inset;
+    let centre = button.center();
+    let area = Bounds::centered_at(centre, size(px(2.0 * r), px(2.0 * r)));
+    let ink = shot.ink(area, true, point(centre.x, centre.y - px(r - 0.5)));
+    let dx = (ink[0] + ink[2]) / 2.0 - f32::from(centre.x);
+    let dy = (ink[1] + ink[3]) / 2.0 - f32::from(centre.y);
+    println!("centring {name}: ink {ink:?} dx {dx:+.2} dy {dy:+.2}");
+    assert!(
+        dx.abs() <= 0.5 && dy.abs() <= 0.5,
+        "{name} icon off centre by {dx:+.2},{dy:+.2}"
+    );
+}
+
+fn assert_cap_centred(shot: &Shot, glyph: Bounds<Pixels>, anchor_y: Pixels, name: &str) {
+    let ink = shot.ink(glyph, false, glyph.origin);
+    let dy = (ink[1] + ink[3]) / 2.0 - f32::from(anchor_y);
+    println!("centring {name}: ink {ink:?} dy {dy:+.2}");
+    assert!(dy.abs() <= 0.5, "{name} sits {dy:+.2} off the centre line");
+}
+
+const WIDE_TABLE: &str = "Here is the plan.\n\n| Task | Owner | Due | Status | Notes |\n| --- | --- | --- | --- | --- |\n| Review pull requests | Scout | Monday | In progress | Two are waiting on a second reviewer before they can merge |\n| Benchmark | Scout | Tuesday | Not started | Needs the new dataset to finish uploading first |\n\n```rust\nlet greeting = \"a code line long enough that it has to scroll sideways inside its own block to be read\";\n```\n\nTell me where to start.";
+
+fn open_wide_table_window(cx: &mut HeadlessAppContext) -> (AnyWindowHandle, Entity<BotWindow>) {
+    let mut rows: Vec<serde_json::Value> = (0..8)
+        .map(|i| {
+            serde_json::json!({"id": i + 1, "body": {"Assistant": {
+                "turn_id": format!("f-{i}"), "segment": 0,
+                "text": "Filler reply that gives the transcript something to scroll.", "streaming": false
+            }}})
+        })
+        .collect();
+    rows.push(serde_json::json!({"id": 20, "body": {"User": {"submission_id": "s-t", "text": "Plan my day"}}}));
+    rows.push(serde_json::json!({"id": 21, "body": {"Assistant": {
+        "turn_id": "t-table", "segment": 0, "text": WIDE_TABLE, "streaming": false
+    }}}));
+    let rows: Vec<Row> = serde_json::from_value(serde_json::Value::Array(rows)).unwrap();
+    open_window_sync(cx, 1180.0, tokens::WINDOW_HEIGHT, move |window, cx| {
+        cx.new(|cx| {
+            BotWindow::new(
+                WindowState {
+                    bots: five_bots(),
+                    selected: Some("kenny".to_owned()),
+                    rows,
+                    link: Link::Online,
+                    server: "hermes.example.com".to_owned(),
+                    now_unix: NOW_UNIX,
+                    utc_offset: 0,
+                    avatar_t: SAMPLE_T,
+                    prefs: WindowPrefs::default(),
+                },
+                |_, _, _| {},
+                window,
+                cx,
+            )
+        })
+    })
+}
+
+fn assert_cells_keep_their_ink(shot: &Shot, window: &mut Window) {
+    let card = window.find("block-table").bounds();
+    let mut rows = vec![
+        window
+            .within("block-table")
+            .find("block-table-header")
+            .bounds(),
+    ];
+    for row_ix in 0..2usize {
+        rows.push(window.find(("block-table-row", row_ix)).bounds());
+    }
+    let cells: Vec<Bounds<Pixels>> = (0..5usize)
+        .map(|col| {
+            window
+                .within("block-table-header")
+                .find(("block-table-cell", col))
+                .bounds()
+        })
+        .collect();
+    for row in rows {
+        for cell in &cells[..4] {
+            let edge = cell.right();
+            if edge + px(6.0) > card.right() {
+                continue;
+            }
+            let strip = Bounds::from_corners(
+                point(edge - px(6.0), row.top() + px(2.0)),
+                point(edge + px(6.0), row.bottom() - px(2.0)),
+            );
+            let bg = shot.pixel(
+                f32::from(cell.left() + px(3.0)) as usize,
+                f32::from(row.top() + px(3.0)) as usize,
+            );
+            for y in f32::from(strip.top()) as usize..f32::from(strip.bottom()) as usize {
+                for x in f32::from(strip.left()) as usize..f32::from(strip.right()) as usize {
+                    let pixel = shot.pixel(x, y);
+                    let diff: i32 = (0..3).map(|c| (pixel[c] - bg[c]).abs()).sum();
+                    assert!(diff <= 24, "ink crosses the cell edge at x={x} y={y}");
+                }
+            }
+        }
+    }
+}
+
+fn assert_wide_table_card_and_scroll(cx: &mut HeadlessAppContext) {
+    let (handle, view) = open_wide_table_window(cx);
+    cx.simulate_window_scale_factor_change(handle, 1.0);
+    advance(cx, handle, 300);
+    let shot = Shot::take(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let card = window.find("block-table").bounds();
+        let inner = window.find(("block-table-inner", 1usize)).bounds();
+        let column = window.find("composer").bounds();
+        assert_eq!(
+            card.size.width,
+            px(686.0),
+            "the table card is as wide as Grok's"
+        );
+        assert_eq!(
+            card.left(),
+            column.left(),
+            "the card starts at the column edge"
+        );
+        assert!(
+            inner.size.width > card.size.width,
+            "five columns overflow the card"
+        );
+        let copy = window.find("block-table-copy").bounds();
+        assert_eq!(copy.size, size(px(24.0), px(24.0)));
+        window.simulate_mouse_move(card.center(), cx);
+        window.render_frame(cx);
+        let tray = window.find("tray-more").bounds();
+        assert_eq!(
+            tray.right(),
+            column.right(),
+            "the hover tray fits beside the card"
+        );
+        let header = window
+            .within("block-table")
+            .find("block-table-header")
+            .bounds();
+        let first = window.find(("block-table-row", 0usize)).bounds();
+        assert_eq!(first.top(), header.bottom());
+        let notes = window
+            .within(("block-table-row", 0usize))
+            .find(("block-table-cell", 4usize))
+            .bounds();
+        assert!(
+            notes.size.height > px(20.0 + 24.0),
+            "the long note wraps inside its cell"
+        );
+        assert_cells_keep_their_ink(&shot, window);
+
+        window.scroll(
+            ("block-table-scroll", 1usize),
+            ScrollDelta::Pixels(point(px(-160.0), px(0.0))),
+            cx,
+        );
+        let scrolled = window.find(("block-table-inner", 1usize)).bounds();
+        assert_eq!(
+            scrolled.right(),
+            card.right() - px(1.0),
+            "the table scrolls sideways to its last column"
+        );
+
+        let card_before = window.find("block-table").bounds();
+        window.scroll(
+            ("block-table-scroll", 1usize),
+            ScrollDelta::Pixels(point(px(0.0), px(60.0))),
+            cx,
+        );
+        let card_after = window.find("block-table").bounds();
+        let after = window.find(("block-table-inner", 1usize)).bounds();
+        assert_eq!(
+            after.left() - card_after.left(),
+            scrolled.left() - card_before.left(),
+            "a vertical wheel leaves the table's sideways offset alone"
+        );
+        assert_eq!(
+            card_after.top() - card_before.top(),
+            px(60.0),
+            "a vertical wheel over the table scrolls the transcript"
+        );
+
+        let code = window.find(("block-code-body", 2usize)).bounds();
+        let code_text = window.find(("block-code-text", 2usize)).bounds();
+        window.scroll(
+            ("block-code-body", 2usize),
+            ScrollDelta::Pixels(point(px(-120.0), px(0.0))),
+            cx,
+        );
+        let code_scrolled = window.find(("block-code-text", 2usize)).bounds();
+        assert!(
+            code_text.size.width > code.size.width,
+            "the long code line overflows its block"
+        );
+        assert_eq!(
+            code_scrolled.left(),
+            code_text.left() - px(120.0),
+            "code scrolls sideways"
+        );
+    })
+    .unwrap();
+    save(cx, handle, &view, BotWindow::set_appearance, "table-card");
+}
+
+fn assert_icons_centred(cx: &mut HeadlessAppContext) {
+    let (handle, view) = open_markdown_window(cx, tokens::WINDOW_WIDTH, tokens::WINDOW_HEIGHT);
+    cx.simulate_window_scale_factor_change(handle, 1.0);
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_appearance(Appearance::Dark, cx));
+    });
+    drive(cx, handle, |_, cx| {
+        let transcript = view.read(cx).transcript().read(cx);
+        transcript.list_state().scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.0),
+        });
+        view.update(cx, |_, cx| cx.notify());
+    });
+    advance(cx, handle, 300);
+    let bounds = |cx: &mut HeadlessAppContext, id: &'static str| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.find(id).bounds()
+        })
+        .unwrap()
+    };
+    let attach = bounds(cx, "composer-attach");
+    let send = bounds(cx, "composer-send");
+    let scroll = bounds(cx, "scroll-to-bottom");
+    let input = bounds(cx, "composer-input");
+    let pill = bounds(cx, "chat-header-identity");
+    let name = bounds(cx, "chat-header-name");
+    let shot = Shot::take(cx, handle);
+    assert_shot_icon_centred(&shot, attach, 3.0, "plus");
+    assert_shot_icon_centred(&shot, send, 3.0, "send idle");
+    assert_shot_icon_centred(&shot, scroll, 3.0, "scroll to bottom");
+    let glyph = |text: Bounds<Pixels>, top: Pixels, bottom: Pixels| {
+        Bounds::from_corners(
+            point(text.left(), top),
+            point(text.left() + px(9.0), bottom),
+        )
+    };
+    let capsule = bounds(cx, "composer");
+    assert_cap_centred(
+        &shot,
+        glyph(input, capsule.top() + px(6.0), capsule.bottom() - px(6.0)),
+        attach.center().y,
+        "composer placeholder",
+    );
+    assert_cap_centred(
+        &shot,
+        glyph(name, pill.top() + px(4.0), pill.bottom() - px(4.0)),
+        pill.center().y,
+        "header name",
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.click("composer-input", cx);
+        window.input("ready", cx);
+    });
+    advance(cx, handle, 300);
+    let send = bounds(cx, "composer-send");
+    let shot = Shot::take(cx, handle);
+    assert_shot_icon_centred(&shot, send, 3.0, "send ready");
+
+    let (handle, _) = open_markdown_window(cx, tokens::WINDOW_WIDTH, 1700.0);
+    cx.simulate_window_scale_factor_change(handle, 1.0);
+    advance(cx, handle, 300);
+    let (react, reply, more, copy) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let bubble = window.find_all("transcript-assistant")[1].bounds();
+            window.simulate_mouse_move(bubble.center(), cx);
+            window.render_frame(cx);
+            (
+                window.find("tray-react").bounds(),
+                window.find("tray-reply").bounds(),
+                window.find("tray-more").bounds(),
+                window.find("block-table-copy").bounds(),
+            )
+        })
+        .unwrap();
+    let shot = Shot::take(cx, handle);
+    assert_shot_icon_centred(&shot, react, 3.0, "tray reaction");
+    assert_shot_icon_centred(&shot, reply, 3.0, "tray reply");
+    assert_shot_icon_centred(&shot, more, 3.0, "tray more");
+    assert_shot_icon_centred(&shot, copy, 3.0, "table copy");
 }
 
 fn assert_selection_spans_blocks(cx: &mut HeadlessAppContext) {
@@ -2411,9 +2800,20 @@ fn assert_bubbles_and_banners_fit_at_all_widths(cx: &mut HeadlessAppContext) {
                 .map(|bubble| bubble.bounds())
                 .collect::<Vec<_>>();
             assert_eq!(bubbles.len(), 4);
-            for bubble in bubbles {
+            let tables: Vec<Bounds<Pixels>> = window
+                .find_all("block-table")
+                .iter()
+                .map(|table| table.bounds())
+                .collect();
+            let parts = window
+                .find_all("transcript-assistant-part")
+                .into_iter()
+                .map(|part| part.bounds());
+            for bubble in bubbles.into_iter().chain(parts) {
+                let hosts_table = tables.iter().any(|table| bubble.contains(&table.origin));
                 assert!(
-                    bubble.size.width <= px(expected_max + 0.5) && bubble.right() < pane.right(),
+                    (hosts_table || bubble.size.width <= px(expected_max + 0.5))
+                        && bubble.right() < pane.right(),
                     "at {win_w}px a bubble exceeded {expected_max}px: {bubble:?}"
                 );
             }
@@ -2468,7 +2868,16 @@ fn assert_bubbles_and_banners_fit_at_all_widths(cx: &mut HeadlessAppContext) {
     );
 }
 
-fn has_light_block(rgba: &[u8], width: usize) -> bool {
+fn light_block_above_composer(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) -> bool {
+    let composer_top: f32 = cx
+        .update_window(handle, |_, window, _| {
+            window.find("composer").bounds().top().into()
+        })
+        .unwrap();
+    let shot = cx.capture_screenshot(handle).unwrap();
+    let width = shot.width() as usize;
+    let rows = (composer_top * SCALE_2X) as usize * 4 * width;
+    let rgba = &shot.as_raw()[..rows];
     let mut heights = vec![0; width];
     rgba.chunks_exact(4 * width).any(|row| {
         let mut run = 0;
@@ -3366,9 +3775,8 @@ fn assert_chrome_blocks_both_themes(cx: &mut HeadlessAppContext) {
         .unwrap();
 
         if appearance == Appearance::Dark {
-            let dark = cx.capture_screenshot(handle).unwrap();
             assert!(
-                !has_light_block(dark.as_raw(), dark.width() as usize),
+                !light_block_above_composer(cx, handle),
                 "dark chrome blocks painted a light block"
             );
         }
@@ -3782,6 +4190,16 @@ fn assert_chrome_dates_unread_system_and_grouped_corners(cx: &mut HeadlessAppCon
         window.render_frame(cx);
         assert_eq!(window.find("transcript-relay").expanded(), Some(true));
         assert!(window.try_find("transcript-relay-expanded").is_some());
+        let avatar_sizes: Vec<Size<Pixels>> = window
+            .find_all("transcript-relay-avatar")
+            .iter()
+            .map(|avatar| avatar.bounds().size)
+            .collect();
+        assert_eq!(
+            avatar_sizes,
+            vec![size(px(24.0), px(24.0)); 2],
+            "pill and message avatars"
+        );
 
         let routine_pill = window.find("transcript-routine");
         assert_eq!(
@@ -5806,6 +6224,8 @@ fn main() {
     assert_empty_chat(&mut cx);
     render_markdown(&mut cx);
     assert_selection_spans_blocks(&mut cx);
+    assert_icons_centred(&mut cx);
+    assert_wide_table_card_and_scroll(&mut cx);
     assert_bubbles_and_banners_fit_at_all_widths(&mut cx);
     assert_connect_view(&mut cx);
     assert_dialog_details_and_pages(&mut cx);
@@ -7108,10 +7528,7 @@ fn assert_cards_subagent_and_checklist(cx: &mut HeadlessAppContext) {
             );
             assert_eq!(
                 window.find("card-subagent-avatar").bounds().size,
-                size(
-                    px(tokens::SUBAGENT_AVATAR_SIZE),
-                    px(tokens::SUBAGENT_AVATAR_SIZE)
-                )
+                size(px(24.0), px(24.0))
             );
             assert_eq!(window.find("card-subagent-status").label(), Some("Running"));
             assert_eq!(window.find("card-subagent-toggle").expanded(), Some(false));

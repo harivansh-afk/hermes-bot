@@ -118,6 +118,7 @@ pub struct Transcript {
     bot_color: Color,
     bot_identity: Identity,
     pane_width: f32,
+    ui_font: Font,
     bottom_inset: f32,
     now_unix: i64,
     utc_offset: i64,
@@ -178,6 +179,7 @@ impl Transcript {
             bot_color,
             bot_identity,
             pane_width: tokens::WINDOW_WIDTH - tokens::SIDEBAR_DEFAULT_WIDTH,
+            ui_font: font(".SystemUIFont"),
             bottom_inset: tokens::COMPOSER_COLLAPSED_HEIGHT + tokens::COMPOSER_BOTTOM_INSET,
             now_unix: 0,
             utc_offset: 0,
@@ -619,6 +621,7 @@ impl Transcript {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.ui_font = window.text_style().font();
         let palette = tokens::palette(self.appearance);
         let accent = tokens::bot_accent(self.bot_color, self.appearance);
         let max_w = self.bubble_max_width();
@@ -740,6 +743,14 @@ impl Transcript {
             row_id,
             appearance: self.appearance,
             bot_color: self.bot_color,
+            card_max_w: tokens::TABLE_CARD_MAX_WIDTH.min(
+                tokens::chat_column_width(self.pane_width)
+                    - tokens::HOVER_TRAY_GAP
+                    - 3.0 * tokens::HOVER_TRAY_BTN_SIZE
+                    - 2.0 * tokens::HOVER_TRAY_BTN_GAP,
+            ),
+            text_system: cx.text_system().clone(),
+            font: self.ui_font.clone(),
             max_w,
             expanded_code: &self.expanded_code,
             copied_code: self.copied_code,
@@ -910,12 +921,7 @@ impl Transcript {
                     Some(
                         render_delivered_card(
                             "transcript-relay-detail",
-                            Avatar::themed(
-                                still(Identity::from_name(from)),
-                                px(tokens::SYSTEM_PILL_AVATAR_SIZE),
-                                self.appearance,
-                            )
-                            .into_any_element(),
+                            relay_avatar(from, self.appearance),
                             from,
                             rendered,
                             theme,
@@ -939,12 +945,7 @@ impl Transcript {
                 id: "transcript-relay",
                 prefix,
                 sender_label: &label,
-                mark: Avatar::themed(
-                    still(Identity::from_name(&first_peer)),
-                    px(tokens::SYSTEM_PILL_AVATAR_SIZE),
-                    self.appearance,
-                )
-                .into_any_element(),
+                mark: relay_avatar(&first_peer, self.appearance),
                 expanded,
                 palette,
             },
@@ -1185,14 +1186,22 @@ impl Transcript {
             (args.max_w - tokens::BUBBLE_PAD_X * 2.0).max(0.0)
         };
         let rendered_blocks = self.render_message_blocks(row.id, &parsed_blocks, inner_max_w, cx);
-        let bubble = render_assistant_bubble(
-            text,
-            rendered_blocks,
-            args.corners,
-            args.max_w,
-            media_only,
-            args.palette,
-        );
+        let has_table = parsed_blocks
+            .iter()
+            .any(|block| matches!(block.kind, BlockKind::Table { .. }));
+        let bubble = if has_table {
+            render_assistant_with_tables(text, &parsed_blocks, rendered_blocks, args)
+        } else {
+            render_assistant_bubble(
+                "transcript-assistant",
+                text,
+                rendered_blocks,
+                args.corners,
+                args.max_w,
+                media_only,
+                args.palette,
+            )
+        };
         self.wrap_message_chrome(
             MessageChrome {
                 row_id: row.id,
@@ -1704,6 +1713,7 @@ fn render_user_bubble(
 }
 
 fn render_assistant_bubble(
+    id: &'static str,
     text: &str,
     rendered_blocks: Vec<AnyElement>,
     corners: Corners,
@@ -1712,7 +1722,7 @@ fn render_assistant_bubble(
     palette: Palette,
 ) -> AnyElement {
     div()
-        .id("transcript-assistant")
+        .id(id)
         .test_support()
         .role(Role::Group)
         .aria_label(text.to_owned())
@@ -1735,6 +1745,52 @@ fn render_assistant_bubble(
         .line_height(px(tokens::LINE_HEIGHT_LG))
         .text_color(rgb(palette.text_primary))
         .children(rendered_blocks)
+        .into_any_element()
+}
+
+fn render_assistant_with_tables(
+    text: &str,
+    parsed_blocks: &[Block],
+    rendered_blocks: Vec<AnyElement>,
+    args: RowRenderArgs,
+) -> AnyElement {
+    let mut parts: Vec<AnyElement> = Vec::new();
+    let mut prose: Vec<AnyElement> = Vec::new();
+    let bubble_of = |children: Vec<AnyElement>| {
+        render_assistant_bubble(
+            "transcript-assistant-part",
+            "",
+            children,
+            args.corners,
+            args.max_w,
+            false,
+            args.palette,
+        )
+    };
+    for (block, element) in parsed_blocks.iter().zip(rendered_blocks) {
+        if matches!(block.kind, BlockKind::Table { .. }) {
+            if !prose.is_empty() {
+                parts.push(bubble_of(std::mem::take(&mut prose)));
+            }
+            parts.push(element);
+        } else {
+            prose.push(element);
+        }
+    }
+    if !prose.is_empty() {
+        parts.push(bubble_of(prose));
+    }
+    div()
+        .id("transcript-assistant")
+        .test_support()
+        .role(Role::Group)
+        .aria_label(text.to_owned())
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(tokens::BLOCK_GAP))
+        .children(parts)
         .into_any_element()
 }
 
@@ -2285,4 +2341,18 @@ fn group_reactions(reactions: &[Reaction]) -> Vec<(String, usize, bool)> {
         }
     }
     grouped
+}
+
+fn relay_avatar(name: &str, appearance: Appearance) -> AnyElement {
+    div()
+        .id("transcript-relay-avatar")
+        .test_support()
+        .size(px(tokens::MESSAGE_AVATAR_SIZE))
+        .flex_shrink_0()
+        .child(Avatar::themed(
+            still(Identity::from_name(name)),
+            px(tokens::MESSAGE_AVATAR_SIZE),
+            appearance,
+        ))
+        .into_any_element()
 }
