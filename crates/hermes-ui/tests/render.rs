@@ -3309,9 +3309,20 @@ fn assert_chrome_and_search(cx: &mut HeadlessAppContext, handle: AnyWindowHandle
         let tip = tip.bounds();
         assert_near(tip.origin.y - button.bottom(), 7.0, "tooltip gap");
         assert_near(tip.center().x - button.center().x, 0.0, "tooltip centred");
-        assert_eq!(tip.size.height, px(26.0));
+        assert_eq!(tip.size.height, px(25.0));
         assert!(window.try_find("sidebar-search-tooltip").is_none());
     });
+    let tip = cx
+        .update_window(handle, |_, window, _| {
+            window.find("sidebar-new-bot-tooltip").bounds()
+        })
+        .unwrap();
+    let shot = Shot::take(cx, handle);
+    let x = ((f32::from(tip.center().x) - 20.0) * SCALE_2X) as usize;
+    let top = (f32::from(tip.top()) * SCALE_2X) as usize;
+    let rows = [0, 1, 4].map(|dy| shot.pixel(x, top + dy));
+    assert_ne!(rows[0], rows[2], "tooltip border row");
+    assert_eq!(rows[1], rows[2], "tooltip border is one device pixel");
 }
 
 fn assert_offset(card: Bounds<Pixels>, window: &Window, id: &str, at: (f32, f32), wh: (f32, f32)) {

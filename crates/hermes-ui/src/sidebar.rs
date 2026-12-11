@@ -347,7 +347,7 @@ fn tooltip_bubble(
         .py(px(tokens::TOOLTIP_PAD_Y))
         .rounded(px(tokens::RADIUS_SM))
         .bg(rgb(palette.bg_elevated))
-        .border(px(tokens::BORDER_CONTROL))
+        .border(px(tokens::BORDER_HAIRLINE))
         .border_color(rgba(palette.border_secondary))
         .shadow(tokens::inline_shadows(palette))
         .text_size(px(tokens::FONT_SIZE_XS))
