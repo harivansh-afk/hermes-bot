@@ -72,14 +72,14 @@ fn wait_for_profile(
     }
 }
 
-fn find_side_chat_id(window: &Window) -> Option<String> {
+fn find_side_chat_id(window: &Window, skip: &str) -> Option<String> {
     window
         .find_all_by_role(Role::Button)
         .into_iter()
         .find_map(|el| {
             let id = el.path().last()?.to_string();
             let sid = id.strip_prefix("chat-row-")?;
-            (el.label() != Some("Bot Chat")).then(|| sid.to_owned())
+            (el.label() != Some("Bot Chat") && sid != skip).then(|| sid.to_owned())
         })
 }
 
@@ -157,15 +157,32 @@ fn e2e_sidebar() {
     });
     let handle = opened(&mut cx, opening);
 
-    wait_until(&mut cx, handle, "roster and chats to load", |window| {
-        window.try_find("roster-row-default").is_some()
-            && window.try_find("sidebar-pinned").is_some()
+    wait_until(&mut cx, handle, "roster to load", |window| {
+        window.try_find("sidebar-pinned").is_some()
             && window
                 .within("sidebar-pinned")
                 .try_find("roster-row-default")
                 .is_some()
             && window.try_find("link-banner").is_none()
-            && window.try_find("sidebar-new-chat").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find("sidebar-chats-reveal-default").is_none());
+    })
+    .expect("window open");
+
+    right_click(&mut cx, handle, "roster-row-default");
+    wait_until(&mut cx, handle, "New chat in the bot menu", |window| {
+        window.try_find("ctx-bot-new-chat").is_some()
+    });
+    click(&mut cx, handle, "ctx-bot-new-chat");
+    let mut first_sid = String::new();
+    wait_until(&mut cx, handle, "first side chat from the menu", |window| {
+        if let Some(sid) = find_side_chat_id(window, "") {
+            first_sid = sid;
+            true
+        } else {
+            false
+        }
     });
     wait_settled(
         &mut cx,
@@ -198,7 +215,7 @@ fn e2e_sidebar() {
     click(&mut cx, handle, "sidebar-new-chat");
     let mut side_sid = String::new();
     wait_until(&mut cx, handle, "created side chat", |window| {
-        if let Some(sid) = find_side_chat_id(window) {
+        if let Some(sid) = find_side_chat_id(window, &first_sid) {
             side_sid = sid;
             true
         } else {
@@ -273,6 +290,26 @@ fn e2e_sidebar() {
     wait_until(&mut cx, handle, "side chat deleted", |window| {
         window.try_find(side_row_id.clone()).is_none()
     });
+
+    right_click(
+        &mut cx,
+        handle,
+        SharedString::from(format!("chat-row-{first_sid}")),
+    );
+    wait_until(&mut cx, handle, "delete on the first side chat", |window| {
+        window.try_find("ctx-chat-delete").is_some()
+    });
+    click(&mut cx, handle, "ctx-chat-delete");
+    wait_until(&mut cx, handle, "delete confirm dialog", |window| {
+        window.try_find("confirm-dialog").is_some()
+    });
+    click(&mut cx, handle, "confirm-accept");
+    wait_until(
+        &mut cx,
+        handle,
+        "the last side chat gone collapses the list",
+        |window| window.try_find("sidebar-chats-reveal-default").is_none(),
+    );
 
     right_click(&mut cx, handle, "roster-row-default");
     wait_until(

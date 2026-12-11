@@ -1133,7 +1133,11 @@ fn chat_reveal(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let open = props.selected == Some(profile);
+    let open = props.selected == Some(profile)
+        && props
+            .chats
+            .iter()
+            .any(|chat| chat.is_chat() && !chat.is_bot_chat);
     let shown = window.use_keyed_state(
         SharedString::from(format!("sidebar-chats-shown-{profile}")),
         cx,

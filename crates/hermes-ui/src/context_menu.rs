@@ -746,6 +746,7 @@ impl Render for NamePrompt {
 }
 
 pub(crate) struct BotMenuCallbacks {
+    pub on_new_chat: ClickHandler,
     pub on_pin_toggle: ClickHandler,
     pub on_move_to_section: SectionChoiceHandler,
     pub on_new_section: ClickHandler,
@@ -761,6 +762,13 @@ pub(crate) fn build_bot_menu(
     pointer: Point<Pixels>,
     cb: BotMenuCallbacks,
 ) -> ContextMenuState {
+    let new_chat = action_item(
+        "ctx-bot-new-chat",
+        "New chat",
+        Icon::Plus,
+        false,
+        cb.on_new_chat,
+    );
     let unread = action_item(
         "ctx-bot-unread",
         if bot.attention == hermes_core::Attention::Unread {
@@ -792,6 +800,7 @@ pub(crate) fn build_bot_menu(
 
     if bot.pinned {
         let mut first = Vec::new();
+        first.push(new_chat);
         if !bot.is_default {
             first.push(action_item(
                 "ctx-bot-pin",
@@ -814,6 +823,7 @@ pub(crate) fn build_bot_menu(
 
     let mut first = Vec::new();
     if !bot.hidden {
+        first.push(new_chat);
         first.push(action_item(
             "ctx-bot-pin",
             "Pin",
