@@ -3102,14 +3102,19 @@ fn assert_cards_subagent_and_checklist(cx: &mut HeadlessAppContext) {
     drive(cx, handle, |_, cx| {
         view.update(cx, |this, cx| this.set_clock(NOW_UNIX, 0, 0.0, cx));
     });
-    let shimmer_a = cx.capture_screenshot(handle).unwrap();
+    let status_bounds = cx
+        .update_window(handle, |_, window, _| {
+            window.find("card-subagent-status").bounds()
+        })
+        .unwrap();
+    let shimmer_a = crop_bounds(cx, handle, status_bounds);
     drive(cx, handle, |_, cx| {
         view.update(cx, |this, cx| this.set_clock(NOW_UNIX, 0, 0.4, cx));
     });
-    let shimmer_b = cx.capture_screenshot(handle).unwrap();
+    let shimmer_b = crop_bounds(cx, handle, status_bounds);
     assert!(
         shimmer_a != shimmer_b,
-        "running subagent card must animate shimmer with avatar_t"
+        "running subagent status must animate shimmer with avatar_t"
     );
 
     drive(cx, handle, |window, cx| {
@@ -3168,4 +3173,23 @@ fn assert_cards_subagent_and_checklist(cx: &mut HeadlessAppContext) {
         BotWindow::set_appearance,
         "cards-status-done",
     );
+}
+
+fn crop_bounds(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    bounds: Bounds<Pixels>,
+) -> Vec<[u8; 4]> {
+    let shot = cx.capture_screenshot(handle).unwrap();
+    let x0 = (f32::from(bounds.origin.x) * SCALE_2X).floor().max(0.0) as u32;
+    let y0 = (f32::from(bounds.origin.y) * SCALE_2X).floor().max(0.0) as u32;
+    let x1 = ((f32::from(bounds.right()) * SCALE_2X).ceil() as u32).min(shot.width());
+    let y1 = ((f32::from(bounds.bottom()) * SCALE_2X).ceil() as u32).min(shot.height());
+    let mut pixels = Vec::new();
+    for y in y0..y1 {
+        for x in x0..x1 {
+            pixels.push(shot.get_pixel(x, y).0);
+        }
+    }
+    pixels
 }
