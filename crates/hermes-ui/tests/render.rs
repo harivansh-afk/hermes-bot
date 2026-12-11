@@ -1041,9 +1041,7 @@ fn assert_header_and_details_responsive(cx: &mut HeadlessAppContext) {
         let col = window.find("chat-column").bounds();
         assert_eq!(pill.size.height, px(40.0));
         assert_eq!(pill.top(), px(10.0));
-        let pill_cx: f32 = pill.center().x.into();
-        let col_cx: f32 = col.center().x.into();
-        assert!((pill_cx - col_cx).abs() <= 1.0);
+        assert_eq!(pill.center().x, col.center().x - px(2.0));
         assert_eq!(
             window.find("chat-header-avatar").bounds().size,
             size(px(24.0), px(24.0))
@@ -1223,6 +1221,10 @@ fn assert_header_and_menu_centring(cx: &mut HeadlessAppContext) {
     let handle = open_plain_bot_window(cx);
     drive(cx, handle, |window, cx| {
         let pill = window.find("chat-header-identity").bounds().center().y;
+        assert_eq!(
+            window.find("chat-header-identity").bounds().center().x,
+            px(638.0)
+        );
         for id in ["chat-header-avatar", "chat-header-name"] {
             assert_eq!(window.find(id).bounds().center().y, pill, "{id}");
         }
