@@ -169,3 +169,5 @@ The outbox and media blobs are not cached yet. A prompt typed while offline is l
 That release builds on Longbridge's `gpui-pre` snapshot. The app moves to the official `gpui` crate when `gpui-kit` releases on it.
 
 Async work runs on GPUI's executors: the foreground executor on the main thread and a background thread pool. Network I/O uses `smol`, which GPUI already depends on. There is no `tokio` runtime and no SQLite.
+
+The icons in `crates/hermes-ui/assets/icons` are unedited copies of Lucide 1.90.0 (`lucide-static`, ISC, with the Feather-derived icons under MIT), with its `LICENSE` beside them. Only `star.svg` differs: it is filled and unstroked so it works as a badge. `icon()` draws each one with a 1.25 px stroke at any size.
