@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::future::Future as _;
 use std::path::PathBuf;
@@ -11,10 +11,14 @@ use gpui_kit::{
     *,
 };
 use hermes_avatar::{Color, Identity, Shape, State, pose, still};
-use hermes_core::{Activity, Attention, BotSummary, Creation, Link, Plugin, Routine, RoutineState, Row, Session};
+use hermes_core::{
+    Activity, Attachment, Attention, BotSummary, Creation, Link, McpServer, McpStatus, ModelChoice,
+    Plugin, Routine, RoutineState, Row, Session, SlashCommand, Step, ToolCall, ToolOutcome,
+};
 use hermes_proto::{Envelope, Event, Inbound, Json, MessageComplete, MessageDelta, decode};
 use hermes_ui::{
-    Appearance, Avatar, BotWindow, ConnectView, Shell, WindowPrefs, WindowState, tokens,
+    Appearance, Avatar, BotWindow, ConnectView, RoutineRunItem, Shell, SkillItem, SkillSource,
+    WindowPrefs, WindowState, tokens,
 };
 
 const BG_HEX: u32 = 0xf9f8f7;
@@ -2392,6 +2396,619 @@ fn assert_dialog_details_and_pages(cx: &mut HeadlessAppContext) {
     assert_pages(cx, handle, &view, &asked);
 }
 
+fn assert_details_sections_and_routine_dialog(cx: &mut HeadlessAppContext) {
+    let mut bots = five_bots();
+    bots[0].description = "Watches deploys and prepares daily briefs.".to_owned();
+    let rows = vec![
+        serde_json::from_value::<Row>(serde_json::json!({
+            "id": 1,
+            "body": {
+                "User": {
+                    "submission_id": "lib-1",
+                    "text": "Review these files",
+                    "attachments": [
+                        {"name": "screen.png", "mime": "image/png", "path": "/tmp/screen.png"},
+                        {"name": "spec.pdf", "mime": "application/pdf", "path": "/tmp/spec.pdf"}
+                    ]
+                }
+            }
+        }))
+        .unwrap(),
+        serde_json::from_value::<Row>(serde_json::json!({
+            "id": 2,
+            "body": {
+                "Assistant": {
+                    "turn_id": "t-1",
+                    "segment": 0,
+                    "text": "Generated chart:\nMEDIA:/tmp/chart.png\nMEDIA:/tmp/summary.csv",
+                    "streaming": false
+                }
+            }
+        }))
+        .unwrap(),
+    ];
+
+    let events: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let (handle, view) = open_window_sync(cx, tokens::WINDOW_WIDTH, tokens::WINDOW_HEIGHT, {
+        let events = events.clone();
+        move |window, cx| {
+            cx.new(|cx| {
+                let mut view = BotWindow::new(
+                    WindowState {
+                        bots,
+                        selected: Some("kenny".to_owned()),
+                        rows,
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+                let e = events.clone();
+                view.set_on_edit_avatar(Rc::new(move |p, _, _| {
+                    e.borrow_mut().push(format!("avatar:{p}"));
+                }));
+                let e = events.clone();
+                view.set_on_rename_bot(Rc::new(move |p, name, _, _| {
+                    e.borrow_mut().push(format!("rename:{p}:{name}"));
+                }));
+                let e = events.clone();
+                view.set_on_pause_routine(Rc::new(move |id, _, _| {
+                    e.borrow_mut().push(format!("pause:{id}"));
+                }));
+                let e = events.clone();
+                view.set_on_resume_routine(Rc::new(move |id, _, _| {
+                    e.borrow_mut().push(format!("resume:{id}"));
+                }));
+                let e = events.clone();
+                view.set_on_run_routine(Rc::new(move |id, _, _| {
+                    e.borrow_mut().push(format!("run:{id}"));
+                }));
+                let e = events.clone();
+                view.set_on_delete_routine(Rc::new(move |id, _, _| {
+                    e.borrow_mut().push(format!("delete:{id}"));
+                }));
+                let e = events.clone();
+                view.set_on_load_routine_runs(Rc::new(move |id, _, _| {
+                    e.borrow_mut().push(format!("runs:{id}"));
+                }));
+                let e = events.clone();
+                view.set_on_load_skill_content(Rc::new(move |name, _, _| {
+                    e.borrow_mut().push(format!("skill:{name}"));
+                }));
+                let e = events.clone();
+                view.set_on_open_file(Rc::new(move |path, _, _| {
+                    e.borrow_mut().push(format!("open:{path}"));
+                }));
+                view
+            })
+        }
+    });
+
+    let routines = vec![
+        Routine {
+            id: "job-1".to_owned(),
+            name: "Morning brief".to_owned(),
+            schedule: "Every day at 9:00 AM".to_owned(),
+            enabled: true,
+            next_run: Some("Tomorrow 9:00 AM".to_owned()),
+            state: RoutineState::Scheduled,
+            last_run: Some("Today 9:00 AM".to_owned()),
+            last_status: Some("ok".to_owned()),
+            prompt_preview: "Summarize overnight deployments and priority alerts.".to_owned(),
+        },
+        Routine {
+            id: "job-2".to_owned(),
+            name: "Weekly review".to_owned(),
+            schedule: "Every Friday at 5:00 PM".to_owned(),
+            enabled: false,
+            next_run: None,
+            state: RoutineState::Paused,
+            last_run: None,
+            last_status: None,
+            prompt_preview: "Compile weekly changelog.".to_owned(),
+        },
+    ];
+    let skills = vec![
+        SkillItem {
+            name: "deploy-checklist".to_owned(),
+            description: "Verifies rollout metrics before promotion.".to_owned(),
+            provenance: SkillSource::Agent,
+            enabled: true,
+        },
+        SkillItem {
+            name: "github".to_owned(),
+            description: "Bundled GitHub skill.".to_owned(),
+            provenance: SkillSource::Bundled,
+            enabled: true,
+        },
+        SkillItem {
+            name: "team-notes".to_owned(),
+            description: "External notes skill.".to_owned(),
+            provenance: SkillSource::External,
+            enabled: true,
+        },
+    ];
+    let mcp = vec![
+        McpServer {
+            name: "docs".to_owned(),
+            transport: "stdio".to_owned(),
+            tools: 4,
+            status: McpStatus::Connected,
+            needs_auth: false,
+        },
+        McpServer {
+            name: "pager".to_owned(),
+            transport: "http".to_owned(),
+            tools: 0,
+            status: McpStatus::Failed,
+            needs_auth: false,
+        },
+    ];
+    let steps = vec![
+        Step::Reasoning {
+            text: "Checking the rollout dashboard first.".to_owned(),
+        },
+        Step::Tool(ToolCall {
+            call_id: "c1".to_owned(),
+            name: "terminal".to_owned(),
+            context: "kubectl rollout status".to_owned(),
+            outcome: ToolOutcome::Succeeded { seconds: 1.2 },
+        }),
+    ];
+
+    drive(cx, handle, |window, cx| {
+        window.click("chat-header-inspector", cx);
+        view.update(cx, |this, cx| {
+            this.set_routines(Some(&routines), cx);
+            this.set_skills(Some(&skills), cx);
+            this.set_mcp_servers(Some(&mcp), cx);
+            this.set_steps(&steps, cx);
+        });
+    });
+    advance(cx, handle, 350);
+
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find("inspector").bounds().size.width, px(320.0));
+        assert_eq!(
+            window.find("inspector-avatar").bounds().size,
+            size(px(64.0), px(64.0))
+        );
+        assert_eq!(
+            window
+                .find(("inspector-routine-switch", 0usize))
+                .bounds()
+                .size,
+            size(px(32.0), px(18.0))
+        );
+        assert_eq!(
+            window.find(("inspector-mcp-dot", 0usize)).bounds().size,
+            size(px(6.0), px(6.0))
+        );
+        assert!(window.try_find("inspector-other-skills-list").is_none());
+        assert!(window.try_find("inspector-steps").is_some());
+        assert!(window.try_find("steps-list").is_some());
+
+        window.click("inspector-avatar", cx);
+        window.click(("inspector-routine-switch", 0usize), cx);
+        window.click(("inspector-routine-switch", 1usize), cx);
+        window.click(("inspector-agent-skill", 0usize), cx);
+        window.click("inspector-other-skills-toggle", cx);
+    });
+    assert!(events.borrow().iter().any(|e| e == "avatar:kenny"));
+    assert!(events.borrow().iter().any(|e| e == "pause:job-1"));
+    assert!(events.borrow().iter().any(|e| e == "resume:job-2"));
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|e| e == "skill:deploy-checklist")
+    );
+
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("inspector-other-skills-list").is_some());
+        view.update(cx, |this, cx| {
+            this.set_skill_content(
+                "deploy-checklist".to_owned(),
+                "# Deploy Checklist\nCheck p99 latency.".to_owned(),
+                cx,
+            );
+        });
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(
+            window.find("inspector-skill-content").label(),
+            Some("# Deploy Checklist\nCheck p99 latency.")
+        );
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "details-activity",
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.click("inspector-name", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("inspector-name-input").is_some());
+        window.click("inspector-name-input", cx);
+        window.input(" II", cx);
+        window.press("enter", cx);
+    });
+    assert!(events.borrow().iter().any(|e| e == "rename:kenny:Kenny II"));
+
+    drive(cx, handle, |window, cx| {
+        window.click("inspector-new-routine", cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(
+            window.find("composer-input").value(),
+            Some("Set up a routine: ")
+        );
+    });
+
+    drive(cx, handle, |window, cx| {
+        window.click(("inspector-routine", 0usize), cx);
+        view.update(cx, |this, cx| {
+            this.set_routine_runs(
+                "job-1".to_owned(),
+                vec![RoutineRunItem {
+                    id: "run-1".to_owned(),
+                    title: "Morning brief run".to_owned(),
+                    status: "cron_complete".to_owned(),
+                    preview: "All systems green.".to_owned(),
+                    started_at: Some(NOW_UNIX - 300),
+                }],
+                cx,
+            );
+        });
+    });
+    drive(cx, handle, |window, cx| {
+        assert_eq!(
+            window.find("routine-dialog-card").bounds().size.width,
+            px(420.0)
+        );
+        assert_eq!(
+            window.find("routine-dialog-schedule").label(),
+            Some("Every day at 9:00 AM")
+        );
+        assert!(window.try_find(("routine-run-row", 0usize)).is_some());
+        window.click("routine-dialog-run", cx);
+        window.click("routine-dialog-delete", cx);
+    });
+    assert!(events.borrow().iter().any(|e| e == "run:job-1"));
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("routine-dialog-delete-confirm").is_some());
+        window.click("routine-dialog-delete-cancel", cx);
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "details-routine-dialog",
+    );
+    drive(cx, handle, |window, cx| {
+        window.click("routine-dialog-edit", cx);
+    });
+    advance(cx, handle, 350);
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("routine-dialog").is_none());
+        assert_eq!(
+            window.find("composer-input").value(),
+            Some("Change the routine \"Morning brief\": ")
+        );
+        assert_eq!(window.find("composer-input").focused(), Some(true));
+    });
+
+    drive(cx, handle, |window, cx| {
+        window.click("inspector-tab-library", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        let img0 = window.find(("inspector-library-image", 0usize)).bounds();
+        let img1 = window.find(("inspector-library-image", 1usize)).bounds();
+        assert_eq!(img0.size.height, px(96.0));
+        assert!(img1.origin.x > img0.origin.x);
+        assert!(
+            window
+                .try_find(("inspector-library-file", 0usize))
+                .is_some()
+        );
+        window.click(("inspector-library-image", 0usize), cx);
+        window.click(("inspector-library-file", 0usize), cx);
+    });
+    assert!(events.borrow().iter().any(|e| e == "open:/tmp/screen.png"));
+    assert!(events.borrow().iter().any(|e| e == "open:/tmp/spec.pdf"));
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "details-library",
+    );
+}
+
+fn assert_composer_states_picker_attachments_reply_drafts_slash(cx: &mut HeadlessAppContext) {
+    let sent: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let picked = Rc::new(RefCell::new(Vec::<(String, Option<String>)>::new()));
+    let detached: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let opened_models = Rc::new(Cell::new(0usize));
+
+    let (handle, view) = open_window_sync(cx, tokens::WINDOW_WIDTH, tokens::WINDOW_HEIGHT, {
+        let sent = sent.clone();
+        let picked = picked.clone();
+        let detached = detached.clone();
+        let opened_models = opened_models.clone();
+        move |window, cx| {
+            cx.new(|cx| {
+                let mut view = BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows: Vec::new(),
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+                view.set_on_send_with_attachments(
+                    Rc::new(move |text, _, _| sent.borrow_mut().push(text)),
+                    cx,
+                );
+                view.set_on_open_models(
+                    Rc::new(move |_, _| opened_models.set(opened_models.get() + 1)),
+                    cx,
+                );
+                view.set_on_pick_model(
+                    Rc::new(move |model, provider, _, _| {
+                        picked.borrow_mut().push((model, provider));
+                    }),
+                    cx,
+                );
+                view.set_on_detach(
+                    Rc::new(move |path, _, _| detached.borrow_mut().push(path.to_owned())),
+                    cx,
+                );
+                view
+            })
+        }
+    });
+
+    let models = vec![
+        ModelChoice {
+            label: "a1".to_owned(),
+            model: "alpha-1".to_owned(),
+            provider: "custom:agents-alpha".to_owned(),
+        },
+        ModelChoice {
+            label: "alpha-2".to_owned(),
+            model: "alpha-2".to_owned(),
+            provider: "custom:agents-alpha".to_owned(),
+        },
+        ModelChoice {
+            label: "claude-sonnet-4".to_owned(),
+            model: "anthropic/claude-sonnet-4".to_owned(),
+            provider: "anthropic".to_owned(),
+        },
+    ];
+    let commands = vec![
+        SlashCommand {
+            name: "/help".to_owned(),
+            description: "Show available commands".to_owned(),
+            category: "Info".to_owned(),
+        },
+        SlashCommand {
+            name: "/history".to_owned(),
+            description: "Show conversation history".to_owned(),
+            category: "Session".to_owned(),
+        },
+    ];
+
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("composer-state-send-disabled").is_some());
+        assert!(window.try_find("composer-send").is_some());
+        view.update(cx, |this, cx| {
+            this.set_models(&models, cx);
+            this.set_commands(&commands, cx);
+        });
+    });
+
+    drive(cx, handle, |window, cx| {
+        window.click("composer-input", cx);
+        window.input("hi", cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("composer-state-send-ready").is_some());
+    });
+
+    let mut running_bots = five_bots();
+    running_bots[0].activity = Activity::Streaming;
+    drive(cx, handle, |window, cx| {
+        view.update(cx, |this, cx| this.set_bots(&running_bots, cx));
+        window.render_frame(cx);
+        assert!(window.try_find("composer-state-send-running").is_some());
+        window.press("backspace", cx);
+        window.press("backspace", cx);
+    });
+    advance(cx, handle, 170);
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("composer-stop").is_some());
+        assert!(window.try_find("composer-state-stop").is_some());
+        assert_eq!(
+            window.find("composer-stop").bounds().size,
+            size(px(28.0), px(28.0))
+        );
+    });
+
+    let idle_bots = five_bots();
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_bots(&idle_bots, cx));
+    });
+    advance(cx, handle, 170);
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("composer-state-send-disabled").is_some());
+        window.click("composer-model", cx);
+    });
+    assert_eq!(opened_models.get(), 1);
+    drive(cx, handle, |window, _| {
+        let menu = window.find("model-menu").bounds();
+        let composer = window.find("composer").bounds();
+        assert_eq!(menu.size.width, px(260.0));
+        assert!(menu.bottom() <= composer.top());
+        assert_eq!(
+            window.find(("model-menu-provider", 0usize)).label(),
+            Some("agents-alpha")
+        );
+        assert_eq!(
+            window
+                .find(("model-menu-item", 0usize))
+                .bounds()
+                .size
+                .height,
+            px(32.0)
+        );
+        assert!(window.try_find("model-menu-check").is_some());
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "composer-model-menu",
+    );
+    drive(cx, handle, |window, cx| {
+        window.click("model-menu-filter", cx);
+        window.input("alpha-2", cx);
+        window.press("enter", cx);
+    });
+    assert_eq!(
+        picked.borrow().as_slice(),
+        &[("alpha-2".to_owned(), Some("custom:agents-alpha".to_owned()))]
+    );
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| {
+            this.set_pending_model(Some("alpha-2".to_owned()), cx);
+        });
+    });
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("composer-model-pending").is_some());
+    });
+
+    let attachments = vec![
+        Attachment {
+            name: "photo.png".to_owned(),
+            mime: "image/png".to_owned(),
+            path: "/tmp/photo.png".to_owned(),
+        },
+        Attachment {
+            name: "notes.txt".to_owned(),
+            mime: "text/plain".to_owned(),
+            path: "/tmp/notes.txt".to_owned(),
+        },
+    ];
+    drive(cx, handle, |window, cx| {
+        window.click("composer-attach", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("composer-attach-menu").is_some());
+        assert!(window.try_find("composer-attach-file").is_some());
+        assert!(window.try_find("composer-attach-image").is_some());
+        window.click("composer-attach", cx);
+        view.update(cx, |this, cx| {
+            this.set_pending_model(None, cx);
+            this.set_attachments(&attachments, cx);
+            this.set_reply(Some("Original bot line".to_owned()), cx);
+        });
+    });
+    advance(cx, handle, 350);
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find("composer-reply").bounds().size.height, px(36.0));
+        assert_eq!(
+            window
+                .find(("composer-attachment-thumb", 0usize))
+                .bounds()
+                .size,
+            size(px(24.0), px(24.0))
+        );
+        window.click(("composer-attachment-remove", 1usize), cx);
+    });
+    assert_eq!(detached.borrow().as_slice(), &["/tmp/notes.txt"]);
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "composer-rich",
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.click("composer-input", cx);
+        window.input("follow up", cx);
+        window.press("enter", cx);
+    });
+    assert_eq!(
+        sent.borrow().as_slice(),
+        &["> Original bot line\n\nfollow up"]
+    );
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("composer-reply").is_none());
+        view.update(cx, |this, cx| this.set_attachments(&[], cx));
+        window.click("composer-input", cx);
+        window.input("draft for kenny", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        window.click("roster-row-ada", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find("composer-input").value(), Some(""));
+        window.click("composer-input", cx);
+        window.input("draft for ada", cx);
+        window.click("roster-row-kenny", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert_eq!(
+            window.find("composer-input").value(),
+            Some("draft for kenny")
+        );
+        view.update(cx, |this, cx| this.prefill_composer("/he", window, cx));
+    });
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("composer-slash-menu").is_some());
+        assert_eq!(
+            window.find(("composer-slash-item", 0usize)).label(),
+            Some("/help")
+        );
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "composer-slash",
+    );
+    drive(cx, handle, |window, cx| {
+        window.press("enter", cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("composer-input").value(), Some("/help "));
+        assert!(window.try_find("composer-slash-menu").is_none());
+    });
+}
+
 fn main() {
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
@@ -2416,4 +3033,6 @@ fn main() {
     assert_bubbles_and_banners_fit_at_all_widths(&mut cx);
     assert_connect_view(&mut cx);
     assert_dialog_details_and_pages(&mut cx);
+    assert_details_sections_and_routine_dialog(&mut cx);
+    assert_composer_states_picker_attachments_reply_drafts_slash(&mut cx);
 }

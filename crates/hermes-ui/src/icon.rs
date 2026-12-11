@@ -17,9 +17,17 @@ pub(crate) enum Icon {
     Sidebar,
     ChevronRight,
     Star,
+    Check,
+    Paperclip,
+    Image,
+    File,
+    Trash,
+    Play,
+    Pencil,
+    ChevronDown,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 13] = [
+const ICONS: [(Icon, &str, &[u8]); 21] = [
     (
         Icon::Plus,
         "icons/plus.svg",
@@ -84,6 +92,46 @@ const ICONS: [(Icon, &str, &[u8]); 13] = [
         Icon::Star,
         "icons/star.svg",
         include_bytes!("../assets/icons/star.svg"),
+    ),
+    (
+        Icon::Check,
+        "icons/check.svg",
+        include_bytes!("../assets/icons/check.svg"),
+    ),
+    (
+        Icon::Paperclip,
+        "icons/paperclip.svg",
+        include_bytes!("../assets/icons/paperclip.svg"),
+    ),
+    (
+        Icon::Image,
+        "icons/image.svg",
+        include_bytes!("../assets/icons/image.svg"),
+    ),
+    (
+        Icon::File,
+        "icons/file.svg",
+        include_bytes!("../assets/icons/file.svg"),
+    ),
+    (
+        Icon::Trash,
+        "icons/trash.svg",
+        include_bytes!("../assets/icons/trash.svg"),
+    ),
+    (
+        Icon::Play,
+        "icons/play.svg",
+        include_bytes!("../assets/icons/play.svg"),
+    ),
+    (
+        Icon::Pencil,
+        "icons/pencil.svg",
+        include_bytes!("../assets/icons/pencil.svg"),
+    ),
+    (
+        Icon::ChevronDown,
+        "icons/chevron-down.svg",
+        include_bytes!("../assets/icons/chevron-down.svg"),
     ),
 ];
 

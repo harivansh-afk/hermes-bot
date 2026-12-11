@@ -5,10 +5,13 @@ mod form;
 mod header;
 mod icon;
 mod inspector;
+mod model_menu;
 mod motion;
 mod new_bot;
 mod pages;
+mod routine_dialog;
 mod sidebar;
+mod steps;
 pub mod tokens;
 mod transcript;
 mod window;
@@ -16,15 +19,21 @@ mod window;
 use gpui_kit::*;
 
 pub use avatar::Avatar;
-pub use composer::{Composer, InterruptHandler, SendHandler};
+pub use composer::{
+    Composer, DetachHandler, DraftChangeHandler, InterruptHandler, PasteImageHandler, PathsHandler,
+    SendAttachmentsHandler, SendHandler,
+};
 pub use connect::{ConnectHandler, ConnectView};
 pub use icon::Assets;
+pub use inspector::{DetailsTab, RenameBotHandler, SkillItem, SkillSource, StringHandler};
+pub use model_menu::PickModelHandler;
 pub use motion::WindowPrefs;
 pub use new_bot::CreateBotHandler;
+pub use routine_dialog::{RoutineActionHandler, RoutineRunItem};
 pub use sidebar::{ClickHandler, SelectBotHandler};
 pub use tokens::{Appearance, Palette};
 pub use transcript::{AnswerHandler, Transcript};
-pub use window::{BotWindow, PrefsHandler, ToggleSidebar, WindowState};
+pub use window::{BotWindow, DraftsHandler, PrefsHandler, ToggleSidebar, WindowState};
 
 pub struct Shell;
 

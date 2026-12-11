@@ -3,14 +3,15 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use hermes_avatar::{Identity, pose};
+use hermes_avatar::pose;
 use hermes_core::BotSummary;
 
 use crate::avatar::Avatar;
 use crate::icon::{Icon, icon};
+use crate::inspector::bot_identity;
 use crate::motion::{RoundButton, round_button};
 use crate::sidebar::{ClickHandler, activity_to_avatar_state, elevated_round_button};
-use crate::tokens::{self, Palette};
+use crate::tokens::{self, Appearance, Palette};
 
 #[derive(Default, Clone, Copy)]
 struct HoverPress {
@@ -23,6 +24,7 @@ pub(crate) struct ChatHeader<'a> {
     pub avatar_t: f32,
     pub inspector_open: bool,
     pub header_width: f32,
+    pub appearance: Appearance,
     pub palette: Palette,
     pub on_toggle_inspector: ClickHandler,
 }
@@ -33,6 +35,7 @@ pub(crate) fn chat_header(props: ChatHeader<'_>, window: &mut Window, cx: &mut A
         avatar_t,
         inspector_open,
         header_width,
+        appearance,
         palette,
         on_toggle_inspector,
     } = props;
@@ -47,6 +50,7 @@ pub(crate) fn chat_header(props: ChatHeader<'_>, window: &mut Window, cx: &mut A
             Some(identity_capsule(
                 bot,
                 avatar_t,
+                appearance,
                 palette,
                 on_toggle_inspector.clone(),
                 window,
@@ -98,6 +102,7 @@ pub(crate) fn chat_header(props: ChatHeader<'_>, window: &mut Window, cx: &mut A
 fn identity_capsule(
     bot: &BotSummary,
     avatar_t: f32,
+    appearance: Appearance,
     palette: Palette,
     on_toggle: ClickHandler,
     window: &mut Window,
@@ -118,7 +123,7 @@ fn identity_capsule(
         cx,
     );
     let avatar_pose = pose(
-        Identity::from_name(&bot.profile),
+        bot_identity(bot),
         activity_to_avatar_state(&bot.activity),
         avatar_t,
     );
@@ -179,7 +184,11 @@ fn identity_capsule(
                 .w(px(tokens::HEADER_AVATAR_SIZE))
                 .h(px(tokens::HEADER_AVATAR_SIZE))
                 .flex_shrink_0()
-                .child(Avatar::new(avatar_pose, px(tokens::HEADER_AVATAR_SIZE))),
+                .child(Avatar::themed(
+                    avatar_pose,
+                    px(tokens::HEADER_AVATAR_SIZE),
+                    appearance,
+                )),
         )
         .child(
             div()

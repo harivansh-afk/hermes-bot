@@ -681,6 +681,7 @@ SCENARIOS = {
             "    name: Agents Alpha\n"
             "    base_url: {base_url}\n"
             "    api_key: dummy-key\n"
+            "    discover_models: false\n"
             "    models:\n"
             "      - alpha-1\n"
             "      - alpha-2\n"

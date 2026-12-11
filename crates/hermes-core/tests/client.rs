@@ -1284,11 +1284,7 @@ fn routines_pause_resume_delete_run_now_and_refresh_on_cron_changed() {
 
     let list = client.routines().expect("routines loaded");
     assert_eq!(
-        (
-            list.len(),
-            list[0].state,
-            list[0].prompt_preview.as_str()
-        ),
+        (list.len(), list[0].state, list[0].prompt_preview.as_str()),
         (1, RoutineState::Scheduled, "Write daily digest.")
     );
     let job_id = list[0].id.clone();
@@ -1306,7 +1302,10 @@ fn routines_pause_resume_delete_run_now_and_refresh_on_cron_changed() {
         Reply::CronManage(typed::<CronManageReply>(&crons[1].1)),
     ));
     ok(&mut client, &refresh, Reply::CronList(typed(&crons[2].1)));
-    assert_eq!(client.routines().expect("paused")[0].state, RoutineState::Paused);
+    assert_eq!(
+        client.routines().expect("paused")[0].state,
+        RoutineState::Paused
+    );
 
     let resume = one(client.step(
         Input::ResumeRoutine {
@@ -1472,39 +1471,29 @@ fn attachments_stage_submit_and_appear_on_user_row() {
 
 #[test]
 fn routine_state_parses_all_variants_and_fallbacks() {
-    assert_eq!(
-        RoutineState::parse(Some("scheduled"), true),
-        RoutineState::Scheduled
-    );
-    assert_eq!(
-        RoutineState::parse(Some("paused"), false),
-        RoutineState::Paused
-    );
-    assert_eq!(
-        RoutineState::parse(Some("running"), true),
-        RoutineState::Running
-    );
-    assert_eq!(
-        RoutineState::parse(Some("completed"), false),
-        RoutineState::Completed
-    );
-    assert_eq!(
-        RoutineState::parse(Some("error"), false),
-        RoutineState::Error
-    );
-    assert_eq!(RoutineState::parse(None, true), RoutineState::Scheduled);
-    assert_eq!(RoutineState::parse(None, false), RoutineState::Paused);
-    assert_eq!(
-        RoutineState::parse(Some("unknown"), true),
-        RoutineState::Scheduled
-    );
-    assert_eq!(RoutineState::Scheduled.label(), "Active");
-    assert_eq!(RoutineState::Paused.label(), "Paused");
-    assert_eq!(RoutineState::Running.label(), "Running");
-    assert_eq!(RoutineState::Completed.label(), "Completed");
-    assert_eq!(RoutineState::Error.label(), "Error");
-    assert_eq!(RoutineState::Scheduled.as_str(), "scheduled");
-    assert_eq!(RoutineState::Paused.as_str(), "paused");
+    let parse_cases = [
+        (Some("scheduled"), true, RoutineState::Scheduled),
+        (Some("paused"), false, RoutineState::Paused),
+        (Some("running"), true, RoutineState::Running),
+        (Some("completed"), false, RoutineState::Completed),
+        (Some("error"), false, RoutineState::Error),
+        (None, true, RoutineState::Scheduled),
+        (None, false, RoutineState::Paused),
+        (Some("unknown"), true, RoutineState::Scheduled),
+    ];
+    for (raw, enabled, expected) in parse_cases {
+        assert_eq!(RoutineState::parse(raw, enabled), expected);
+    }
+    let display_cases = [
+        (RoutineState::Scheduled, "scheduled", "Active"),
+        (RoutineState::Paused, "paused", "Paused"),
+        (RoutineState::Running, "running", "Running"),
+        (RoutineState::Completed, "completed", "Completed"),
+        (RoutineState::Error, "error", "Error"),
+    ];
+    for (state, wire, label) in display_cases {
+        assert_eq!((state.as_str(), state.label()), (wire, label));
+    }
 }
 
 #[test]
