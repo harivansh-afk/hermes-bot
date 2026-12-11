@@ -452,12 +452,16 @@ fn a_created_bot_is_cloned_from_the_default_and_selected_once_listed() {
         .find(|bot| bot.profile == "helper")
         .expect("the roster lists the new bot");
     assert_eq!(
-        (helper.description.as_str(), helper.is_default),
-        ("Helps with fixtures", false)
+        (
+            helper.description.as_str(),
+            helper.is_default,
+            helper.pinned
+        ),
+        ("Helps with fixtures", false, false)
     );
     assert!(
         bots.iter()
-            .any(|bot| bot.is_default && bot.model == "fake-model")
+            .any(|bot| bot.is_default && bot.pinned && bot.model == "fake-model")
     );
     assert!(client.rows().is_empty());
 }
@@ -1093,10 +1097,7 @@ fn look_and_sidebar_state_persist_with_cas_mirror_and_conflict_retry() {
         NOW,
     );
     let bot = &client.bots()[0];
-    assert_eq!(
-        (bot.hidden, bot.pinned, bot.pin_order),
-        (false, false, None)
-    );
+    assert_eq!((bot.hidden, bot.pinned, bot.pin_order), (false, true, None));
 }
 
 #[test]

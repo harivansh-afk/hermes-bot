@@ -159,6 +159,11 @@ fn e2e_sidebar() {
 
     wait_until(&mut cx, handle, "roster and chats to load", |window| {
         window.try_find("roster-row-default").is_some()
+            && window.try_find("sidebar-pinned").is_some()
+            && window
+                .within("sidebar-pinned")
+                .try_find("roster-row-default")
+                .is_some()
             && window.try_find("link-banner").is_none()
             && window.try_find("sidebar-new-chat").is_some()
     });
@@ -270,12 +275,18 @@ fn e2e_sidebar() {
     });
 
     right_click(&mut cx, handle, "roster-row-default");
-    wait_until(&mut cx, handle, "bot context menu", |window| {
-        window.try_find("ctx-bot-pin").is_some() && window.try_find("ctx-bot-rename").is_some()
-    });
-    click(&mut cx, handle, "ctx-bot-pin");
-    wait_until(&mut cx, handle, "default bot pinned", |window| {
-        window.try_find("sidebar-pinned").is_some()
+    wait_until(
+        &mut cx,
+        handle,
+        "default bot menu without Unpin",
+        |window| {
+            window.try_find("ctx-bot-unread").is_some() && window.try_find("ctx-bot-pin").is_none()
+        },
+    );
+    cx.update_window(handle, |_, window, cx| window.press("escape", cx))
+        .expect("window open");
+    wait_until(&mut cx, handle, "the menu closes", |window| {
+        window.try_find("context-menu").is_none()
     });
 
     click(&mut cx, handle, "chat-header-identity");
@@ -296,22 +307,16 @@ fn e2e_sidebar() {
         window.try_find("avatar-editor").is_none()
     });
 
-    let default_profile = wait_for_profile(
-        &direct,
-        "default",
-        "server pin and look on default",
-        |row| {
-            let Some(meta) = row.ui_meta.as_ref() else {
-                return false;
-            };
-            meta["hermes-bot"]["pinned"] == serde_json::json!(true)
-                && meta["hermes-bot"]["shape"] == serde_json::json!("heart")
-                && meta["hermes-bot"]["color"] == serde_json::json!("cyan")
-                && meta["hermes-bots"]["shape"] == serde_json::json!("drop")
-                && meta["hermes-bots"]["color"] == serde_json::json!("cyan")
-        },
-    );
-    assert_eq!(
+    let default_profile = wait_for_profile(&direct, "default", "server look on default", |row| {
+        let Some(meta) = row.ui_meta.as_ref() else {
+            return false;
+        };
+        meta["hermes-bot"]["shape"] == serde_json::json!("heart")
+            && meta["hermes-bot"]["color"] == serde_json::json!("cyan")
+            && meta["hermes-bots"]["shape"] == serde_json::json!("drop")
+            && meta["hermes-bots"]["color"] == serde_json::json!("cyan")
+    });
+    assert_ne!(
         default_profile.ui_meta.as_ref().unwrap()["hermes-bot"]["pinned"],
         serde_json::json!(true)
     );
@@ -332,10 +337,13 @@ fn e2e_sidebar() {
     wait_until(
         &mut cx,
         handle2,
-        "pinned bot restored from Hermes after restart",
+        "default bot is still a pinned tile after restart",
         |window| {
             window.try_find("sidebar-pinned").is_some()
-                && window.try_find("roster-row-default").is_some()
+                && window
+                    .within("sidebar-pinned")
+                    .try_find("roster-row-default")
+                    .is_some()
                 && window.try_find("link-banner").is_none()
         },
     );
@@ -371,6 +379,34 @@ fn e2e_sidebar() {
     assert_eq!(meta["hermes-bot"]["color"], serde_json::json!("violet"));
     assert_eq!(meta["hermes-bots"]["shape"], serde_json::json!("blob"));
     assert_eq!(meta["hermes-bots"]["color"], serde_json::json!("violet"));
+
+    right_click(&mut cx, handle2, "roster-row-sparky");
+    wait_until(&mut cx, handle2, "Pin on sparky", |window| {
+        window.try_find("ctx-bot-pin").is_some()
+    });
+    click(&mut cx, handle2, "ctx-bot-pin");
+    wait_until(&mut cx, handle2, "sparky pinned", |window| {
+        window
+            .within("sidebar-pinned")
+            .try_find("roster-row-sparky")
+            .is_some()
+    });
+    wait_for_profile(&direct, "sparky", "server pin on sparky", |row| {
+        row.ui_meta
+            .as_ref()
+            .is_some_and(|meta| meta["hermes-bot"]["pinned"] == serde_json::json!(true))
+    });
+    right_click(&mut cx, handle2, "roster-row-sparky");
+    wait_until(&mut cx, handle2, "Unpin on sparky", |window| {
+        window.try_find("ctx-bot-pin").is_some() && window.try_find("ctx-bot-delete").is_none()
+    });
+    click(&mut cx, handle2, "ctx-bot-pin");
+    wait_until(&mut cx, handle2, "sparky unpinned", |window| {
+        window
+            .within("sidebar-pinned")
+            .try_find("roster-row-sparky")
+            .is_none()
+    });
 
     right_click(&mut cx, handle2, "roster-row-sparky");
     wait_until(&mut cx, handle2, "delete bot menu item", |window| {

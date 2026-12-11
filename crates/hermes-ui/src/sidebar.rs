@@ -369,9 +369,13 @@ pub(crate) fn roster_order<'a>(
     let (mut pinned, mut unpinned): (Vec<&BotSummary>, Vec<&BotSummary>) =
         bots.into_iter().partition(|bot| bot.pinned);
     pinned.sort_by(|a, b| {
-        a.pin_order
-            .unwrap_or(u64::MAX)
-            .cmp(&b.pin_order.unwrap_or(u64::MAX))
+        b.is_default
+            .cmp(&a.is_default)
+            .then_with(|| {
+                a.pin_order
+                    .unwrap_or(u64::MAX)
+                    .cmp(&b.pin_order.unwrap_or(u64::MAX))
+            })
             .then_with(|| a.profile.cmp(&b.profile))
     });
     let mut sections: Vec<&str> = Vec::new();
@@ -792,9 +796,10 @@ fn pinned_tile(
     cx: &mut App,
 ) -> AnyElement {
     let selected = props.selected == Some(bot.profile.as_str());
-    let avatar_view = props
-        .avatars
-        .view_for(bot, tokens::PINNED_AVATAR_SIZE, props.appearance, cx);
+    let avatar_view =
+        props
+            .avatars
+            .view_for(bot, tokens::PINNED_AVATAR_PAINT, props.appearance, cx);
     let profile = bot.profile.clone();
     let bot_for_ctx = bot.clone();
     let on_select = props.on_select.clone();
@@ -869,7 +874,11 @@ fn pinned_tile(
                 .w(px(tokens::PINNED_AVATAR_SIZE))
                 .h(px(tokens::PINNED_AVATAR_SIZE))
                 .flex_shrink_0()
-                .child(avatar_view)
+                .child(centred_avatar(
+                    avatar_view,
+                    tokens::PINNED_AVATAR_SIZE,
+                    tokens::PINNED_AVATAR_PAINT,
+                ))
                 .when(bot.is_default, |d| {
                     d.child(star_badge(StarSize::Tile, palette))
                 })
@@ -1633,9 +1642,10 @@ fn rail_item(
     cx: &mut App,
 ) -> AnyElement {
     let selected = props.selected == Some(bot.profile.as_str());
-    let avatar_view = props
-        .avatars
-        .view_for(bot, tokens::ROSTER_AVATAR_SIZE, props.appearance, cx);
+    let avatar_view =
+        props
+            .avatars
+            .view_for(bot, tokens::ROSTER_AVATAR_PAINT, props.appearance, cx);
     let profile = bot.profile.clone();
     let tooltip_name = bot.name.clone();
     let bot_ctx = bot.clone();
@@ -1692,7 +1702,11 @@ fn rail_item(
                         .w(px(tokens::ROSTER_AVATAR_SIZE))
                         .h(px(tokens::ROSTER_AVATAR_SIZE))
                         .flex_shrink_0()
-                        .child(avatar_view)
+                        .child(centred_avatar(
+                            avatar_view,
+                            tokens::ROSTER_AVATAR_SIZE,
+                            tokens::ROSTER_AVATAR_PAINT,
+                        ))
                         .when(bot.is_default, |d| {
                             d.child(star_badge(StarSize::Row, palette))
                         })
@@ -2146,9 +2160,10 @@ fn roster_row(
     window: &Window,
     cx: &mut App,
 ) -> AnyElement {
-    let avatar_view = props
-        .avatars
-        .view_for(bot, tokens::ROSTER_AVATAR_SIZE, props.appearance, cx);
+    let avatar_view =
+        props
+            .avatars
+            .view_for(bot, tokens::ROSTER_AVATAR_PAINT, props.appearance, cx);
     let attention = attention_color(bot.attention, palette);
     let preview_color = if bot.attention == Attention::NeedsAnswer {
         rgb(palette.warn_text)
@@ -2163,6 +2178,7 @@ fn roster_row(
         matches!(rename.target, InlineRenameTarget::Bot { profile: p } if p == &bot.profile)
             .then_some(rename.input)
     });
+    let has_preview = renaming.is_none() && (!bot.preview.is_empty() || attention.is_some());
     let group = SharedString::from(format!("roster-row-{}", bot.profile));
 
     let name_el = if let Some(input) = renaming {
@@ -2223,7 +2239,11 @@ fn roster_row(
                         .w(px(tokens::ROSTER_AVATAR_SIZE))
                         .h(px(tokens::ROSTER_AVATAR_SIZE))
                         .flex_shrink_0()
-                        .child(avatar_view)
+                        .child(centred_avatar(
+                            avatar_view,
+                            tokens::ROSTER_AVATAR_SIZE,
+                            tokens::ROSTER_AVATAR_PAINT,
+                        ))
                         .when(bot.is_default, |d| {
                             d.child(star_badge(StarSize::Row, palette))
                         }),
@@ -2234,9 +2254,11 @@ fn roster_row(
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .justify_center()
+                        .h_full()
+                        .when(has_preview, |d| d.pt(px(tokens::ROSTER_NAME_TOP)))
+                        .when(!has_preview, |d| d.justify_center())
                         .child(name_el)
-                        .when(renaming.is_none(), |d| {
+                        .when(has_preview, |d| {
                             d.child(
                                 div()
                                     .w_full()
@@ -2246,6 +2268,8 @@ fn roster_row(
                                     .gap(px(tokens::CHAT_SUBROW_GAP))
                                     .child(
                                         div()
+                                            .id("roster-preview")
+                                            .test_support()
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
@@ -2271,6 +2295,18 @@ fn roster_row(
                 ),
         )
         .into_any_element()
+}
+
+fn centred_avatar(view: AnyView, slot: f32, size: f32) -> impl IntoElement {
+    let inset = px((slot - size) / 2.0);
+    div()
+        .id("roster-avatar-paint")
+        .test_support()
+        .absolute()
+        .left(inset)
+        .top(inset)
+        .size(px(size))
+        .child(view)
 }
 
 #[derive(Clone, Copy)]

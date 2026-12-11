@@ -2728,7 +2728,7 @@ impl Bot {
             last_active_unix: self.last_active_unix,
             activity,
             attention,
-            pinned: self.meta.pinned,
+            pinned: self.meta.pinned || self.is_default,
             pin_order: self.meta.pin_order,
             section: self.meta.section_name.clone(),
             description: self.description.clone(),
