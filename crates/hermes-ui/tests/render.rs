@@ -5617,6 +5617,10 @@ fn assert_row_hover_menus_and_jitter_clicks(cx: &mut HeadlessAppContext) {
         let menu = window.find("context-menu").bounds();
         assert_eq!(menu.origin, point(pointer.x + px(8.0), pointer.y + px(1.0)));
         assert_eq!(menu.size.width, px(200.0));
+        let pin = window.find("ctx-bot-pin").bounds();
+        let move_to = window.find("ctx-bot-move-section").bounds();
+        assert_eq!(pin.size, size(px(188.0), px(32.0)));
+        assert_eq!(move_to.top() - pin.top(), px(34.0));
         assert_eq!(window.find("ctx-bot-rename").label(), Some("Rename Bot"));
         assert_eq!(
             window.find("ctx-bot-hide").label(),
@@ -5646,14 +5650,13 @@ fn assert_row_hover_menus_and_jitter_clicks(cx: &mut HeadlessAppContext) {
     drive(cx, handle, |window, cx| {
         let menu = window.find("context-menu").bounds();
         assert_eq!(menu.size.width, px(212.0));
-        assert_eq!(window.find("ctx-bot-pin").label(), Some("Unpin"));
+        assert!(
+            window.try_find("ctx-bot-pin").is_none(),
+            "the default bot has no Unpin"
+        );
         assert!(window.try_find("ctx-bot-rename").is_none());
         assert!(window.try_find("ctx-bot-delete").is_none());
-        assert_menu_stack(
-            window,
-            menu,
-            &[&["ctx-bot-pin", "ctx-bot-unread"], &["ctx-bot-hide"]],
-        );
+        assert_menu_stack(window, menu, &[&["ctx-bot-unread"], &["ctx-bot-hide"]]);
         window.press("escape", cx);
     });
 
@@ -6261,6 +6264,7 @@ fn main() {
     assert_sidebar_v2_chats_sections_and_hidden(&mut cx);
     assert_row_hover_menus_and_jitter_clicks(&mut cx);
     assert_avatar_attend_and_fill_shape(&mut cx);
+    assert_first_launch_rows_and_subrows(&mut cx);
     assert_chat_reveal_animates(&mut cx);
     assert_sidebar_v2_context_menus_and_dialogs(&mut cx);
     assert_sidebar_v2_rail_popover_and_drag_indicator(&mut cx);
@@ -7668,4 +7672,107 @@ fn crop_bounds(
         }
     }
     pixels
+}
+
+fn assert_first_launch_rows_and_subrows(cx: &mut HeadlessAppContext) {
+    let log = Rc::new(RefCell::new(SidebarLog::default()));
+    let mut bots = five_bots();
+    bots[3].preview = String::new();
+    let (handle, _) = open_sidebar_v2_window(
+        cx,
+        bots,
+        "ada",
+        sample_sidebar_v2_chats(),
+        Some("sid-bot"),
+        &log,
+    );
+    cx.simulate_window_scale_factor_change(handle, 1.0);
+    advance(cx, handle, 200);
+    drive(cx, handle, |window, _| {
+        let tile = window.find("roster-row-kenny").bounds();
+        assert_eq!(
+            tile,
+            bounds(point(px(72.0), px(70.0)), size(px(95.0), px(92.0)))
+        );
+        let tile_avatar = window
+            .within("roster-row-kenny")
+            .find("roster-avatar")
+            .bounds();
+        let tile_paint = window
+            .within("roster-row-kenny")
+            .find("roster-avatar-paint")
+            .bounds();
+        assert_eq!(tile_paint.size, size(px(60.0), px(60.0)), "tile paint");
+        assert_eq!(
+            tile_paint.center(),
+            tile_avatar.center(),
+            "tile paint centre"
+        );
+
+        let ada = row_fill(window, "ada");
+        assert_eq!(
+            ada,
+            bounds(point(px(12.0), px(180.0)), size(px(215.0), px(54.0)))
+        );
+        let slot = window
+            .within("roster-row-ada")
+            .find("roster-avatar")
+            .bounds();
+        let paint = window
+            .within("roster-row-ada")
+            .find("roster-avatar-paint")
+            .bounds();
+        assert_eq!(paint.size, size(px(36.0), px(36.0)), "row paint");
+        assert_eq!(paint.center(), slot.center(), "row paint centre");
+
+        let tyler = row_fill(window, "tyler");
+        let name = window
+            .within("roster-row-tyler")
+            .find("roster-name")
+            .bounds();
+        let preview = window
+            .within("roster-row-tyler")
+            .find("roster-preview")
+            .bounds();
+        assert_eq!(name.origin, point(px(66.0), tyler.top() + px(10.0)), "name");
+        assert_eq!(
+            preview.origin,
+            point(px(66.0), tyler.top() + px(29.0)),
+            "preview"
+        );
+
+        let jenny_slot = window
+            .within("roster-row-jenny")
+            .find("roster-avatar")
+            .bounds();
+        let jenny_name = window
+            .within("roster-row-jenny")
+            .find("roster-name")
+            .bounds();
+        assert!(
+            window
+                .within("roster-row-jenny")
+                .try_find("roster-preview")
+                .is_none()
+        );
+        assert_near(
+            jenny_name.center().y - jenny_slot.center().y,
+            0.0,
+            "lone name centred",
+        );
+
+        let mut top = ada.bottom() + px(2.0);
+        for id in [
+            "chat-row-sid-bot",
+            "chat-row-sid-run",
+            "chat-row-sid-unread",
+            "sidebar-new-chat",
+        ] {
+            let row = window.find(id).bounds();
+            assert_eq!(row.origin, point(px(36.0), top), "{id}");
+            assert_eq!(row.size.height, px(32.0), "{id}");
+            assert_eq!(row.right(), ada.right(), "{id} right edge");
+            top += px(34.0);
+        }
+    });
 }

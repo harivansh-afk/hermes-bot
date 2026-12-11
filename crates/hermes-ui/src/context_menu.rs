@@ -791,22 +791,22 @@ pub(crate) fn build_bot_menu(
     };
 
     if bot.pinned {
+        let mut first = Vec::new();
+        if !bot.is_default {
+            first.push(action_item(
+                "ctx-bot-pin",
+                "Unpin",
+                Icon::PinOff,
+                false,
+                cb.on_pin_toggle,
+            ));
+        }
+        first.push(unread);
         return ContextMenuState::at_pointer(
             pointer,
             tokens::MENU_PINNED_WIDTH,
             vec![
-                MenuSection {
-                    items: vec![
-                        action_item(
-                            "ctx-bot-pin",
-                            "Unpin",
-                            Icon::PinOff,
-                            false,
-                            cb.on_pin_toggle,
-                        ),
-                        unread,
-                    ],
-                },
+                MenuSection { items: first },
                 MenuSection { items: vec![hide] },
             ],
         );
