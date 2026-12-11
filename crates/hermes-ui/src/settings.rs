@@ -11,6 +11,7 @@ use hermes_core::Link;
 use crate::icon::{Icon, icon};
 use crate::motion::{RoundButton, round_button};
 use crate::sidebar::ClickHandler;
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -60,13 +61,14 @@ pub enum SendKey {
     CmdEnter,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UserPrefs {
     pub theme: ThemeMode,
     pub accent: AccentMode,
     pub send_key: SendKey,
     pub notifications: bool,
     pub notification_sound: bool,
+    pub zoom: f32,
 }
 
 impl Default for UserPrefs {
@@ -77,6 +79,7 @@ impl Default for UserPrefs {
             send_key: SendKey::Enter,
             notifications: true,
             notification_sound: true,
+            zoom: tokens::ZOOM_DEFAULT,
         }
     }
 }
@@ -257,7 +260,7 @@ impl Render for SettingsModal {
             tokens::DIALOG_CLOSED_SCALE + (1.0 - tokens::DIALOG_CLOSED_SCALE) * progress
         };
         let palette = tokens::palette(self.appearance);
-        let viewport = window.viewport_size();
+        let viewport = tokens::unzoom_size(window.viewport_size());
         let win_w: f32 = viewport.width.into();
         let win_h: f32 = viewport.height.into();
         let base_w =

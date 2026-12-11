@@ -16,6 +16,7 @@ use crate::icon::{Icon, icon};
 use crate::routine_dialog::RoutineActionHandler;
 use crate::sidebar::{ClickHandler, DragStartHandler, activity_to_avatar_state};
 use crate::steps::step_list;
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
 const NO_ROUTINES: &str = "No routines yet";

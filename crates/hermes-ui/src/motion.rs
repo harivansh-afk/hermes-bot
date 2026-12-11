@@ -5,6 +5,7 @@ use gpui_kit::{
 };
 
 use crate::tokens;
+use crate::tokens::px;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowPrefs {

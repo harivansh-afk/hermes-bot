@@ -2,6 +2,7 @@ use gpui_kit::{prelude::FluentBuilder as _, *};
 use hermes_core::{Link, Plugin};
 
 use crate::settings::{SettingsViewProps, settings_layout};
+use crate::tokens::px;
 use crate::tokens::{self, Palette};
 
 fn page_body(id: &'static str, content: impl IntoElement) -> impl IntoElement {

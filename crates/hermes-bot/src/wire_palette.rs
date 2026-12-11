@@ -82,6 +82,7 @@ pub(crate) fn saved_to_user_prefs(saved: SavedPrefs) -> UserPrefs {
         },
         notifications: saved.notifications,
         notification_sound: saved.notification_sound,
+        zoom: saved.zoom,
     }
 }
 
@@ -99,6 +100,7 @@ pub(crate) fn merge_saved_prefs(window: WindowPrefs, user: UserPrefs) -> SavedPr
         send_with_cmd_enter: user.send_key == SendKey::CmdEnter,
         notifications: user.notifications,
         notification_sound: user.notification_sound,
+        zoom: user.zoom,
     }
 }
 

@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::time::Duration;
 
 use gpui_kit::{
@@ -5,6 +6,48 @@ use gpui_kit::{
     *,
 };
 use hermes_avatar::Color;
+
+pub const ZOOM_DEFAULT: f32 = 1.0;
+pub const ZOOM_MIN: f32 = 0.5;
+pub const ZOOM_MAX: f32 = 2.0;
+pub const ZOOM_STEP: f32 = 0.1;
+pub const REM_SIZE: f32 = 16.0;
+
+thread_local! {
+    static ZOOM: Cell<f32> = const { Cell::new(ZOOM_DEFAULT) };
+}
+
+pub fn zoom() -> f32 {
+    ZOOM.with(Cell::get)
+}
+
+pub fn set_zoom(zoom: f32) {
+    ZOOM.with(|cell| cell.set(zoom));
+}
+
+pub fn zoom_step(zoom: f32, steps: f32) -> f32 {
+    let stepped = ((zoom / ZOOM_STEP).round() + steps) * ZOOM_STEP;
+    (stepped * 100.0)
+        .round()
+        .clamp(ZOOM_MIN * 100.0, ZOOM_MAX * 100.0)
+        / 100.0
+}
+
+pub fn px(value: f32) -> Pixels {
+    gpui_kit::px(value * zoom())
+}
+
+pub fn unzoom(value: Pixels) -> f32 {
+    f32::from(value) / zoom()
+}
+
+pub fn unzoom_size(size: Size<Pixels>) -> Size<Pixels> {
+    size.map(|value| gpui_kit::px(unzoom(value)))
+}
+
+pub fn unzoom_point(point: Point<Pixels>) -> Point<Pixels> {
+    point.map(|value| gpui_kit::px(unzoom(value)))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Appearance {
@@ -25,7 +68,6 @@ impl From<WindowAppearance> for Appearance {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub bg_pane: u32,
-    pub bg_chrome: u32,
     pub bg_sidebar: u32,
     pub bg_elevated: u32,
     pub bg_elevated_hover: u32,
@@ -84,7 +126,6 @@ pub struct BotAccent {
 
 pub const LIGHT: Palette = Palette {
     bg_pane: 0xffffff,
-    bg_chrome: 0xfcfcfc,
     bg_sidebar: 0xf5f5f5,
     bg_elevated: 0xffffff,
     bg_elevated_hover: 0xf1f1f1,
@@ -133,8 +174,7 @@ pub const LIGHT: Palette = Palette {
 };
 
 pub const DARK: Palette = Palette {
-    bg_pane: 0x161616,
-    bg_chrome: 0x121212,
+    bg_pane: 0x121212,
     bg_sidebar: 0x0e0e0e,
     bg_elevated: 0x1f1f1f,
     bg_elevated_hover: 0x2c2c2c,
@@ -145,7 +185,7 @@ pub const DARK: Palette = Palette {
     bg_primary_hover: 0xdbdbdb,
     bg_secondary: 0xf5f5f50a,
     bg_secondary_hover: 0xf5f5f514,
-    fill_bubble_agent: 0xf5f5f50a,
+    fill_bubble_agent: 0x1f1f1fff,
     fill_bubble_user: 0xf5f5f52e,
     text_primary: 0xf5f5f5,
     text_secondary: 0xf5f5f5a8,

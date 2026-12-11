@@ -19,7 +19,9 @@ use crate::avatar_editor::bot_identity;
 use crate::form::field_editor_style;
 use crate::icon::{Icon, icon};
 use crate::settings::ThemeMode;
+use crate::shortcuts::ShortcutId;
 use crate::sidebar::ClickHandler;
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
 const PLACEHOLDER: &str = "Search Bots, chats, actions...";
@@ -54,7 +56,7 @@ impl PaletteAction {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::NewBot => "New bot",
+            Self::NewBot => "New Bot",
             Self::NewChat => "New chat",
             Self::ToggleSidebar => "Toggle sidebar",
             Self::ToggleDetails => "Toggle details",
@@ -78,14 +80,14 @@ impl PaletteAction {
         }
     }
 
-    pub const fn shortcut_hint(self) -> Option<&'static str> {
+    const fn shortcut(self) -> Option<ShortcutId> {
         match self {
-            Self::NewBot => Some("⌘N"),
-            Self::NewChat => Some("⌘T"),
-            Self::ToggleSidebar => Some("⌘B"),
-            Self::ToggleDetails => Some("⌘I"),
-            Self::Settings => Some("⌘,"),
-            Self::Shortcuts => Some("⌘/"),
+            Self::NewBot => Some(ShortcutId::NewBot),
+            Self::NewChat => Some(ShortcutId::NewChat),
+            Self::ToggleSidebar => Some(ShortcutId::ToggleSidebar),
+            Self::ToggleDetails => Some(ShortcutId::ToggleDetails),
+            Self::Settings => Some(ShortcutId::OpenSettings),
+            Self::Shortcuts => Some(ShortcutId::OpenShortcuts),
             Self::SwitchTheme | Self::SignOut => None,
         }
     }
@@ -184,7 +186,7 @@ struct ResolvedEntry {
     id: SharedString,
     label: String,
     subtitle: Option<String>,
-    hint: Option<&'static str>,
+    hint: Option<String>,
     ranges: Vec<Range<usize>>,
     choice: PaletteChoice,
     leading: Leading,
@@ -389,7 +391,7 @@ impl Render for CommandPalette {
             tokens::DIALOG_CLOSED_SCALE + (1.0 - tokens::DIALOG_CLOSED_SCALE) * progress
         };
         let palette = tokens::palette(self.appearance);
-        let viewport = window.viewport_size();
+        let viewport = tokens::unzoom_size(window.viewport_size());
         let win_w: f32 = viewport.width.into();
         let win_h: f32 = viewport.height.into();
         let card_w = tokens::PALETTE_WIDTH.min((win_w - 32.0).max(280.0)) * scale;
@@ -817,7 +819,7 @@ fn match_actions(query: &str, theme_mode: ThemeMode) -> Vec<ResolvedEntry> {
                     id: SharedString::from(format!("palette-item-action-{}", action.slug())),
                     label: action.label().to_owned(),
                     subtitle,
-                    hint: action.shortcut_hint(),
+                    hint: action.shortcut().map(ShortcutId::display_keys),
                     ranges: matched.ranges,
                     choice: PaletteChoice::Action(action),
                     leading: Leading::Icon(action.icon()),

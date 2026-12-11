@@ -11,6 +11,7 @@ use crate::avatar_editor::bot_identity;
 use crate::icon::{Icon, icon};
 use crate::motion::{RoundButton, round_button};
 use crate::sidebar::{ClickHandler, activity_to_avatar_state, elevated_round_button};
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
 #[derive(Default, Clone, Copy)]

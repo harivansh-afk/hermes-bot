@@ -11,6 +11,7 @@ use hermes_avatar::Pose;
 
 use crate::avatar::Avatar;
 use crate::sidebar::ClickHandler;
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
 #[derive(Default, Clone, Copy)]

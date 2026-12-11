@@ -48,15 +48,17 @@ use crate::settings::{
     SettingsViewProps, ThemeMode, UserPrefs, UserPrefsHandler,
 };
 use crate::shortcuts::{
-    CloseWindow, DismissOverlay, FocusSearch, NewBotAction, NewChatAction, NextBot, OpenPalette,
-    OpenSettings, OpenShortcuts, PreviousBot, SelectBot1, SelectBot2, SelectBot3, SelectBot4,
-    SelectBot5, SelectBot6, SelectBot7, SelectBot8, SelectBot9, ShortcutsSheet, ToggleDetails,
+    CloseWindow, DismissOverlay, FocusComposer, NewBotAction, NewChatAction, NextBot, OpenPalette,
+    OpenSettings, OpenShortcuts, PreviousBot, ResetZoom, SearchBots, SelectBot1, SelectBot2,
+    SelectBot3, SelectBot4, SelectBot5, SelectBot6, SelectBot7, SelectBot8, SelectBot9,
+    ShortcutsSheet, ToggleDetails, ZoomIn, ZoomOut,
 };
 use crate::sidebar::{
     ClickHandler, DraggedBot, DropTarget, FooterRow, InlineRename, InlineRenameTarget,
     MessageSearchHit, RailPopoverSpec, SelectBotHandler, Sidebar, SidebarActions, SidebarAvatars,
     activity_to_avatar_state, rail_chats_popover, roster_order, sidebar,
 };
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 use crate::transcript::{AnswerHandler, ReactHandler, ReplyHandler, Transcript};
 
@@ -519,6 +521,9 @@ impl BotWindow {
         cx: &mut Context<Self>,
     ) {
         self.user_prefs = prefs;
+        tokens::set_zoom(prefs.zoom);
+        window.set_rem_size(tokens::px(tokens::REM_SIZE));
+        window.refresh();
         self.composer.update(cx, |composer, cx| {
             composer.set_send_with_cmd_enter(prefs.send_key == SendKey::CmdEnter, cx);
         });
@@ -708,14 +713,32 @@ impl BotWindow {
         }
     }
 
-    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.prefs.sidebar_compact {
-            self.prefs.sidebar_compact = false;
-            self.emit_prefs(window, cx);
-        }
-        let handle = self.search.read(cx).focus_handle(cx);
-        window.focus(&handle, cx);
-        cx.notify();
+    pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.focus(window, cx));
+    }
+
+    pub fn zoom_by(&mut self, steps: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let zoom = tokens::zoom_step(self.user_prefs.zoom, steps);
+        self.apply_user_prefs(
+            UserPrefs {
+                zoom,
+                ..self.user_prefs
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub fn reset_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_user_prefs(
+            UserPrefs {
+                zoom: tokens::ZOOM_DEFAULT,
+                ..self.user_prefs
+            },
+            window,
+            cx,
+        );
     }
 
     pub fn select_bot_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1606,8 +1629,8 @@ impl BotWindow {
         let Some(kind) = self.drag else {
             return;
         };
-        let window_width: f32 = window.viewport_size().width.into();
-        let x: f32 = position.x.into();
+        let window_width = tokens::unzoom(window.viewport_size().width);
+        let x = tokens::unzoom(position.x);
         match kind {
             ResizeDrag::Sidebar => {
                 let can_expand = window_width >= tokens::SIDEBAR_MIN_WIDTH + tokens::CHAT_MIN_WIDTH;
@@ -2428,7 +2451,7 @@ impl BotWindow {
 impl Render for BotWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = tokens::palette(self.appearance);
-        let window_width: f32 = window.viewport_size().width.into();
+        let window_width = tokens::unzoom(window.viewport_size().width);
         let effective_sidebar_w = self.effective_sidebar_width(window_width);
         let sidebar_policy = if self.drag == Some(ResizeDrag::Sidebar) {
             Transition::new(Duration::ZERO)
@@ -2650,8 +2673,12 @@ impl Render for BotWindow {
                     });
                 },
             );
-            context_menu_overlay(menu, window.viewport_size(), palette, dismiss, on_submenu)
-                .into_any_element()
+            let menu = ContextMenuState {
+                position: tokens::unzoom_point(menu.position),
+                ..menu.clone()
+            };
+            let viewport = tokens::unzoom_size(window.viewport_size());
+            context_menu_overlay(&menu, viewport, palette, dismiss, on_submenu).into_any_element()
         });
         let confirm_el = self.confirm.clone().map(|spec| {
             let on_close = Self::handler(cx, |this, _, cx| {
@@ -2687,8 +2714,20 @@ impl Render for BotWindow {
             .on_action(cx.listener(|this, _: &OpenShortcuts, window, cx| {
                 this.open_shortcuts(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-                this.focus_search(window, cx);
+            .on_action(cx.listener(|this, _: &SearchBots, window, cx| {
+                this.open_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusComposer, window, cx| {
+                this.focus_composer(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+                this.zoom_by(1.0, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                this.zoom_by(-1.0, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ResetZoom, window, cx| {
+                this.reset_zoom(window, cx);
             }))
             .on_action(cx.listener(|this, _: &PreviousBot, window, cx| {
                 this.step_bot(-1, window, cx);
@@ -2774,7 +2813,8 @@ fn bind_keys_once(cx: &mut App) {
         return;
     }
     bound.0 = true;
-    cx.bind_keys(crate::shortcuts::key_bindings());
+    let bindings = crate::shortcuts::key_bindings(cx);
+    cx.bind_keys(bindings);
 }
 
 fn ordered_visible_profiles(bots: &[BotSummary]) -> Vec<String> {
