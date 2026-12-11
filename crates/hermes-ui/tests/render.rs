@@ -6640,6 +6640,15 @@ fn assert_command_palette(cx: &mut HeadlessAppContext) {
         assert_eq!(subtitle.top() - chat.top(), px(25.0));
     });
     assert_icon_centred(cx, handle, "palette-item-action-new-bot-leading");
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_appearance(Appearance::Dark, cx));
+    });
+    for (id, radius) in [("palette-card", 24.0), ("palette-item-bot-kenny", 14.0)] {
+        let bounds = cx
+            .update_window(handle, |_, window, _| window.find(id).bounds())
+            .unwrap();
+        assert_corner_radius(cx, handle, bounds, radius, id);
+    }
     save(cx, handle, &view, BotWindow::set_appearance, "palette");
 
     drive(cx, handle, |window, cx| window.input("rel", cx));
@@ -6956,6 +6965,7 @@ fn assert_settings_modal_tabs_and_theme(cx: &mut HeadlessAppContext) {
         assert_eq!(cmd.center().y, send.center().y);
     });
     assert_icon_centred(cx, handle, "settings-close");
+    assert_settings_radii(cx, handle, &view);
     save(
         cx,
         handle,
@@ -8157,6 +8167,12 @@ fn assert_details_divider(cx: &mut HeadlessAppContext) {
         })
         .unwrap();
     assert_eq!(edge, px(720.0));
+    let card = cx
+        .update_window(handle, |_, window, _| {
+            window.find("inspector-bot-card").bounds()
+        })
+        .unwrap();
+    assert_corner_radius(cx, handle, card, 12.0, "details card");
     assert_rgb_close(
         sample_pixel(cx, handle, point(edge, px(400.0))),
         hex_rgb(0x1f1f1f),
@@ -8179,7 +8195,7 @@ fn assert_corner_radius(
     let fill = sample_pixel(
         cx,
         handle,
-        point(bounds.right() - px(radius), bounds.center().y),
+        point(bounds.left() + px(radius), bounds.top() + px(radius * 0.5)),
     );
     let at = |t: f32| {
         point(
@@ -8192,7 +8208,8 @@ fn assert_corner_radius(
         [fill[0], fill[1], fill[2]],
         &format!("{label} inside the {radius} corner"),
     );
-    let outside = sample_pixel(cx, handle, at(0.2));
+    let beyond_arc = (radius - (radius + 1.0) / std::f32::consts::SQRT_2) / radius;
+    let outside = sample_pixel(cx, handle, at(beyond_arc.min(0.2)));
     assert!(
         (0..3).any(|c| outside[c].abs_diff(fill[c]) > 6),
         "{label} corner should be cut at radius {radius}, got {outside:?}"
@@ -8245,6 +8262,42 @@ fn assert_menu_corner_and_second_pointer(
         window.press("escape", cx);
     });
     resize_window(cx, handle, tokens::WINDOW_WIDTH, tokens::WINDOW_HEIGHT);
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_appearance(Appearance::Light, cx));
+    });
+}
+
+fn assert_settings_radii(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    view: &Entity<BotWindow>,
+) {
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_appearance(Appearance::Dark, cx));
+    });
+    let theme = cx
+        .update_window(handle, |_, window, _| {
+            window.find("settings-theme").bounds()
+        })
+        .unwrap();
+    drive(cx, handle, |window, cx| {
+        raw_mouse(window, cx, &[mouse_move(theme.center(), None)]);
+    });
+    for (id, radius) in [
+        ("settings-card", 24.0),
+        ("settings-card-Appearance", 24.0),
+        ("settings-tab-general", 8.0),
+        ("settings-theme", 8.0),
+        ("settings-send-key-cmd", 4.0),
+    ] {
+        let bounds = cx
+            .update_window(handle, |_, window, _| window.find(id).bounds())
+            .unwrap();
+        assert_corner_radius(cx, handle, bounds, radius, id);
+    }
+    drive(cx, handle, |window, cx| {
+        raw_mouse(window, cx, &[mouse_move(point(px(4.0), px(4.0)), None)]);
+    });
     drive(cx, handle, |_, cx| {
         view.update(cx, |this, cx| this.set_appearance(Appearance::Light, cx));
     });

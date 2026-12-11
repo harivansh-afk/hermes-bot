@@ -387,7 +387,7 @@ impl Render for SettingsModal {
                     .test_support()
                     .w(px(card_w))
                     .h(px(card_h))
-                    .rounded(px(tokens::RADIUS_OVERLAY))
+                    .rounded(px(tokens::RADIUS_SETTINGS))
                     .bg(rgb(palette.bg_pane))
                     .shadow(tokens::modal_shadows(palette))
                     .overflow_hidden()
@@ -565,7 +565,7 @@ fn nav_item(
         } else {
             tokens::SETTINGS_NAV_ITEM_PAD_X
         }))
-        .rounded(px(tokens::RADIUS_ROW))
+        .rounded(px(tokens::RADIUS_NAV_ROW))
         .cursor_pointer()
         .flex()
         .flex_row()
@@ -611,13 +611,16 @@ fn section(title: &'static str, palette: Palette, card: Div) -> impl IntoElement
                 .text_color(rgba(palette.text_secondary))
                 .child(title),
         )
-        .child(card)
+        .child(
+            card.id(SharedString::from(format!("settings-card-{title}")))
+                .test_support(),
+        )
 }
 
 fn card_box(palette: Palette) -> Div {
     div()
         .w_full()
-        .rounded(px(tokens::SETTINGS_CARD_RADIUS))
+        .rounded(px(tokens::RADIUS_SETTINGS_CARD))
         .bg(rgb(palette.bg_elevated))
         .border(px(tokens::BORDER_CONTROL))
         .border_color(rgba(palette.border_secondary))
@@ -670,7 +673,7 @@ fn dropdown_button(
         .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
         .pl(px(tokens::SETTINGS_DROPDOWN_PAD_LEFT))
         .pr(px(tokens::SETTINGS_DROPDOWN_PAD_RIGHT))
-        .rounded(px(tokens::RADIUS_MD))
+        .rounded(px(tokens::RADIUS_CONTROL))
         .border(px(tokens::BORDER_CONTROL))
         .border_color(rgba(palette.border_secondary))
         .flex()
@@ -706,7 +709,7 @@ fn keycap(id: &'static str, key: &'static str, palette: Palette) -> impl IntoEle
         .id(id)
         .test_support()
         .size(px(tokens::SETTINGS_KEYCAP_SIZE))
-        .rounded(px(tokens::SETTINGS_KEYCAP_RADIUS))
+        .rounded(px(tokens::RADIUS_KEYCAP))
         .bg(rgba(palette.bg_secondary))
         .border(px(tokens::BORDER_HAIRLINE))
         .border_color(rgba(palette.border_tertiary))
@@ -1043,7 +1046,7 @@ fn connection_panel(
                 .aria_label("Reconnect")
                 .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
                 .px(px(12.0))
-                .rounded(px(tokens::RADIUS_MD))
+                .rounded_full()
                 .bg(rgba(palette.bg_secondary))
                 .hover(|s| s.bg(rgba(palette.bg_secondary_hover)))
                 .border(px(tokens::BORDER_HAIRLINE))
