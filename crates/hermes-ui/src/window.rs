@@ -505,7 +505,7 @@ impl BotWindow {
         let on_close = Self::handler(cx, |this, window, cx| this.close_palette(window, cx));
         let on_exited = Self::handler(cx, |this, window, cx| this.finish_close_palette(window, cx));
         let spec = PaletteSpec {
-            bots: self.bots.clone(),
+            bots: sidebar_bots(&self.bots),
             chats: self.chats.clone(),
             theme_mode: self.user_prefs.theme,
             appearance: self.appearance,
@@ -675,6 +675,10 @@ impl BotWindow {
     }
 
     pub fn select_bot_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(palette) = self.palette.clone() {
+            palette.update(cx, |palette, cx| palette.choose(index, window, cx));
+            return;
+        }
         let ordered = ordered_visible_profiles(&self.bots);
         if let Some(profile) = ordered.get(index).cloned() {
             self.select(&profile, window, cx);
@@ -821,7 +825,7 @@ impl BotWindow {
             });
         }
         if let Some(palette) = &self.palette {
-            let bots = self.bots.clone();
+            let bots = sidebar_bots(&self.bots);
             let chats = self.chats.clone();
             let theme_mode = self.user_prefs.theme;
             palette.update(cx, |palette, cx| {
@@ -2707,12 +2711,15 @@ fn bind_keys_once(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-fn ordered_visible_profiles(bots: &[BotSummary]) -> Vec<String> {
+fn sidebar_bots(bots: &[BotSummary]) -> Vec<BotSummary> {
     let (pinned, unpinned) = roster_order(bots.iter().filter(|bot| !bot.hidden));
-    pinned
+    pinned.into_iter().chain(unpinned).cloned().collect()
+}
+
+fn ordered_visible_profiles(bots: &[BotSummary]) -> Vec<String> {
+    sidebar_bots(bots)
         .into_iter()
-        .chain(unpinned)
-        .map(|bot| bot.profile.clone())
+        .map(|bot| bot.profile)
         .collect()
 }
 

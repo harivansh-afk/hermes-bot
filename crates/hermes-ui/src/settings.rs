@@ -704,11 +704,15 @@ fn dropdown_button(
         .child(button)
 }
 
-fn keycap(id: &'static str, key: &'static str, palette: Palette) -> impl IntoElement {
+pub(crate) fn keycap(
+    id: impl Into<ElementId>,
+    key: impl Into<SharedString>,
+    palette: Palette,
+) -> impl IntoElement {
     div()
         .id(id)
         .test_support()
-        .size(px(tokens::SETTINGS_KEYCAP_SIZE))
+        .size(px(tokens::KEYCAP_SIZE))
         .rounded(px(tokens::RADIUS_KEYCAP))
         .bg(rgba(palette.bg_secondary))
         .border(px(tokens::BORDER_HAIRLINE))
@@ -719,7 +723,7 @@ fn keycap(id: &'static str, key: &'static str, palette: Palette) -> impl IntoEle
         .text_size(px(tokens::FONT_SIZE_XS))
         .line_height(px(tokens::LINE_HEIGHT_XS))
         .text_color(rgba(palette.text_secondary))
-        .child(key)
+        .child(key.into())
 }
 
 fn toggle_switch(
@@ -903,7 +907,7 @@ fn general_panel(
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(tokens::SETTINGS_KEYCAP_GAP))
+                        .gap(px(tokens::KEYCAP_GAP))
                         .child("Send message with")
                         .child(keycap("settings-send-key-cmd", "⌘", palette))
                         .child(keycap("settings-send-key-enter", "↵", palette)),

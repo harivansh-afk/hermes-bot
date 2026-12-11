@@ -7143,6 +7143,24 @@ fn assert_command_palette(cx: &mut HeadlessAppContext) {
             .unwrap();
         assert_corner_radius(cx, handle, bounds, radius, id);
     }
+    drive(cx, handle, |window, _| {
+        let row = window.find("palette-item-bot-kenny").bounds();
+        let hint = window.find("palette-item-bot-kenny-hint").bounds();
+        assert_eq!(hint.right(), px(784.0));
+        assert_eq!(hint.size, size(px(44.0), px(20.0)));
+        assert_eq!(hint.center().y, row.center().y);
+        assert!(
+            window
+                .try_find("palette-item-action-new-chat-hint")
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find("palette-item-action-toggle-sidebar-hint")
+                .is_none()
+        );
+    });
+    let scrimmed = sample_pixel(cx, handle, point(px(1020.0), px(730.0)));
     save(cx, handle, &view, BotWindow::set_appearance, "palette");
 
     drive(cx, handle, |window, cx| window.input("rel", cx));
@@ -7185,6 +7203,16 @@ fn assert_command_palette(cx: &mut HeadlessAppContext) {
 
     drive(cx, handle, |window, cx| window.press("cmd-k", cx));
     advance(cx, handle, 220);
+    drive(cx, handle, |window, cx| window.press("cmd-7", cx));
+    advance(cx, handle, 200);
+    assert_eq!(
+        selected_chat.borrow().as_slice(),
+        ["chat-release", "chat-release"]
+    );
+    assert_eq!(selected.borrow().as_slice(), ["ada"]);
+
+    drive(cx, handle, |window, cx| window.press("cmd-k", cx));
+    advance(cx, handle, 220);
     drive(cx, handle, |window, cx| window.press("escape", cx));
     advance(cx, handle, 200);
     drive(cx, handle, |window, _| {
@@ -7210,6 +7238,17 @@ fn assert_command_palette(cx: &mut HeadlessAppContext) {
     drive(cx, handle, |window, _| {
         assert!(window.try_find("palette").is_none());
     });
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_appearance(Appearance::Dark, cx));
+    });
+    let base = sample_pixel(cx, handle, point(px(1020.0), px(730.0)));
+    for c in 0..3 {
+        let dimmed = f32::from(base[c]) * 0.35;
+        assert!(
+            (f32::from(scrimmed[c]) - dimmed).abs() <= 1.5,
+            "palette scrim should leave 35% of {base:?}, got {scrimmed:?}"
+        );
+    }
 }
 
 fn assert_shortcuts_sheet_and_bindings(cx: &mut HeadlessAppContext) {

@@ -180,7 +180,7 @@ pub const DARK: Palette = Palette {
     bg_elevated: 0x1f1f1f,
     bg_elevated_hover: 0x2c2c2c,
     bg_code: 0x161616,
-    bg_scrim: 0x000000b2,
+    bg_scrim: 0x000000a6,
     bg_hover: 0xf5f5f50f,
     bg_active: 0xf5f5f514,
     bg_primary: 0xf5f5f5,
@@ -1007,8 +1007,8 @@ pub const SETTINGS_DROPDOWN_PAD_LEFT: f32 = 8.0;
 pub const SETTINGS_DROPDOWN_PAD_RIGHT: f32 = 5.0;
 pub const SETTINGS_DROPDOWN_GAP: f32 = 4.0;
 pub const SETTINGS_DROPDOWN_CHEVRON: f32 = 12.0;
-pub const SETTINGS_KEYCAP_SIZE: f32 = 20.0;
-pub const SETTINGS_KEYCAP_GAP: f32 = 4.0;
+pub const KEYCAP_SIZE: f32 = 20.0;
+pub const KEYCAP_GAP: f32 = 4.0;
 
 pub const BANNER_RETRY_HEIGHT: f32 = 22.0;
 pub const BANNER_RETRY_PAD_X: f32 = 8.0;
