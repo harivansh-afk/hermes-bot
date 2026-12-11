@@ -1,20 +1,21 @@
 use std::fmt;
-use std::io::{self, Read as _, Write as _};
+use std::io;
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs as _};
-use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
 use async_channel::bounded;
 use async_io::{Async, Timer};
-use futures_util::{FutureExt as _, pin_mut, select_biased};
+use futures_rustls::TlsConnector;
+use futures_rustls::client::TlsStream;
+use futures_util::{AsyncReadExt as _, AsyncWriteExt as _, FutureExt as _, pin_mut, select_biased};
 use hermes_proto::{
     MEDIA_MAX_BYTES, MediaBytes, RoutineRunsReply, SessionSearchReply, SkillContent, SkillsList,
     decode_http_json,
 };
-use rustls::pki_types::pem::PemObject as _;
-use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::pki_types::ServerName;
+use rustls_platform_verifier::ConfigVerifierExt as _;
 use thiserror::Error;
 use url::Url;
 
@@ -28,14 +29,7 @@ const MAX_CHUNK_LINE_BYTES: usize = 1024;
 const READ_CHUNK_SIZE: usize = 8 * 1024;
 const INITIAL_BODY_CAP: usize = 64 * 1024;
 const SESSION_TOKEN_HEADER: &str = "X-Hermes-Session-Token";
-const SYSTEM_CA_PATHS: [&str; 4] = [
-    "/etc/ssl/cert.pem",
-    "/etc/ssl/certs/ca-certificates.crt",
-    "/etc/pki/tls/certs/ca-bundle.crt",
-    "/etc/ssl/ca-bundle.pem",
-];
-
-static DEFAULT_TLS_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, HttpError>> = OnceLock::new();
+static TLS_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, HttpError>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum HttpError {
@@ -56,7 +50,6 @@ pub struct HttpClient {
     endpoint: Endpoint,
     max_bytes: usize,
     timeout: Duration,
-    tls_config: Option<Arc<rustls::ClientConfig>>,
 }
 
 impl HttpClient {
@@ -65,7 +58,6 @@ impl HttpClient {
             endpoint,
             max_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             timeout: DEFAULT_TIMEOUT,
-            tls_config: None,
         }
     }
 
@@ -76,11 +68,6 @@ impl HttpClient {
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
-        self
-    }
-
-    pub fn with_tls_config(mut self, tls_config: Arc<rustls::ClientConfig>) -> Self {
-        self.tls_config = Some(tls_config);
         self
     }
 
@@ -160,7 +147,7 @@ impl HttpClient {
         target: &Target,
         request_target: &str,
     ) -> Result<Vec<u8>, HttpError> {
-        let mut transport = Transport::connect(target, self.tls_config.as_ref()).await?;
+        let mut transport = Transport::connect(target).await?;
         let request = format_get_request(request_target, &target.host_header, &target.token)?;
         transport.write_all(request.as_bytes()).await?;
         let mut reader = BufferedReader::new(&mut transport);
@@ -263,42 +250,42 @@ fn has_crlf(value: &str) -> bool {
 
 enum Transport {
     Plain(Async<TcpStream>),
-    Tls(Box<TlsStream>),
+    Tls(Box<TlsStream<Async<TcpStream>>>),
 }
 
 impl Transport {
-    async fn connect(
-        target: &Target,
-        tls_config: Option<&Arc<rustls::ClientConfig>>,
-    ) -> Result<Self, HttpError> {
+    async fn connect(target: &Target) -> Result<Self, HttpError> {
         let addrs = resolve_addrs(&target.host, target.port).await?;
         let tcp = connect_tcp(&addrs).await?;
         if !target.https {
             return Ok(Self::Plain(tcp));
         }
-        let config = match tls_config {
-            Some(cfg) => Arc::clone(cfg),
-            None => default_tls_config()?,
-        };
-        let mut tls = TlsStream::new(tcp, &target.host, config)?;
-        tls.handshake().await?;
+        let server_name =
+            ServerName::try_from(target.host.clone()).map_err(|_| HttpError::Malformed)?;
+        let tls = TlsConnector::from(tls_config()?)
+            .connect(server_name, tcp)
+            .await
+            .map_err(|_| HttpError::Offline)?;
         Ok(Self::Tls(Box::new(tls)))
     }
 
     async fn write_all(&mut self, data: &[u8]) -> Result<(), HttpError> {
-        match self {
-            Self::Plain(tcp) => write_all_plain(tcp, data).await,
+        let written = match self {
+            Self::Plain(tcp) => tcp.write_all(data).await,
             Self::Tls(tls) => tls.write_all(data).await,
-        }
+        };
+        written.map_err(|_| HttpError::Offline)
     }
 
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, HttpError> {
-        match self {
-            Self::Plain(tcp) => tcp
-                .read_with(|mut s| s.read(buf))
-                .await
-                .map_err(|_| HttpError::Offline),
+        let read = match self {
+            Self::Plain(tcp) => tcp.read(buf).await,
             Self::Tls(tls) => tls.read(buf).await,
+        };
+        match read {
+            Ok(n) => Ok(n),
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => Ok(0),
+            Err(_) => Err(HttpError::Offline),
         }
     }
 }
@@ -335,140 +322,14 @@ async fn connect_tcp(addrs: &[SocketAddr]) -> Result<Async<TcpStream>, HttpError
     Err(HttpError::Offline)
 }
 
-async fn write_all_plain(tcp: &Async<TcpStream>, mut data: &[u8]) -> Result<(), HttpError> {
-    while !data.is_empty() {
-        let written = tcp
-            .write_with(|mut s| s.write(data))
-            .await
-            .map_err(|_| HttpError::Offline)?;
-        if written == 0 {
-            return Err(HttpError::Offline);
-        }
-        data = &data[written..];
-    }
-    Ok(())
-}
-
-struct TlsStream {
-    tcp: Async<TcpStream>,
-    conn: rustls::ClientConnection,
-}
-
-impl TlsStream {
-    fn new(
-        tcp: Async<TcpStream>,
-        host: &str,
-        config: Arc<rustls::ClientConfig>,
-    ) -> Result<Self, HttpError> {
-        let server_name =
-            ServerName::try_from(host.to_owned()).map_err(|_| HttpError::Malformed)?;
-        let conn =
-            rustls::ClientConnection::new(config, server_name).map_err(|_| HttpError::Offline)?;
-        Ok(Self { tcp, conn })
-    }
-
-    async fn handshake(&mut self) -> Result<(), HttpError> {
-        while self.conn.is_handshaking() {
-            self.flush_tls_writes().await?;
-            if self.conn.wants_read() && self.read_tls_packets().await? == 0 {
-                return Err(HttpError::Offline);
-            }
-        }
-        self.flush_tls_writes().await
-    }
-
-    async fn write_all(&mut self, data: &[u8]) -> Result<(), HttpError> {
-        self.conn
-            .writer()
-            .write_all(data)
-            .map_err(|_| HttpError::Offline)?;
-        self.flush_tls_writes().await
-    }
-
-    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, HttpError> {
-        loop {
-            match self.conn.reader().read(buf) {
-                Ok(n) => return Ok(n),
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
-                Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(0),
-                Err(_) => return Err(HttpError::Offline),
-            }
-            self.flush_tls_writes().await?;
-            if self.read_tls_packets().await? == 0 {
-                return Ok(0);
-            }
-        }
-    }
-
-    async fn flush_tls_writes(&mut self) -> Result<(), HttpError> {
-        while self.conn.wants_write() {
-            let written = self
-                .tcp
-                .write_with(|mut s| self.conn.write_tls(&mut s))
-                .await
-                .map_err(|_| HttpError::Offline)?;
-            if written == 0 {
-                return Err(HttpError::Offline);
-            }
-        }
-        Ok(())
-    }
-
-    async fn read_tls_packets(&mut self) -> Result<usize, HttpError> {
-        let n = self
-            .tcp
-            .read_with(|mut s| self.conn.read_tls(&mut s))
-            .await
-            .map_err(|_| HttpError::Offline)?;
-        if n > 0 {
-            self.conn
-                .process_new_packets()
-                .map_err(|_| HttpError::Offline)?;
-        }
-        Ok(n)
-    }
-}
-
-fn default_tls_config() -> Result<Arc<rustls::ClientConfig>, HttpError> {
-    DEFAULT_TLS_CONFIG
-        .get_or_init(build_default_tls_config)
+fn tls_config() -> Result<Arc<rustls::ClientConfig>, HttpError> {
+    TLS_CONFIG
+        .get_or_init(|| {
+            rustls::ClientConfig::with_platform_verifier()
+                .map(Arc::new)
+                .map_err(|_| HttpError::Offline)
+        })
         .clone()
-}
-
-fn build_default_tls_config() -> Result<Arc<rustls::ClientConfig>, HttpError> {
-    let mut roots = rustls::RootCertStore::empty();
-    load_system_roots(&mut roots);
-    if roots.is_empty() {
-        return Err(HttpError::Offline);
-    }
-    let config = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(Arc::new(config))
-}
-
-fn load_system_roots(roots: &mut rustls::RootCertStore) {
-    for env_key in ["SSL_CERT_FILE", "NIX_SSL_CERT_FILE"] {
-        if let Some(path) = std::env::var_os(env_key)
-            && add_pem_file(roots, Path::new(&path)) > 0
-        {
-            return;
-        }
-    }
-    for path in SYSTEM_CA_PATHS {
-        if add_pem_file(roots, Path::new(path)) > 0 {
-            return;
-        }
-    }
-}
-
-fn add_pem_file(roots: &mut rustls::RootCertStore, path: &Path) -> usize {
-    let Ok(iter) = CertificateDer::pem_file_iter(path) else {
-        return 0;
-    };
-    let certs: Vec<_> = iter.flatten().collect();
-    let (added, _) = roots.add_parsable_certificates(certs);
-    added
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -705,7 +566,6 @@ mod tests {
 
     use async_net::TcpListener;
     use futures_lite::future::{block_on, race};
-    use futures_lite::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     fn spawn_single_response_server(response: Vec<u8>) -> (u16, async_channel::Receiver<String>) {
         let listener = block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
@@ -942,8 +802,8 @@ mod tests {
     }
 
     #[test]
-    fn https_loads_system_roots_and_sends_tls_client_hello() {
-        assert!(build_default_tls_config().is_ok());
+    fn https_verifies_with_the_platform_and_sends_tls_client_hello() {
+        assert!(tls_config().is_ok());
 
         let listener = block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
         let port = listener.local_addr().unwrap().port();
