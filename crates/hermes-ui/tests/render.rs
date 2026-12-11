@@ -969,9 +969,9 @@ fn assert_pinned_tiles_and_star_badge(cx: &mut HeadlessAppContext) {
             .within("roster-row-p0")
             .find("roster-star-badge")
             .bounds();
-        assert_eq!(badge.size, size(px(20.0), px(20.0)));
-        assert_near(badge.right() - avatar.right(), 4.0, "badge overhang x");
-        assert_near(badge.bottom() - avatar.bottom(), 4.0, "badge overhang y");
+        assert_eq!(badge.size, size(px(16.0), px(16.0)));
+        assert_near(badge.right() - avatar.right(), 2.0, "badge overhang x");
+        assert_near(badge.bottom() - avatar.bottom(), 2.0, "badge overhang y");
         assert!(
             window
                 .within("roster-row-p1")
@@ -5922,9 +5922,8 @@ fn assert_avatar_boxes_and_fills(window: &mut Window) {
     assert_eq!(avatar.size, size(px(56.0), px(56.0)));
     assert_eq!(avatar.center().x, tile.center().x);
     let badge = window.find("roster-star-badge").bounds();
-    assert_eq!(badge.size, size(px(20.0), px(20.0)));
-    assert_eq!(badge.right() - avatar.right(), px(4.0));
-    assert_eq!(badge.bottom() - avatar.bottom(), px(4.0));
+    assert_eq!(badge.size, size(px(16.0), px(16.0)));
+    assert_eq!(badge.origin, point(px(133.5), px(120.0)));
 }
 
 fn assert_attending(
@@ -6038,6 +6037,37 @@ fn assert_avatar_attend_and_fill_shape(cx: &mut HeadlessAppContext) {
         dark(cx, point(selected.left() + px(4.0), selected.center().y)),
         hex_rgb(0x1f1f1f),
         "dark selected fill"
+    );
+    let badge = cx
+        .update_window(handle, |_, window, _| {
+            window.find("roster-star-badge").bounds()
+        })
+        .unwrap();
+    let ring = point(badge.left() - px(1.0), badge.center().y);
+    hover_at(cx, handle, away);
+    assert_eq!(
+        dark(cx, ring),
+        hex_rgb(0x0e0e0e),
+        "badge ring on the sidebar"
+    );
+    hover_at(
+        cx,
+        handle,
+        point(tile.left() + px(4.0), tile.top() + px(4.0)),
+    );
+    assert_eq!(
+        dark(cx, ring),
+        hex_rgb(0x1b1b1b),
+        "badge ring on the hover fill"
+    );
+    drive(cx, handle, |window, cx| {
+        window.click("roster-row-kenny", cx)
+    });
+    hover_at(cx, handle, away);
+    assert_eq!(
+        dark(cx, ring),
+        hex_rgb(0x1f1f1f),
+        "badge ring on the selected fill"
     );
 }
 
