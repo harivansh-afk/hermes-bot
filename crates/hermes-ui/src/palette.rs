@@ -394,9 +394,8 @@ impl Render for CommandPalette {
         let viewport = tokens::unzoom_size(window.viewport_size());
         let win_w: f32 = viewport.width.into();
         let win_h: f32 = viewport.height.into();
-        let card_w = tokens::PALETTE_WIDTH.min((win_w - 32.0).max(280.0)) * scale;
-        let max_h =
-            tokens::PALETTE_MAX_HEIGHT.min((win_h - tokens::PALETTE_TOP_INSET - 32.0).max(200.0));
+        let card_w = tokens::PALETTE_WIDTH.min(win_w - 2.0 * tokens::PALETTE_MARGIN_X) * scale;
+        let max_h = win_h - 2.0 * tokens::PALETTE_INSET_Y;
         let entries = self.resolve(cx);
         let total = entries.total();
         let active_idx = if total == 0 {
@@ -427,7 +426,7 @@ impl Render for CommandPalette {
             .flex()
             .flex_col()
             .items_center()
-            .pt(px(tokens::PALETTE_TOP_INSET))
+            .pt(px(tokens::PALETTE_INSET_Y))
             .bg(rgba(palette.bg_scrim))
             .opacity(progress)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -457,8 +456,6 @@ impl Render for CommandPalette {
                     .max_h(px(max_h))
                     .rounded(px(tokens::RADIUS_BUBBLE))
                     .bg(rgb(palette.bg_elevated))
-                    .border(px(tokens::BORDER_HAIRLINE))
-                    .border_color(rgba(palette.border_secondary))
                     .shadow(tokens::modal_shadows(palette))
                     .flex()
                     .flex_col()
@@ -483,15 +480,15 @@ fn render_search_bar(
         .id("palette-header")
         .test_support()
         .w_full()
-        .h(px(tokens::PALETTE_HEADER_HEIGHT))
-        .px(px(tokens::PALETTE_HEADER_PAD_X))
+        .pt(px(tokens::PALETTE_HEADER_PAD_TOP))
+        .pb(px(tokens::PALETTE_HEADER_PAD_BOTTOM))
+        .pl(px(tokens::PALETTE_HEADER_PAD_LEFT))
+        .pr(px(tokens::PALETTE_HEADER_PAD_RIGHT))
         .flex_shrink_0()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(tokens::PALETTE_ROW_GAP))
-        .border_b(px(tokens::BORDER_HAIRLINE))
-        .border_color(rgba(palette.border_tertiary))
+        .gap(px(tokens::PALETTE_SEARCH_GAP))
         .child(icon(
             Icon::Search,
             tokens::PALETTE_SEARCH_ICON_SIZE,
@@ -505,8 +502,9 @@ fn render_search_bar(
                 .focused(focused)
                 .flex_1()
                 .min_w_0()
-                .text_size(px(tokens::FONT_SIZE_LG))
-                .line_height(px(tokens::LINE_HEIGHT_LG))
+                .h(px(tokens::PALETTE_INPUT_HEIGHT))
+                .text_size(px(tokens::PALETTE_INPUT_FONT_SIZE))
+                .line_height(px(tokens::PALETTE_INPUT_HEIGHT))
                 .text_color(rgb(palette.text_primary))
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     let handle = input_entity.read(cx).focus_handle(cx);
@@ -592,10 +590,11 @@ fn render_groups(
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .p(px(tokens::PALETTE_LIST_INSET))
+        .px(px(tokens::PALETTE_LIST_INSET))
+        .pb(px(tokens::PALETTE_LIST_INSET))
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(tokens::PALETTE_GROUP_GAP))
         .children(children)
 }
 
@@ -605,16 +604,18 @@ fn render_group(spec: GroupRender<'_>) -> impl IntoElement {
         .test_support()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(px(tokens::PALETTE_ROW_SPACING))
         .child(
             div()
-                .px(px(tokens::PALETTE_ROW_INSET))
-                .pt(px(6.0))
-                .pb(px(2.0))
-                .text_size(px(tokens::FONT_SIZE_XS))
-                .line_height(px(tokens::LINE_HEIGHT_XS))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgba(spec.palette.text_tertiary))
+                .id(SharedString::from(format!("{}-label", spec.id)))
+                .test_support()
+                .h(px(tokens::PALETTE_LABEL_HEIGHT))
+                .px(px(tokens::PALETTE_LABEL_PAD_X))
+                .flex()
+                .items_center()
+                .text_size(px(tokens::FONT_SIZE_SM))
+                .line_height(px(tokens::LINE_HEIGHT_SM))
+                .text_color(rgba(spec.palette.text_secondary))
                 .child(spec.title),
         )
         .children(spec.items.into_iter().enumerate().map(|(i, entry)| {
@@ -676,8 +677,8 @@ fn render_row(
         .aria_selected(selected)
         .w_full()
         .h(px(tokens::PALETTE_ROW_HEIGHT))
-        .px(px(tokens::PALETTE_ROW_INSET))
-        .rounded(px(tokens::RADIUS_ROW))
+        .px(px(tokens::PALETTE_ROW_PAD_X))
+        .rounded(px(tokens::PALETTE_ROW_RADIUS))
         .cursor_pointer()
         .flex()
         .flex_row()
@@ -706,8 +707,8 @@ fn render_row(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(tokens::FONT_SIZE_BASE))
-                        .line_height(px(tokens::LINE_HEIGHT_BASE))
+                        .text_size(px(tokens::FONT_SIZE_LG))
+                        .line_height(px(tokens::LINE_HEIGHT_LG))
                         .text_color(rgb(palette.text_primary))
                         .child(highlighted),
                 )

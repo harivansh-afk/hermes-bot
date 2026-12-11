@@ -31,7 +31,7 @@ use crate::context_menu::{
     build_section_menu, confirm_dialog, context_menu_overlay,
 };
 use crate::form::field_editor_style;
-use crate::header::{ChatHeader, chat_header, page_header, panel_header};
+use crate::header::{ChatHeader, chat_header, page_header};
 use crate::inspector::{
     DetailsCallbacks, DetailsPanel, DetailsTab, SkillItem, StringHandler, inspector,
 };
@@ -1505,6 +1505,7 @@ impl BotWindow {
         let entity = cx.entity();
         DetailsCallbacks {
             on_close: close_details,
+            on_manage: Self::handler(cx, |this, window, cx| this.open_bot_menu(window, cx)),
             on_resize_start: start_details_resize,
             on_resize_reset: reset_details,
             on_select_tab: Rc::new({
@@ -1797,17 +1798,14 @@ impl BotWindow {
             ChatHeader {
                 bot: active_bot.as_ref(),
                 avatar_t: self.avatar_t,
-                inspector_open: self.inspector_open,
-                header_width: chat_col_w,
                 appearance: self.appearance,
                 palette,
-                on_toggle_inspector: toggle.clone(),
+                on_toggle_inspector: toggle,
             },
             window,
             cx,
         );
         let details_panel = active_bot.as_ref().filter(|_| details_visible).map(|bot| {
-            let panel_hdr = panel_header(palette, close_details.clone(), window, cx);
             let callbacks =
                 self.details_callbacks(close_details, start_details_resize, reset_details, cx);
             inspector(
@@ -1831,7 +1829,6 @@ impl BotWindow {
                     palette,
                     callbacks,
                 },
-                panel_hdr,
                 window,
                 cx,
             )
@@ -2090,6 +2087,13 @@ impl BotWindow {
             )
         }));
         cx.notify();
+    }
+
+    fn open_bot_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bot) = self.active_bot().cloned() {
+            let anchor = window.mouse_position();
+            self.open_bot_context(bot, anchor, false, window, cx);
+        }
     }
 
     fn open_bot_context(
@@ -2688,8 +2692,7 @@ impl Render for BotWindow {
             confirm_dialog(&spec, palette, on_close, window, cx).into_any_element()
         });
 
-        div()
-            .id("app-window")
+        titlebar_drag(div().id("app-window"), window, cx)
             .test_support()
             .key_context("BotWindow")
             .track_focus(&self.focus_handle)
@@ -3091,4 +3094,34 @@ fn link_banner(
                 )
             }),
     )
+}
+
+pub(crate) fn titlebar_drag(
+    root: Stateful<Div>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let pressed = window.use_keyed_state("titlebar-pressed", cx, |_, _| false);
+    let down = pressed.clone();
+    let up = pressed.clone();
+    root.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+        if window.default_prevented() || tokens::unzoom(event.position.y) >= tokens::TITLEBAR_HEIGHT
+        {
+            return;
+        }
+        if event.click_count == 2 {
+            window.titlebar_double_click();
+        } else {
+            down.update(cx, |pressed, _| *pressed = true);
+        }
+    })
+    .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+        up.update(cx, |pressed, _| *pressed = false);
+    })
+    .on_mouse_move(move |event, window, cx| {
+        if event.pressed_button == Some(MouseButton::Left) && *pressed.read(cx) {
+            pressed.update(cx, |pressed, _| *pressed = false);
+            window.start_window_move();
+        }
+    })
 }

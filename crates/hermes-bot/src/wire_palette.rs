@@ -10,7 +10,7 @@ use hermes_net::Command;
 use hermes_ui::{AccentMode, BotWindow, SendKey, ThemeMode, UserPrefs, WindowPrefs};
 
 const APP_IDENTIFIER: &str = "sh.harivan.hermes-bot";
-const APP_NAME: &str = "Hermes";
+const APP_NAME: &str = "Hermes Bot";
 const PREVIEW_MAX_CHARS: usize = 140;
 
 #[derive(Clone)]

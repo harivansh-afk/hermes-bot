@@ -156,7 +156,8 @@ pub(crate) fn card_button(spec: CardButton, window: &mut Window, cx: &mut App) -
     let hover_state = state.clone();
     let down_state = state.clone();
     let up_state = state.clone();
-    let out_state = state;
+    let out_state = state.clone();
+    let move_state = state;
 
     div()
         .id(id)
@@ -179,7 +180,8 @@ pub(crate) fn card_button(spec: CardButton, window: &mut Window, cx: &mut App) -
                         cx.notify();
                     });
                 })
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    window.prevent_default();
                     down_state.update(cx, |s, cx| {
                         s.pressed = true;
                         cx.notify();
@@ -196,6 +198,14 @@ pub(crate) fn card_button(spec: CardButton, window: &mut Window, cx: &mut App) -
                         s.pressed = false;
                         cx.notify();
                     });
+                })
+                .on_mouse_move(move |event: &MouseMoveEvent, _, cx| {
+                    if event.pressed_button.is_none() && move_state.read(cx).pressed {
+                        move_state.update(cx, |s, cx| {
+                            s.pressed = false;
+                            cx.notify();
+                        });
+                    }
                 })
         })
         .when(!enabled, |d| d.opacity(tokens::DISABLED_OPACITY))

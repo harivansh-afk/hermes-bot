@@ -8,6 +8,33 @@ let
     rustc = toolchain;
   };
   hermes = hermes-agent.packages.${pkgs.stdenv.hostPlatform.system}.minimal;
+  icon =
+    pkgs.runCommand "hermes-bot.icns"
+      {
+        nativeBuildInputs = [
+          pkgs.librsvg
+          pkgs.libicns
+        ];
+      }
+      ''
+        for size in 16 32 48 128 256 512 1024; do
+          rsvg-convert -w "$size" -h "$size" ${./icon.svg} -o "icon_$size.png"
+        done
+        png2icns "$out" icon_*.png
+      '';
+  infoPlist = pkgs.writeText "Info.plist" (
+    lib.generators.toPlist { escape = true; } {
+      CFBundleName = "Hermes Bot";
+      CFBundleDisplayName = "Hermes Bot";
+      CFBundleIdentifier = "sh.harivan.hermes-bot";
+      CFBundleExecutable = "hermes-bot";
+      CFBundleIconFile = "hermes-bot";
+      CFBundlePackageType = "APPL";
+      CFBundleShortVersionString = workspace.package.version;
+      CFBundleVersion = workspace.package.version;
+      NSHighResolutionCapable = true;
+    }
+  );
 in
 {
   hermes-bot = rustPlatform.buildRustPackage {
@@ -48,6 +75,14 @@ in
       export HERMES_PYTHON=${hermes.hermesVenv}/bin/python3
       export HERMES_SRC=${hermes-agent}
       export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+    '';
+    postInstall = lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
+      app="$out/Applications/Hermes Bot.app/Contents"
+      mkdir -p "$app/MacOS" "$app/Resources"
+      mv "$out/bin/hermes-bot" "$app/MacOS/hermes-bot"
+      ln -s "$app/MacOS/hermes-bot" "$out/bin/hermes-bot"
+      cp ${infoPlist} "$app/Info.plist"
+      cp ${icon} "$app/Resources/hermes-bot.icns"
     '';
     meta.mainProgram = "hermes-bot";
   };
