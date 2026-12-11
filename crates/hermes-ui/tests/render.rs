@@ -3335,10 +3335,10 @@ fn halo_to_shape_ratio(
     cx: &mut HeadlessAppContext,
     handle: AnyWindowHandle,
     prefix: &str,
-) -> (f32, f32) {
-    let cell = cx
+) -> (f32, f32, f32) {
+    let (cell, scale) = cx
         .update_window(handle, |_, window, _| {
-            Shape::PICKER
+            let cell = Shape::PICKER
                 .iter()
                 .map(|shape| {
                     window.find(SharedString::from(format!(
@@ -3348,11 +3348,12 @@ fn halo_to_shape_ratio(
                 })
                 .find(|cell| cell.selected() == Some(true))
                 .map(|cell| cell.bounds())
-                .unwrap()
+                .unwrap();
+            (cell, window.scale_factor())
         })
         .unwrap();
     let shot = cx.capture_screenshot(handle).unwrap();
-    let scaled = |v: Pixels| (f32::from(v) * SCALE_2X).round() as u32;
+    let scaled = |v: Pixels| (f32::from(v) * scale).round() as u32;
     let (x0, y0, x1, y1) = (
         scaled(cell.left()),
         scaled(cell.top()),
@@ -3387,9 +3388,14 @@ fn halo_to_shape_ratio(
         "no {prefix} shape fill or halo found in the selected cell: fill {fill:?}, ring {ring:?}"
     );
     let span = |a: u32, b: u32| (b + 1).saturating_sub(a) as f32;
+    let mid = |a: u32, b: u32| (a + b) as f32 / 2.0;
+    let offset = (mid(ring.0, ring.2) - mid(fill.0, fill.2))
+        .hypot(mid(ring.1, ring.3) - mid(fill.1, fill.3))
+        / scale;
     (
         span(ring.0, ring.2) / span(fill.0, fill.2),
         span(ring.1, ring.3) / span(fill.1, fill.3),
+        offset,
     )
 }
 
@@ -3599,17 +3605,23 @@ fn assert_new_bot_dialog(
     drive(cx, handle, |window, cx| {
         window.click("new-bot-color-violet", cx)
     });
-    for shape in Shape::PICKER {
-        let id = SharedString::from(format!("new-bot-shape-{}", shape.as_str()));
-        drive(cx, handle, |window, cx| window.click(id.clone(), cx));
-        advance(cx, handle, 200);
-        let (ring_w, ring_h) = halo_to_shape_ratio(cx, handle, "new-bot");
-        assert!(
-            (1.18..1.36).contains(&ring_w) && (1.18..1.36).contains(&ring_h),
-            "the {} halo follows the outline 1.27x out, got {ring_w}x{ring_h}",
-            shape.as_str()
-        );
+    for (scale, zoom) in [(SCALE_2X, 1.0), (1.0, 1.0), (SCALE_2X, 1.2)] {
+        cx.simulate_window_scale_factor_change(handle, scale);
+        set_zoom(cx, handle, view, zoom);
+        for shape in Shape::PICKER {
+            let id = SharedString::from(format!("new-bot-shape-{}", shape.as_str()));
+            drive(cx, handle, |window, cx| window.click(id.clone(), cx));
+            advance(cx, handle, 200);
+            let (ring_w, ring_h, offset) = halo_to_shape_ratio(cx, handle, "new-bot");
+            assert!(
+                (1.18..1.36).contains(&ring_w) && (1.18..1.36).contains(&ring_h) && offset <= 1.0,
+                "the {} halo follows the outline 1.27x out at scale {scale} zoom {zoom}, got {ring_w}x{ring_h} off by {offset}",
+                shape.as_str()
+            );
+        }
     }
+    cx.simulate_window_scale_factor_change(handle, SCALE_2X);
+    set_zoom(cx, handle, view, 1.0);
     assert_eq!(
         view.read_with(cx, |win, cx| win.dialog_preview_attending(cx)),
         Some(true),
