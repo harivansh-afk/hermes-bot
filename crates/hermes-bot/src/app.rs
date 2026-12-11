@@ -12,6 +12,8 @@ use hermes_net::{Command, Endpoint};
 use hermes_proto::{CallId, ConnState, Output, Reply, RpcError};
 use hermes_ui::{BotWindow, ConnectView, WindowPrefs, WindowState, tokens};
 
+use crate::wire_chrome::{self, UnreadTracker};
+
 const COMMAND_CAPACITY: usize = 256;
 const OUTPUT_CAPACITY: usize = 1024;
 const ACTIVE_FRAME: Duration = Duration::from_millis(33);
@@ -85,6 +87,7 @@ struct Shell {
     started: Instant,
     saved: SavedRoster,
     busy: bool,
+    unread: UnreadTracker,
 }
 
 pub fn ask(setup: Setup, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
@@ -164,7 +167,7 @@ fn show(
     let state = WindowState {
         bots: client.bots(),
         selected: client.selected().map(str::to_owned),
-        rows: client.rows(),
+        rows: client.rows_without_steps(),
         link: client.link(),
         server: host,
         now_unix: now_unix(),
@@ -221,6 +224,7 @@ fn show(
             started: Instant::now(),
             saved,
             busy: false,
+            unread: UnreadTracker::default(),
         });
         run(&shell, outputs, asked, signed_out, cx);
         Ok(handle)
@@ -306,6 +310,7 @@ fn wire(
             }),
         );
     }
+    wire_chrome::wire_handlers(view, ask, cx);
 }
 
 fn run(
@@ -396,7 +401,7 @@ impl Shell {
         {
             self.client.restore_chat(profile, rows);
         }
-        let mut effects = self.client.step(input, now_unix());
+        let mut effects = wire_chrome::step_client(&mut self.client, input);
         while !effects.is_empty() {
             let mut refused = Vec::new();
             for effect in effects {
@@ -417,7 +422,8 @@ impl Shell {
             });
             return Vec::new();
         }
-        self.client.step(
+        wire_chrome::step_client(
+            &mut self.client,
             Input::Reply {
                 tag: effect.tag,
                 reply: Err(RpcError {
@@ -426,13 +432,12 @@ impl Shell {
                     data: None,
                 }),
             },
-            now_unix(),
         )
     }
 
     fn present(&mut self, cx: &mut Context<Self>) {
         let bots = self.client.bots();
-        let rows = self.client.rows();
+        let rows = self.client.rows_without_steps();
         let link = self.client.link();
         let was_busy = self.busy;
         self.busy = bots.iter().any(|bot| bot.activity != Activity::Idle);
@@ -447,6 +452,7 @@ impl Shell {
                 view.set_routines(self.client.routines(), cx);
                 view.set_plugins(self.client.plugins(), cx);
                 view.set_creation(self.client.creation(), window, cx);
+                wire_chrome::present_chrome(&self.client, &mut self.unread, &rows, view, cx);
             });
         });
         let roster = self.client.saved_roster();
@@ -473,6 +479,7 @@ impl Shell {
         let avatar_t = self.started.elapsed().as_secs_f32();
         self.view.update(cx, |view, cx| {
             view.set_clock(now_unix(), utc_offset(), avatar_t, cx);
+            wire_chrome::tick_if_running(&mut self.client, self.busy, view, cx);
         });
         Some(if self.busy { ACTIVE_FRAME } else { IDLE_FRAME })
     }

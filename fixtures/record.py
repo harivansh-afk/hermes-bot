@@ -636,6 +636,13 @@ SCENARIOS = {
             Transcript(),
         ],
     ),
+    "e2e_chrome": Scenario(
+        provider=[
+            ToolCall("terminal", {"command": "sleep 1.2 && echo chrome-ok"}),
+            Text("Done running the command:\n\n```rust\nfn greet() {\n    println!(\"chrome\");\n}\n```"),
+        ],
+        steps=DEFAULT_STEPS,
+    ),
 }
 
 

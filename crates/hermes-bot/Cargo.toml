@@ -31,5 +31,9 @@ name = "e2e"
 harness = false
 
 [[test]]
+name = "e2e_chrome"
+harness = false
+
+[[test]]
 name = "hosted"
 harness = false

@@ -1,29 +1,43 @@
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::{
     base::{
-        Scrollbar, TextView, TextViewStyle,
+        Scrollbar,
         motion::{MotionStatus, Presence, Transition, TransitionState},
     },
     prelude::FluentBuilder as _,
     *,
 };
-use hermes_avatar::{Color, Identity, still};
+use hermes_avatar::{AvatarRig, Color, Identity, State as AvatarState, still};
+use hermes_blocks::{
+    AgentComm, AgentCommGroup, Block, BlockKind, BubbleChrome, CollapsedRow, CommDirection,
+    Corners, RoutineAction, RoutineChange, RowKind as BlockRowKind, Sender as BlockSender,
+    SystemEntry, collapse_system_rows, emoji_only, group_bubbles, separator_before, split,
+};
 use hermes_core::{
-    Activity, Question, Row, RowBody, RowId, ToolCall, ToolOutcome, close_open_markdown,
+    Activity, ActivityLine, Question, Reaction, ReactionTarget, Row, RowBody, RowId, Step,
+    close_open_markdown, plain_text,
 };
 
 use crate::avatar::Avatar;
+use crate::blocks::{
+    self, BlockRenderContext, CodeKey, MermaidCache, MermaidEntry, OpenFileHandler, OpenUrlHandler,
+};
 use crate::icon::{Icon, icon};
 use crate::motion::{RoundButton, round_button};
+use crate::steps;
 use crate::tokens::{self, Appearance, BotAccent, Palette};
 
 pub type AnswerHandler = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
+pub type ReactHandler = Rc<dyn Fn(ReactionTarget, Option<String>, &mut Window, &mut App)>;
+pub type ReplyHandler = Rc<dyn Fn(RowId, String, &mut Window, &mut App)>;
 
-const SECONDS_PER_MINUTE: u64 = 60;
+const QUICK_REACTIONS: [&str; 6] = ["👍", "👎", "❤️", "😂", "🎉", "👀"];
+const COPY_FLASH_DURATION: Duration = Duration::from_millis(2000);
 const APPROVAL_LABELS: [(&str, &str); 4] = [
     ("once", "Allow once"),
     ("session", "Allow this session"),
@@ -31,42 +45,114 @@ const APPROVAL_LABELS: [(&str, &str); 4] = [
     ("deny", "Deny"),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sender {
-    User,
-    Assistant,
+#[derive(Clone, PartialEq, Eq)]
+enum ItemKey {
+    Date(String),
+    Unread,
+    Message(RowId),
+    Relay(RowId),
+    Routine(RowId),
+    Activity,
+}
+
+enum DisplayItem {
+    DateSeparator(String),
+    UnreadDivider,
+    Message {
+        row_idx: usize,
+        chrome: BubbleChrome,
+    },
+    RelayGroup {
+        group: AgentCommGroup,
+        row_indices: Vec<usize>,
+        chrome: BubbleChrome,
+    },
+    RoutineGroup {
+        changes: Vec<RoutineChange>,
+        row_indices: Vec<usize>,
+        chrome: BubbleChrome,
+    },
+    Activity,
+}
+
+struct MessageChrome<'a> {
+    row_id: RowId,
+    index: usize,
+    align_end: bool,
+    markdown: &'a str,
+    reactions: &'a [Reaction],
+    bubble: AnyElement,
+    above: Option<AnyElement>,
+    palette: Palette,
+}
+
+struct SystemPill<'a> {
+    id: &'static str,
+    prefix: &'a str,
+    sender_label: &'a str,
+    mark: AnyElement,
+    expanded: bool,
+    palette: Palette,
+}
+
+struct ContextMenu {
+    row_id: RowId,
+    position: Point<Pixels>,
+    markdown: String,
+}
+
+#[derive(Clone, Copy)]
+struct RowRenderArgs {
+    index: usize,
+    corners: Corners,
+    max_w: f32,
+    palette: Palette,
+    accent: BotAccent,
 }
 
 #[derive(Clone, Copy)]
 struct BubbleTheme {
     max_w: f32,
     appearance: Appearance,
-    bot_color: Color,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stack {
-    Single,
-    First,
-    Middle,
-    Last,
 }
 
 pub struct Transcript {
     rows: Vec<Row>,
+    items: Vec<DisplayItem>,
     appearance: Appearance,
     bot_color: Color,
+    bot_identity: Identity,
     pane_width: f32,
+    now_unix: i64,
+    utc_offset: i64,
     list_state: ListState,
-    expanded_tools: HashSet<RowId>,
-    expanded_reasoning: HashSet<RowId>,
     seen_rows: HashSet<RowId>,
     entering_rows: HashMap<RowId, TransitionState<f32>>,
     pending_enter: HashSet<RowId>,
     chat: usize,
     on_answer: Option<AnswerHandler>,
-    working_label: Option<String>,
+    on_react: Option<ReactHandler>,
+    on_reply: Option<ReplyHandler>,
+    on_open_url: Option<OpenUrlHandler>,
+    on_open_file: Option<OpenFileHandler>,
+    activity: Activity,
+    activity_line: Option<ActivityLine>,
+    steps: Vec<Step>,
+    steps_open: bool,
+    expanded_steps: HashSet<usize>,
+    activity_rig: Rc<RefCell<AvatarRig>>,
+    activity_avatar: Option<AnyView>,
     avatar_t: f32,
+    unread_first: Option<RowId>,
+    expanded_system: HashSet<RowId>,
+    expanded_code: HashSet<CodeKey>,
+    copied_code: Option<CodeKey>,
+    hovered_row: Option<RowId>,
+    react_picker_row: Option<RowId>,
+    context_menu: Option<ContextMenu>,
+    mermaid_cache: MermaidCache,
+    mermaid_modal: Option<(u64, String)>,
+    pane_origin: Rc<RefCell<Point<Pixels>>>,
 }
 
 impl Transcript {
@@ -76,103 +162,188 @@ impl Transcript {
         bot_color: Color,
         cx: &mut Context<Self>,
     ) -> Self {
-        let list_state = ListState::new(
-            rows.len(),
-            ListAlignment::Top,
-            px(tokens::TRANSCRIPT_OVERDRAW),
-        );
+        let filtered = filter_step_rows(rows);
+        let list_state = ListState::new(0, ListAlignment::Top, px(tokens::TRANSCRIPT_OVERDRAW));
         let weak = cx.weak_entity();
         list_state.set_scroll_handler(move |_, _, cx| {
             let _ = weak.update(cx, |_, cx| cx.notify());
         });
-        let seen_rows = rows.iter().map(|row| row.id).collect();
-        let this = Self {
-            rows: rows.to_vec(),
+        let seen_rows = filtered.iter().map(|row| row.id).collect();
+        let bot_identity = Identity {
+            color: bot_color,
+            ..Identity::from_name("bot")
+        };
+        let mut rig = AvatarRig::new(bot_identity);
+        rig.set_state(AvatarState::Thinking);
+        let mut this = Self {
+            rows: filtered,
+            items: Vec::new(),
             appearance,
             bot_color,
+            bot_identity,
             pane_width: tokens::WINDOW_WIDTH - tokens::SIDEBAR_DEFAULT_WIDTH,
+            now_unix: 0,
+            utc_offset: 0,
             list_state,
-            expanded_tools: HashSet::new(),
-            expanded_reasoning: HashSet::new(),
             seen_rows,
             entering_rows: HashMap::new(),
             pending_enter: HashSet::new(),
             chat: 0,
             on_answer: None,
-            working_label: None,
+            on_react: None,
+            on_reply: None,
+            on_open_url: None,
+            on_open_file: None,
+            activity: Activity::Idle,
+            activity_line: None,
+            steps: Vec::new(),
+            steps_open: false,
+            expanded_steps: HashSet::new(),
+            activity_rig: Rc::new(RefCell::new(rig)),
+            activity_avatar: None,
             avatar_t: 0.0,
+            unread_first: None,
+            expanded_system: HashSet::new(),
+            expanded_code: HashSet::new(),
+            copied_code: None,
+            hovered_row: None,
+            react_picker_row: None,
+            context_menu: None,
+            mermaid_cache: MermaidCache::default(),
+            mermaid_modal: None,
+            pane_origin: Rc::new(RefCell::new(Point::default())),
         };
+        this.items = build_display_items(
+            &this.rows,
+            this.now_unix,
+            this.utc_offset,
+            this.unread_first,
+            this.activity_visible(),
+        );
+        this.list_state.reset(this.items.len());
         this.list_state.set_follow_mode(FollowMode::Tail);
         this
     }
 
     pub fn show(&mut self, rows: &[Row], cx: &mut Context<Self>) {
-        self.rows = rows.to_vec();
-        self.expanded_tools.clear();
-        self.expanded_reasoning.clear();
-        self.seen_rows = rows.iter().map(|row| row.id).collect();
+        self.rows = filter_step_rows(rows);
+        self.seen_rows = self.rows.iter().map(|row| row.id).collect();
         self.entering_rows.clear();
         self.pending_enter.clear();
+        self.steps_open = false;
+        self.expanded_steps.clear();
+        self.expanded_system.clear();
+        self.expanded_code.clear();
+        self.copied_code = None;
+        self.hovered_row = None;
+        self.react_picker_row = None;
+        self.context_menu = None;
+        self.mermaid_modal = None;
         self.chat += 1;
-        self.list_state.reset(self.item_count());
+        self.items = build_display_items(
+            &self.rows,
+            self.now_unix,
+            self.utc_offset,
+            self.unread_first,
+            self.activity_visible(),
+        );
+        self.list_state.reset(self.items.len());
         self.list_state.set_follow_mode(FollowMode::Tail);
         cx.notify();
     }
 
     pub fn set_rows(&mut self, rows: &[Row], cx: &mut Context<Self>) {
+        let filtered = filter_step_rows(rows);
         let old_len = self.rows.len();
-        let old_count = self.item_count();
-        let common = self
-            .rows
-            .iter()
-            .zip(rows)
-            .take_while(|(old, new)| old.id == new.id)
-            .count();
-        let sent = rows.len() > old_len
-            && matches!(rows.last().map(|row| &row.body), Some(RowBody::User { .. }));
-        for row in rows {
+        let sent = filtered.len() > old_len
+            && matches!(
+                filtered.last().map(|row| &row.body),
+                Some(RowBody::User { .. })
+            );
+        for row in &filtered {
             if self.seen_rows.insert(row.id) {
                 self.pending_enter.insert(row.id);
             }
         }
-        self.rows = rows.to_vec();
-        let new_count = self.item_count();
-        if common == old_len && old_count == new_count {
-            self.list_state
-                .remeasure_items(old_count.saturating_sub(1)..old_count);
-        } else {
-            self.list_state
-                .splice(common..old_count, new_count - common);
-        }
-        if common == 0 || sent {
+        let common_rows = self
+            .rows
+            .iter()
+            .zip(&filtered)
+            .take_while(|(old, new)| old.id == new.id)
+            .count();
+        self.rows = filtered;
+        self.sync_items();
+        if common_rows == 0 || sent {
             self.list_state.set_follow_mode(FollowMode::Tail);
         }
         cx.notify();
     }
 
     pub fn set_activity(&mut self, activity: &Activity, cx: &mut Context<Self>) {
-        let next = working_label(activity);
-        if self.working_label == next {
+        if &self.activity == activity {
             return;
         }
-        let was_visible = self.working_visible();
-        self.working_label = next;
-        let now_visible = self.working_visible();
-        if was_visible != now_visible {
-            let rows = self.rows.len();
-            self.list_state.splice(
-                rows..rows + usize::from(was_visible),
-                usize::from(now_visible),
-            );
+        self.activity = activity.clone();
+        self.activity_rig
+            .borrow_mut()
+            .set_state(avatar_state_for_activity(&self.activity));
+        self.sync_items();
+        cx.notify();
+    }
+
+    pub fn set_activity_line(&mut self, line: Option<ActivityLine>, cx: &mut Context<Self>) {
+        if self.activity_line == line {
+            return;
+        }
+        self.activity_line = line;
+        self.sync_items();
+        cx.notify();
+    }
+
+    pub fn set_steps(&mut self, steps: Vec<Step>, cx: &mut Context<Self>) {
+        if self.steps == steps {
+            return;
+        }
+        self.steps = steps;
+        if self.steps_open {
+            self.remeasure_activity_item();
         }
         cx.notify();
     }
 
-    pub fn set_avatar_t(&mut self, avatar_t: f32, cx: &mut Context<Self>) {
+    pub fn set_clock(
+        &mut self,
+        now_unix: i64,
+        utc_offset: i64,
+        avatar_t: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let date_changed = self.now_unix / 60 != now_unix / 60 || self.utc_offset != utc_offset;
+        self.now_unix = now_unix;
+        self.utc_offset = utc_offset;
         self.avatar_t = avatar_t;
-        if self.working_visible() {
+        if date_changed {
+            self.sync_items();
+            cx.notify();
+        } else if self.activity_visible() {
             cx.notify();
         }
+    }
+
+    pub fn set_avatar_t(&mut self, avatar_t: f32, cx: &mut Context<Self>) {
+        self.avatar_t = avatar_t;
+        if self.activity_visible() {
+            cx.notify();
+        }
+    }
+
+    pub fn set_unread_first(&mut self, id: Option<RowId>, cx: &mut Context<Self>) {
+        if self.unread_first == id {
+            return;
+        }
+        self.unread_first = id;
+        self.sync_items();
+        cx.notify();
     }
 
     pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
@@ -180,6 +351,7 @@ impl Transcript {
             return;
         }
         self.appearance = appearance;
+        self.activity_avatar = None;
         cx.notify();
     }
 
@@ -188,6 +360,18 @@ impl Transcript {
             return;
         }
         self.bot_color = color;
+        self.bot_identity.color = color;
+        self.reset_activity_rig();
+        cx.notify();
+    }
+
+    pub fn set_bot_identity(&mut self, identity: Identity, cx: &mut Context<Self>) {
+        if self.bot_identity == identity {
+            return;
+        }
+        self.bot_identity = identity;
+        self.bot_color = identity.color;
+        self.reset_activity_rig();
         cx.notify();
     }
 
@@ -202,12 +386,80 @@ impl Transcript {
         self.on_answer = Some(handler);
     }
 
+    pub fn set_on_react(&mut self, handler: ReactHandler) {
+        self.on_react = Some(handler);
+    }
+
+    pub fn set_on_reply(&mut self, handler: ReplyHandler) {
+        self.on_reply = Some(handler);
+    }
+
+    pub fn set_on_open_url(&mut self, handler: OpenUrlHandler) {
+        self.on_open_url = Some(handler);
+    }
+
+    pub fn set_on_open_file(&mut self, handler: OpenFileHandler) {
+        self.on_open_file = Some(handler);
+    }
+
     pub fn list_state(&self) -> &ListState {
         &self.list_state
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.rows.is_empty() && !self.working_visible()
+        self.rows.is_empty() && !self.activity_visible()
+    }
+
+    fn reset_activity_rig(&mut self) {
+        let mut rig = AvatarRig::new(self.bot_identity);
+        rig.set_state(avatar_state_for_activity(&self.activity));
+        self.activity_rig = Rc::new(RefCell::new(rig));
+        self.activity_avatar = None;
+    }
+
+    fn sync_items(&mut self) {
+        let old_keys: Vec<ItemKey> = self
+            .items
+            .iter()
+            .map(|item| item_key(&self.rows, item))
+            .collect();
+        let new_items = build_display_items(
+            &self.rows,
+            self.now_unix,
+            self.utc_offset,
+            self.unread_first,
+            self.activity_visible(),
+        );
+        let new_keys: Vec<ItemKey> = new_items
+            .iter()
+            .map(|item| item_key(&self.rows, item))
+            .collect();
+        let old_count = old_keys.len();
+        let new_count = new_keys.len();
+        let common = old_keys
+            .iter()
+            .zip(&new_keys)
+            .take_while(|(a, b)| a == b)
+            .count();
+        self.items = new_items;
+        if common == old_count && old_count == new_count {
+            if old_count > 0 {
+                self.list_state.remeasure_items(old_count - 1..old_count);
+            }
+        } else {
+            self.list_state
+                .splice(common..old_count, new_count - common);
+        }
+    }
+
+    fn remeasure_activity_item(&mut self) {
+        if let Some(pos) = self
+            .items
+            .iter()
+            .position(|item| matches!(item, DisplayItem::Activity))
+        {
+            self.list_state.remeasure_items(pos..pos + 1);
+        }
     }
 
     fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
@@ -226,28 +478,98 @@ impl Transcript {
         )
     }
 
-    fn working_visible(&self) -> bool {
-        self.working_label.is_some() && !self.last_row_streaming()
-    }
-
-    fn item_count(&self) -> usize {
-        self.rows.len() + usize::from(self.working_visible())
-    }
-
-    fn toggle_tools(&mut self, id: RowId, index: usize, cx: &mut Context<Self>) {
-        if !self.expanded_tools.remove(&id) {
-            self.expanded_tools.insert(id);
+    fn effective_activity_label(&self) -> Option<String> {
+        if let Some(line) = &self.activity_line {
+            return Some(non_empty_or_thinking(&line.label));
         }
-        self.list_state.remeasure_items(index..index + 1);
+        working_label(&self.activity)
+    }
+
+    fn activity_visible(&self) -> bool {
+        self.effective_activity_label().is_some() && !self.last_row_streaming()
+    }
+
+    fn toggle_steps(&mut self, cx: &mut Context<Self>) {
+        self.steps_open = !self.steps_open;
+        self.remeasure_activity_item();
         cx.notify();
     }
 
-    fn toggle_reasoning(&mut self, id: RowId, index: usize, cx: &mut Context<Self>) {
-        if !self.expanded_reasoning.remove(&id) {
-            self.expanded_reasoning.insert(id);
+    fn toggle_step_detail(&mut self, step_idx: usize, cx: &mut Context<Self>) {
+        if !self.expanded_steps.remove(&step_idx) {
+            self.expanded_steps.insert(step_idx);
         }
-        self.list_state.remeasure_items(index..index + 1);
+        self.remeasure_activity_item();
         cx.notify();
+    }
+
+    fn toggle_system_group(&mut self, id: RowId, item_idx: usize, cx: &mut Context<Self>) {
+        if !self.expanded_system.remove(&id) {
+            self.expanded_system.insert(id);
+        }
+        self.list_state.remeasure_items(item_idx..item_idx + 1);
+        cx.notify();
+    }
+
+    fn toggle_code_block(&mut self, key: CodeKey, cx: &mut Context<Self>) {
+        if !self.expanded_code.remove(&key) {
+            self.expanded_code.insert(key);
+        }
+        self.list_state.remeasure();
+        cx.notify();
+    }
+
+    fn copy_code_block(&mut self, key: CodeKey, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.copied_code = Some(key);
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(COPY_FLASH_DURATION).await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.copied_code == Some(key) {
+                    this.copied_code = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn schedule_mermaid(&mut self, hash: u64, source: String, cx: &mut Context<Self>) {
+        let appearance = self.appearance;
+        self.mermaid_cache
+            .insert(hash, appearance, MermaidEntry::Pending);
+        let renderer = cx.svg_renderer();
+        let bg = cx
+            .background_executor()
+            .spawn(async move { blocks::rasterize_mermaid(&source, appearance, &renderer) });
+        cx.spawn(async move |weak, cx| {
+            let result = bg.await;
+            let _ = weak.update(cx, |this, cx| {
+                let entry = match result {
+                    Some((image, parsed)) => MermaidEntry::Ready { image, parsed },
+                    None => MermaidEntry::Failed,
+                };
+                this.mermaid_cache.insert(hash, appearance, entry);
+                this.list_state.remeasure();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn ensure_activity_avatar(&mut self, cx: &mut Context<Self>) -> AnyView {
+        if let Some(view) = &self.activity_avatar {
+            return view.clone();
+        }
+        let view = Avatar::animated(
+            self.activity_rig.clone(),
+            px(tokens::ACTIVITY_AVATAR_SIZE),
+            self.appearance,
+            cx,
+        );
+        self.activity_avatar = Some(view.clone());
+        view
     }
 
     fn bubble_max_width(&self) -> f32 {
@@ -256,6 +578,36 @@ impl Transcript {
         (content_w * tokens::BUBBLE_MAX_FRACTION)
             .min(tokens::BUBBLE_MAX_WIDTH)
             .min((content_w - tokens::BUBBLE_TRAY_RESERVE).max(0.0))
+    }
+
+    fn emit_react(
+        &mut self,
+        row_id: RowId,
+        emoji: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.react_picker_row = None;
+        self.context_menu = None;
+        if let Some(handler) = self.on_react.clone() {
+            handler(ReactionTarget::Row(row_id), emoji, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn emit_reply(
+        &mut self,
+        row_id: RowId,
+        markdown: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = None;
+        let quote = plain_text(markdown);
+        if let Some(handler) = self.on_reply.clone() {
+            handler(row_id, quote, window, cx);
+        }
+        cx.notify();
     }
 
     fn render_row(
@@ -268,32 +620,83 @@ impl Transcript {
         let accent = tokens::bot_accent(self.bot_color, self.appearance);
         let max_w = self.bubble_max_width();
 
-        let (body, rise) = if index == self.rows.len() {
-            let label = self.working_label.as_deref().unwrap_or("Thinking");
-            (
-                render_working_row(label, self.avatar_t, palette).into_any_element(),
-                0.0,
-            )
-        } else {
-            let row_id = self.rows[index].id;
-            let rise = self.sample_row_enter(row_id, window, cx);
-            (self.render_body(index, max_w, palette, accent, cx), rise)
-        };
-
-        let same_sender = index > 0
-            && self.sender_at(index).is_some()
-            && self.sender_at(index) == self.sender_at(index - 1);
-        let gap = if same_sender {
-            tokens::TRANSCRIPT_SAME_SENDER_GAP
-        } else {
-            tokens::TRANSCRIPT_SAME_SENDER_GAP + tokens::TRANSCRIPT_SENDER_CHANGE_EXTRA
+        let (body, gap, rise) = match self.items.get(index) {
+            Some(DisplayItem::DateSeparator(label)) => {
+                (render_date_separator(label, palette), 0.0, 0.0)
+            }
+            Some(DisplayItem::UnreadDivider) => (render_unread_divider(palette), 0.0, 0.0),
+            Some(DisplayItem::Activity) => {
+                let gap = if index > 0 {
+                    tokens::TRANSCRIPT_SAME_SENDER_GAP + tokens::TRANSCRIPT_SENDER_CHANGE_EXTRA
+                } else {
+                    0.0
+                };
+                (
+                    self.render_activity_item(palette, cx.reduce_motion(), cx),
+                    gap,
+                    0.0,
+                )
+            }
+            Some(DisplayItem::RelayGroup {
+                group,
+                row_indices,
+                chrome,
+            }) => {
+                let group = group.clone();
+                let indices = row_indices.clone();
+                let gap = if index > 0 {
+                    f32::from(chrome.gap_above)
+                } else {
+                    0.0
+                };
+                (
+                    self.render_relay_group(index, &group, &indices, max_w, palette, cx),
+                    gap,
+                    0.0,
+                )
+            }
+            Some(DisplayItem::RoutineGroup {
+                changes,
+                row_indices,
+                chrome,
+            }) => {
+                let changes = changes.clone();
+                let indices = row_indices.clone();
+                let gap = if index > 0 {
+                    f32::from(chrome.gap_above)
+                } else {
+                    0.0
+                };
+                (
+                    self.render_routine_group(index, &changes, &indices, max_w, palette, cx),
+                    gap,
+                    0.0,
+                )
+            }
+            Some(DisplayItem::Message { row_idx, chrome }) => {
+                let row_idx = *row_idx;
+                let chrome = *chrome;
+                let row_id = self.rows[row_idx].id;
+                let rise = self.sample_row_enter(row_id, window, cx);
+                let gap = if index > 0 {
+                    f32::from(chrome.gap_above)
+                } else {
+                    0.0
+                };
+                (
+                    self.render_body(row_idx, chrome.corners, max_w, palette, accent, cx),
+                    gap,
+                    rise,
+                )
+            }
+            None => (div().into_any_element(), 0.0, 0.0),
         };
 
         div()
             .id(("transcript-item", index))
             .relative()
             .w_full()
-            .when(index > 0, |d| d.pt(px(gap)))
+            .when(gap > 0.0, |d| d.pt(px(gap)))
             .when(rise > 0.0, |d| d.top(px(rise)))
             .child(body)
             .into_any_element()
@@ -321,113 +724,292 @@ impl Transcript {
         tokens::ROW_ENTER_RISE * (1.0 - sample.value.clamp(0.0, 1.0))
     }
 
-    fn sender_at(&self, index: usize) -> Option<Sender> {
-        match self.rows.get(index).map(|row| &row.body) {
-            Some(RowBody::User { .. }) => Some(Sender::User),
-            Some(RowBody::Assistant { .. }) => Some(Sender::Assistant),
-            _ => None,
-        }
-    }
-
-    fn bubble_sender_at(&self, index: usize) -> Option<Sender> {
-        match self.rows.get(index).map(|row| &row.body) {
-            Some(RowBody::User { text, .. }) if !is_single_emoji(text) => Some(Sender::User),
-            Some(RowBody::Assistant { text, .. }) if !is_single_emoji(text) => {
-                Some(Sender::Assistant)
-            }
-            _ => None,
-        }
-    }
-
-    fn stack(&self, index: usize, sender: Sender) -> Stack {
-        let above = index > 0 && self.bubble_sender_at(index - 1) == Some(sender);
-        let below = self.bubble_sender_at(index + 1) == Some(sender);
-        match (above, below) {
-            (false, false) => Stack::Single,
-            (false, true) => Stack::First,
-            (true, true) => Stack::Middle,
-            (true, false) => Stack::Last,
-        }
-    }
-
-    fn render_body(
+    fn make_block_context(
         &self,
-        index: usize,
+        row_id: RowId,
         max_w: f32,
-        palette: Palette,
-        accent: BotAccent,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let row = &self.rows[index];
-        let theme = BubbleTheme {
-            max_w,
+    ) -> BlockRenderContext<'_> {
+        let toggle_entity = cx.entity();
+        let copy_entity = cx.entity();
+        let mermaid_entity = cx.entity();
+        BlockRenderContext {
+            row_id,
             appearance: self.appearance,
             bot_color: self.bot_color,
+            max_w,
+            expanded_code: &self.expanded_code,
+            copied_code: self.copied_code,
+            on_toggle_code: Rc::new(move |key, _, cx| {
+                toggle_entity.update(cx, |this, cx| this.toggle_code_block(key, cx));
+            }),
+            on_copy_code: Rc::new(move |key, text, _, cx| {
+                copy_entity.update(cx, |this, cx| this.copy_code_block(key, text, cx));
+            }),
+            on_open_mermaid: Rc::new(move |hash, source, _, cx| {
+                mermaid_entity.update(cx, |this, cx| {
+                    this.mermaid_modal = Some((hash, source));
+                    cx.notify();
+                });
+            }),
+            on_open_url: self.on_open_url.clone(),
+            on_open_file: self.on_open_file.clone(),
+        }
+    }
+
+    fn render_message_blocks(
+        &mut self,
+        row_id: RowId,
+        blocks_list: &[Block],
+        max_w: f32,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let jobs = blocks::missing_mermaid_jobs(blocks_list, self.appearance, &self.mermaid_cache);
+        for (hash, source) in jobs {
+            self.schedule_mermaid(hash, source, cx);
+        }
+        let ctx = self.make_block_context(row_id, max_w, cx);
+        blocks::render_blocks(blocks_list, &self.mermaid_cache, &ctx)
+    }
+
+    fn render_activity_item(
+        &mut self,
+        palette: Palette,
+        reduce_motion: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = self
+            .effective_activity_label()
+            .unwrap_or_else(|| "Thinking".to_owned());
+        let avatar_view = self.ensure_activity_avatar(cx);
+        let shimmer = render_shimmer_label(&label, self.avatar_t, reduce_motion, palette);
+        let step_list_el = (self.steps_open && !self.steps.is_empty()).then(|| {
+            let entity = cx.entity();
+            let on_toggle = Rc::new(move |step_idx: usize, _: &mut Window, cx: &mut App| {
+                entity.update(cx, |this, cx| this.toggle_step_detail(step_idx, cx));
+            });
+            steps::interactive_step_list(&self.steps, &self.expanded_steps, on_toggle, palette)
+        });
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(tokens::STEP_LIST_GAP))
+            .child(
+                div()
+                    .id("transcript-working")
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .aria_expanded(self.steps_open)
+                    .cursor_pointer()
+                    .h(px(tokens::ACTIVITY_ROW_HEIGHT))
+                    .rounded_full()
+                    .px(px(tokens::ACTIVITY_ROW_PAD_X))
+                    .py(px(tokens::ACTIVITY_ROW_PAD_Y))
+                    .hover(|s| s.bg(rgba(palette.bg_hover)))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens::ACTIVITY_ROW_GAP))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_steps(cx)))
+                    .child(
+                        div()
+                            .id("transcript-working-avatar")
+                            .test_support()
+                            .w(px(tokens::ACTIVITY_AVATAR_SIZE))
+                            .h(px(tokens::ACTIVITY_AVATAR_SIZE))
+                            .flex_shrink_0()
+                            .child(avatar_view),
+                    )
+                    .child(shimmer),
+            )
+            .children(step_list_el)
+            .into_any_element()
+    }
+
+    fn render_relay_group(
+        &mut self,
+        item_idx: usize,
+        group: &AgentCommGroup,
+        row_indices: &[usize],
+        max_w: f32,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let first_id = self.rows[row_indices[0]].id;
+        let expanded = self.expanded_system.contains(&first_id);
+        let prefix = if group.inbound_only {
+            "Message from"
+        } else {
+            "Messaged"
         };
-        match &row.body {
-            RowBody::User { text, .. } => {
-                if is_single_emoji(text) {
-                    return render_emoji_row("transcript-user", text, true).into_any_element();
-                }
-                render_user_row(
-                    text,
-                    self.stack(index, Sender::User),
-                    max_w,
-                    palette,
-                    accent,
+        let label = format_peer_summary(&group.peers);
+        let first_peer = group.peers.first().cloned().unwrap_or_default();
+        let expanded_body = expanded.then(|| {
+            let theme = BubbleTheme {
+                max_w,
+                appearance: self.appearance,
+            };
+            let items: Vec<AnyElement> = row_indices
+                .iter()
+                .filter_map(|&idx| {
+                    let row = self.rows.get(idx)?.clone();
+                    let RowBody::Relay { from, text } = &row.body else {
+                        return None;
+                    };
+                    let blocks_list = split(text, false);
+                    let rendered = self.render_message_blocks(row.id, &blocks_list, max_w, cx);
+                    Some(
+                        render_delivered_card(
+                            "transcript-relay-detail",
+                            Avatar::themed(
+                                still(Identity::from_name(from)),
+                                px(tokens::SYSTEM_PILL_AVATAR_SIZE),
+                                self.appearance,
+                            )
+                            .into_any_element(),
+                            from,
+                            rendered,
+                            theme,
+                        )
+                        .into_any_element(),
+                    )
+                })
+                .collect();
+            div()
+                .id("transcript-relay-expanded")
+                .test_support()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(tokens::BLOCK_GAP))
+                .children(items)
+        });
+
+        render_system_pill(
+            SystemPill {
+                id: "transcript-relay",
+                prefix,
+                sender_label: &label,
+                mark: Avatar::themed(
+                    still(Identity::from_name(&first_peer)),
+                    px(tokens::SYSTEM_PILL_AVATAR_SIZE),
+                    self.appearance,
                 )
-                .into_any_element()
-            }
-            RowBody::Reasoning { text } => {
-                let expanded = self.expanded_reasoning.contains(&row.id);
-                render_reasoning_row(row.id, index, text, expanded, theme, cx).into_any_element()
-            }
-            RowBody::Tools { calls } => {
-                let expanded = self.expanded_tools.contains(&row.id);
-                render_tools_row(row.id, index, calls, expanded, palette, cx).into_any_element()
-            }
-            RowBody::Assistant {
-                text, streaming, ..
-            } => {
-                if !*streaming && is_single_emoji(text) {
-                    return render_emoji_row("transcript-assistant", text, false)
-                        .into_any_element();
-                }
-                let shown = if *streaming {
-                    close_open_markdown(text)
-                } else {
-                    Cow::Borrowed(text.as_str())
-                };
-                render_assistant_row(text, &shown, self.stack(index, Sender::Assistant), theme)
-                    .into_any_element()
-            }
-            RowBody::Failed { text } => render_failed_row(text, max_w, palette).into_any_element(),
-            RowBody::Routine { name, text } => render_delivered_row(
-                "transcript-routine",
-                icon(
+                .into_any_element(),
+                expanded,
+                palette,
+            },
+            cx.listener(move |this, _, _, cx| this.toggle_system_group(first_id, item_idx, cx)),
+            expanded_body,
+        )
+    }
+
+    fn render_routine_group(
+        &mut self,
+        item_idx: usize,
+        changes: &[RoutineChange],
+        row_indices: &[usize],
+        max_w: f32,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let first_id = self.rows[row_indices[0]].id;
+        let expanded = self.expanded_system.contains(&first_id);
+        let names: Vec<String> = changes.iter().map(|c| c.name.clone()).collect();
+        let label = format_routine_summary(&names);
+        let expanded_body = expanded.then(|| {
+            let theme = BubbleTheme {
+                max_w,
+                appearance: self.appearance,
+            };
+            let items: Vec<AnyElement> = row_indices
+                .iter()
+                .filter_map(|&idx| {
+                    let row = self.rows.get(idx)?.clone();
+                    let RowBody::Routine { name, text } = &row.body else {
+                        return None;
+                    };
+                    let blocks_list = split(text, false);
+                    let rendered = self.render_message_blocks(row.id, &blocks_list, max_w, cx);
+                    Some(
+                        render_delivered_card(
+                            "transcript-routine-detail",
+                            icon(
+                                Icon::Clock,
+                                tokens::ROUTINE_ICON_SIZE,
+                                tokens::ROUTINE_ICON_SIZE,
+                                rgba(palette.icon_secondary),
+                            )
+                            .into_any_element(),
+                            name,
+                            rendered,
+                            theme,
+                        )
+                        .into_any_element(),
+                    )
+                })
+                .collect();
+            div()
+                .id("transcript-routine-expanded")
+                .test_support()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(tokens::BLOCK_GAP))
+                .children(items)
+        });
+
+        render_system_pill(
+            SystemPill {
+                id: "transcript-routine",
+                prefix: "Routine",
+                sender_label: &label,
+                mark: icon(
                     Icon::Clock,
                     tokens::ROUTINE_ICON_SIZE,
                     tokens::ROUTINE_ICON_SIZE,
                     rgba(palette.icon_secondary),
                 )
                 .into_any_element(),
-                name,
-                text,
-                theme,
-            )
-            .into_any_element(),
-            RowBody::Relay { from, text } => render_delivered_row(
-                "transcript-relay",
-                Avatar::new(
-                    still(Identity::from_name(from)),
-                    px(tokens::ROUTINE_ICON_SIZE),
-                )
-                .into_any_element(),
-                from,
-                text,
-                theme,
-            )
-            .into_any_element(),
+                expanded,
+                palette,
+            },
+            cx.listener(move |this, _, _, cx| this.toggle_system_group(first_id, item_idx, cx)),
+            expanded_body,
+        )
+    }
+
+    fn render_body(
+        &mut self,
+        index: usize,
+        corners: Corners,
+        max_w: f32,
+        palette: Palette,
+        accent: BotAccent,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let row = self.rows[index].clone();
+        let args = RowRenderArgs {
+            index,
+            corners,
+            max_w,
+            palette,
+            accent,
+        };
+        match &row.body {
+            RowBody::User {
+                text, attachments, ..
+            } => self.render_user_body(&row, text, attachments, args, cx),
+            RowBody::Reasoning { .. } | RowBody::Tools { .. } => div().into_any_element(),
+            RowBody::Assistant {
+                text, streaming, ..
+            } => self.render_assistant_body(&row, text, *streaming, args, cx),
+            RowBody::Failed { text } => render_failed_row(text, max_w, palette).into_any_element(),
+            RowBody::Routine { .. } | RowBody::Relay { .. } => div().into_any_element(),
             RowBody::Ask {
                 prompt_id,
                 question,
@@ -444,6 +1026,479 @@ impl Transcript {
             .into_any_element(),
             RowBody::Subagent { .. } | RowBody::Checklist { .. } => div().into_any_element(),
         }
+    }
+
+    fn render_user_body(
+        &mut self,
+        row: &Row,
+        text: &str,
+        attachments: &[hermes_core::Attachment],
+        args: RowRenderArgs,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if attachments.is_empty() && emoji_only(text) {
+            return self.wrap_message_chrome(
+                MessageChrome {
+                    row_id: row.id,
+                    index: args.index,
+                    align_end: true,
+                    markdown: text,
+                    reactions: &row.reactions,
+                    bubble: render_emoji_bubble("transcript-user", text),
+                    above: None,
+                    palette: args.palette,
+                },
+                cx,
+            );
+        }
+        let att_el = (!attachments.is_empty()).then(|| {
+            blocks::render_user_attachments(attachments, args.palette, self.on_open_file.clone())
+        });
+        let user_blocks = split(text, false);
+        let bubble = if user_blocks.len() == 1
+            && matches!(user_blocks[0].kind, BlockKind::LinkCard { .. })
+        {
+            let inner = self.render_message_blocks(row.id, &user_blocks, args.max_w, cx);
+            div()
+                .id("transcript-user")
+                .test_support()
+                .role(Role::Group)
+                .aria_label(text.to_owned())
+                .min_w_0()
+                .max_w(px(args.max_w))
+                .children(inner)
+                .into_any_element()
+        } else {
+            render_user_bubble(text, args.corners, args.max_w, args.palette, args.accent)
+        };
+        self.wrap_message_chrome(
+            MessageChrome {
+                row_id: row.id,
+                index: args.index,
+                align_end: true,
+                markdown: text,
+                reactions: &row.reactions,
+                bubble,
+                above: att_el,
+                palette: args.palette,
+            },
+            cx,
+        )
+    }
+
+    fn render_assistant_body(
+        &mut self,
+        row: &Row,
+        text: &str,
+        streaming: bool,
+        args: RowRenderArgs,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !streaming && emoji_only(text) {
+            return self.wrap_message_chrome(
+                MessageChrome {
+                    row_id: row.id,
+                    index: args.index,
+                    align_end: false,
+                    markdown: text,
+                    reactions: &row.reactions,
+                    bubble: render_emoji_bubble("transcript-assistant", text),
+                    above: None,
+                    palette: args.palette,
+                },
+                cx,
+            );
+        }
+        let shown = if streaming {
+            close_open_markdown(text)
+        } else {
+            Cow::Borrowed(text)
+        };
+        let parsed_blocks = split(&shown, streaming);
+        let media_only = is_media_only(&parsed_blocks);
+        let inner_max_w = if media_only {
+            args.max_w
+        } else {
+            (args.max_w - tokens::BUBBLE_PAD_X * 2.0).max(0.0)
+        };
+        let rendered_blocks = self.render_message_blocks(row.id, &parsed_blocks, inner_max_w, cx);
+        let bubble = render_assistant_bubble(
+            text,
+            rendered_blocks,
+            args.corners,
+            args.max_w,
+            media_only,
+            args.palette,
+        );
+        self.wrap_message_chrome(
+            MessageChrome {
+                row_id: row.id,
+                index: args.index,
+                align_end: false,
+                markdown: text,
+                reactions: &row.reactions,
+                bubble,
+                above: None,
+                palette: args.palette,
+            },
+            cx,
+        )
+    }
+
+    fn wrap_message_chrome(&self, chrome: MessageChrome<'_>, cx: &mut Context<Self>) -> AnyElement {
+        let row_id = chrome.row_id;
+        let align_end = chrome.align_end;
+        let palette = chrome.palette;
+        let show_tray = self.hovered_row == Some(row_id) || self.react_picker_row == Some(row_id);
+        let picker_open = self.react_picker_row == Some(row_id);
+        let tray = show_tray.then(|| self.render_hover_tray(row_id, chrome.markdown, palette, cx));
+        let picker = picker_open.then(|| self.render_react_picker(row_id, align_end, palette, cx));
+        let reaction_chips = (!chrome.reactions.is_empty())
+            .then(|| self.render_reactions(row_id, chrome.reactions, align_end, palette, cx));
+        let md_for_ctx = chrome.markdown.to_owned();
+
+        let main_line = if align_end {
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .gap(px(tokens::HOVER_TRAY_GAP))
+                .children(tray)
+                .child(chrome.bubble)
+        } else {
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_start()
+                .gap(px(tokens::HOVER_TRAY_GAP))
+                .child(chrome.bubble)
+                .children(tray)
+        };
+
+        div()
+            .id(("transcript-msg-wrap", chrome.index))
+            .w_full()
+            .flex()
+            .flex_col()
+            .when(align_end, |d| d.items_end())
+            .when(!align_end, |d| d.items_start())
+            .gap(px(tokens::REACTION_GAP))
+            .on_hover(cx.listener(move |this, &hovered, _, cx| {
+                if hovered {
+                    this.hovered_row = Some(row_id);
+                    cx.notify();
+                } else if this.hovered_row == Some(row_id) {
+                    this.hovered_row = None;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.context_menu = Some(ContextMenu {
+                        row_id,
+                        position: event.position,
+                        markdown: md_for_ctx.clone(),
+                    });
+                    cx.notify();
+                }),
+            )
+            .children(chrome.above)
+            .child(main_line)
+            .children(picker)
+            .children(reaction_chips)
+            .into_any_element()
+    }
+
+    fn render_hover_tray(
+        &self,
+        row_id: RowId,
+        markdown: &str,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let plain = plain_text(markdown);
+        let reply_md = markdown.to_owned();
+        div()
+            .id("message-hover-tray")
+            .test_support()
+            .role(Role::Toolbar)
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .child(tray_button(
+                "tray-copy",
+                "Copy",
+                Icon::Copy,
+                palette,
+                cx.listener(move |_, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(plain.clone()));
+                }),
+            ))
+            .child(tray_button(
+                "tray-reply",
+                "Reply",
+                Icon::Reply,
+                palette,
+                cx.listener(move |this, _, window, cx| {
+                    this.emit_reply(row_id, &reply_md, window, cx);
+                }),
+            ))
+            .child(tray_button(
+                "tray-react",
+                "React",
+                Icon::Smile,
+                palette,
+                cx.listener(move |this, _, _, cx| {
+                    this.react_picker_row = if this.react_picker_row == Some(row_id) {
+                        None
+                    } else {
+                        Some(row_id)
+                    };
+                    cx.notify();
+                }),
+            ))
+            .into_any_element()
+    }
+
+    fn render_react_picker(
+        &self,
+        row_id: RowId,
+        align_end: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let buttons = QUICK_REACTIONS.iter().enumerate().map(|(idx, &emoji)| {
+            div()
+                .id(("react-emoji", idx))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(emoji)
+                .cursor_pointer()
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded(px(tokens::RADIUS_SM))
+                .hover(|s| s.bg(rgba(palette.bg_hover)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(15.0))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.emit_react(row_id, Some(emoji.to_owned()), window, cx);
+                }))
+                .child(emoji)
+        });
+
+        div()
+            .id("react-picker")
+            .test_support()
+            .role(Role::Toolbar)
+            .aria_label("Quick reactions")
+            .rounded_full()
+            .bg(rgb(palette.bg_elevated))
+            .border(px(tokens::BORDER_HAIRLINE))
+            .border_color(rgba(palette.border_secondary))
+            .shadow(tokens::popover_shadows(palette))
+            .px(px(6.0))
+            .py(px(4.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .when(align_end, |d| d.justify_end())
+            .gap(px(2.0))
+            .children(buttons)
+            .into_any_element()
+    }
+
+    fn render_reactions(
+        &self,
+        row_id: RowId,
+        reactions: &[Reaction],
+        align_end: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let grouped = group_reactions(reactions);
+        let chips = grouped
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (emoji, count, mine))| {
+                let label = if count > 1 {
+                    format!("{emoji} {count}")
+                } else {
+                    emoji.clone()
+                };
+                let next_emoji = if mine { None } else { Some(emoji) };
+                div()
+                    .id(("reaction-chip", idx))
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .cursor_pointer()
+                    .h(px(tokens::REACTION_CHIP_HEIGHT))
+                    .rounded_full()
+                    .px(px(tokens::REACTION_CHIP_PAD_X))
+                    .bg(rgb(palette.bg_elevated))
+                    .border(px(tokens::BORDER_HAIRLINE))
+                    .border_color(rgba(if mine {
+                        palette.border_primary
+                    } else {
+                        palette.border_secondary
+                    }))
+                    .hover(|s| s.bg(rgb(palette.bg_elevated_hover)))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .text_size(px(tokens::FONT_SIZE_XS))
+                    .line_height(px(tokens::LINE_HEIGHT_XS))
+                    .text_color(rgb(palette.text_primary))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.emit_react(row_id, next_emoji.clone(), window, cx);
+                    }))
+                    .child(label)
+            });
+
+        div()
+            .id("row-reactions")
+            .test_support()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .when(align_end, |d| d.justify_end())
+            .gap(px(tokens::REACTION_GAP))
+            .children(chips)
+            .into_any_element()
+    }
+
+    fn render_context_menu(
+        &self,
+        menu: &ContextMenu,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let origin = *self.pane_origin.borrow();
+        let rel_x = (f32::from(menu.position.x - origin.x)).clamp(
+            8.0,
+            (self.pane_width - tokens::CTX_MENU_WIDTH - 8.0).max(8.0),
+        );
+        let rel_y = f32::from(menu.position.y - origin.y).max(8.0);
+        let row_id = menu.row_id;
+        let plain = plain_text(&menu.markdown);
+        let raw_md = menu.markdown.clone();
+        let reply_md = menu.markdown.clone();
+
+        let emojis = QUICK_REACTIONS
+            .iter()
+            .take(5)
+            .enumerate()
+            .map(|(idx, &emoji)| {
+                div()
+                    .id(("ctx-emoji", idx))
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(emoji)
+                    .cursor_pointer()
+                    .w(px(32.0))
+                    .h(px(32.0))
+                    .rounded(px(tokens::RADIUS_SM))
+                    .hover(|s| s.bg(rgba(palette.bg_hover)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(16.0))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.emit_react(row_id, Some(emoji.to_owned()), window, cx);
+                    }))
+                    .child(emoji)
+            });
+
+        div()
+            .id("message-context-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("message-context-menu")
+                    .test_support()
+                    .role(Role::Menu)
+                    .aria_label("Message actions")
+                    .absolute()
+                    .left(px(rel_x))
+                    .top(px(rel_y))
+                    .w(px(tokens::CTX_MENU_WIDTH))
+                    .rounded(px(tokens::RADIUS_OVERLAY))
+                    .bg(rgb(palette.bg_elevated))
+                    .border(px(tokens::BORDER_HAIRLINE))
+                    .border_color(rgba(palette.border_secondary))
+                    .shadow(tokens::popover_shadows(palette))
+                    .p(px(tokens::CTX_MENU_PAD))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .px(px(4.0))
+                            .py(px(2.0))
+                            .children(emojis),
+                    )
+                    .child(
+                        div()
+                            .my(px(4.0))
+                            .h(px(tokens::BORDER_HAIRLINE))
+                            .w_full()
+                            .bg(rgba(palette.border_tertiary)),
+                    )
+                    .child(context_menu_row(
+                        "ctx-reply",
+                        "Reply",
+                        Icon::Reply,
+                        palette,
+                        cx.listener(move |this, _, window, cx| {
+                            this.emit_reply(row_id, &reply_md, window, cx);
+                        }),
+                    ))
+                    .child(context_menu_row(
+                        "ctx-copy",
+                        "Copy",
+                        Icon::Copy,
+                        palette,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(plain.clone()));
+                            this.context_menu = None;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(context_menu_row(
+                        "ctx-copy-markdown",
+                        "Copy as Markdown",
+                        Icon::Copy,
+                        palette,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(raw_md.clone()));
+                            this.context_menu = None;
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .into_any_element()
     }
 }
 
@@ -520,6 +1575,41 @@ impl Render for Transcript {
                 .child(button)
         });
 
+        let ctx_menu = self
+            .context_menu
+            .as_ref()
+            .map(|menu| self.render_context_menu(menu, palette, cx));
+
+        let mermaid_modal = self.mermaid_modal.as_ref().map(|(hash, _)| {
+            let close_entity = cx.entity();
+            let renderer = cx.svg_renderer();
+            blocks::render_mermaid_modal(
+                *hash,
+                self.appearance,
+                &self.mermaid_cache,
+                &renderer,
+                Rc::new(move |_, cx| {
+                    close_entity.update(cx, |this, cx| {
+                        this.mermaid_modal = None;
+                        cx.notify();
+                    });
+                }),
+            )
+        });
+
+        let origin_tracker = self.pane_origin.clone();
+        let origin_probe = canvas(
+            move |bounds, _, _| {
+                *origin_tracker.borrow_mut() = bounds.origin;
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .w(px(1.0))
+        .h(px(1.0));
+
         div()
             .id("transcript")
             .test_support()
@@ -527,6 +1617,7 @@ impl Render for Transcript {
             .flex_1()
             .min_h_0()
             .w_full()
+            .child(origin_probe)
             .child(
                 div()
                     .id(("transcript-chat", self.chat))
@@ -535,112 +1626,92 @@ impl Render for Transcript {
             )
             .child(scrollbar)
             .children(scroll_btn)
+            .children(ctx_menu)
+            .children(mermaid_modal)
     }
 }
 
-fn bubble_row(align_end: bool, max_w: f32, bubble: impl IntoElement + Styled) -> impl IntoElement {
+fn render_emoji_bubble(id: &'static str, text: &str) -> AnyElement {
     div()
-        .w_full()
-        .flex()
-        .flex_row()
-        .when(align_end, |d| d.justify_end())
-        .child(bubble.min_w_0().max_w(px(max_w)))
+        .id(id)
+        .test_support()
+        .role(Role::Group)
+        .aria_label(text.trim().to_owned())
+        .text_size(px(tokens::FONT_SIZE_EMOJI))
+        .line_height(px(tokens::LINE_HEIGHT_EMOJI))
+        .child(text.trim().to_owned())
+        .into_any_element()
 }
 
-fn render_emoji_row(id: &'static str, text: &str, align_end: bool) -> impl IntoElement {
-    div()
-        .w_full()
-        .flex()
-        .flex_row()
-        .when(align_end, |d| d.justify_end())
-        .child(
-            div()
-                .id(id)
-                .test_support()
-                .role(Role::Group)
-                .aria_label(text.trim().to_owned())
-                .text_size(px(tokens::FONT_SIZE_EMOJI))
-                .line_height(px(tokens::LINE_HEIGHT_EMOJI))
-                .child(text.trim().to_owned()),
-        )
-}
-
-fn stack_radii(stack: Stack) -> (f32, f32) {
-    match stack {
-        Stack::Single => (tokens::RADIUS_BUBBLE, tokens::RADIUS_BUBBLE),
-        Stack::First => (tokens::RADIUS_BUBBLE, tokens::RADIUS_SM),
-        Stack::Middle => (tokens::RADIUS_SM, tokens::RADIUS_SM),
-        Stack::Last => (tokens::RADIUS_SM, tokens::RADIUS_BUBBLE),
-    }
-}
-
-fn render_user_row(
+fn render_user_bubble(
     text: &str,
-    stack: Stack,
+    corners: Corners,
     max_w: f32,
     palette: Palette,
     accent: BotAccent,
-) -> impl IntoElement {
-    let (top_right, bottom_right) = stack_radii(stack);
-    bubble_row(
-        true,
-        max_w,
-        div()
-            .id("transcript-user")
-            .test_support()
-            .role(Role::Group)
-            .aria_label(text.to_owned())
-            .rounded_tl(px(tokens::RADIUS_BUBBLE))
-            .rounded_bl(px(tokens::RADIUS_BUBBLE))
-            .rounded_tr(px(top_right))
-            .rounded_br(px(bottom_right))
-            .bg(rgba(accent.bubble_user))
-            .shadow(tokens::bubble_shadows(palette))
-            .px(px(tokens::BUBBLE_PAD_X))
-            .py(px(tokens::BUBBLE_PAD_Y))
-            .text_size(px(tokens::FONT_SIZE_LG))
-            .line_height(px(tokens::LINE_HEIGHT_LG))
-            .text_color(rgb(palette.text_on_primary))
-            .child(text.to_owned()),
-    )
+) -> AnyElement {
+    div()
+        .id("transcript-user")
+        .test_support()
+        .role(Role::Group)
+        .aria_label(text.to_owned())
+        .min_w_0()
+        .max_w(px(max_w))
+        .rounded_tl(px(f32::from(corners.top_left)))
+        .rounded_tr(px(f32::from(corners.top_right)))
+        .rounded_bl(px(f32::from(corners.bottom_left)))
+        .rounded_br(px(f32::from(corners.bottom_right)))
+        .bg(rgba(accent.bubble_user))
+        .shadow(tokens::bubble_shadows(palette))
+        .px(px(tokens::BUBBLE_PAD_X))
+        .py(px(tokens::BUBBLE_PAD_Y))
+        .text_size(px(tokens::FONT_SIZE_LG))
+        .line_height(px(tokens::LINE_HEIGHT_LG))
+        .text_color(rgb(palette.text_on_primary))
+        .child(text.to_owned())
+        .into_any_element()
 }
 
-fn render_assistant_row(
+fn render_assistant_bubble(
     text: &str,
-    shown: &str,
-    stack: Stack,
-    theme: BubbleTheme,
-) -> impl IntoElement {
-    let palette = tokens::palette(theme.appearance);
-    let (top_left, bottom_left) = stack_radii(stack);
-    bubble_row(
-        false,
-        theme.max_w,
-        div()
-            .id("transcript-assistant")
-            .test_support()
-            .role(Role::Group)
-            .aria_label(text.to_owned())
-            .rounded_tr(px(tokens::RADIUS_BUBBLE))
-            .rounded_br(px(tokens::RADIUS_BUBBLE))
-            .rounded_tl(px(top_left))
-            .rounded_bl(px(bottom_left))
-            .bg(rgba(palette.fill_bubble_agent))
-            .shadow(tokens::bubble_shadows(palette))
-            .px(px(tokens::BUBBLE_PAD_X))
-            .py(px(tokens::BUBBLE_PAD_Y))
-            .text_size(px(tokens::FONT_SIZE_LG))
-            .line_height(px(tokens::LINE_HEIGHT_LG))
-            .text_color(rgb(palette.text_primary))
-            .child(markdown(shown, theme.appearance, theme.bot_color)),
-    )
+    rendered_blocks: Vec<AnyElement>,
+    corners: Corners,
+    max_w: f32,
+    media_only: bool,
+    palette: Palette,
+) -> AnyElement {
+    div()
+        .id("transcript-assistant")
+        .test_support()
+        .role(Role::Group)
+        .aria_label(text.to_owned())
+        .min_w_0()
+        .max_w(px(max_w))
+        .when(!media_only, |d| {
+            d.rounded_tl(px(f32::from(corners.top_left)))
+                .rounded_tr(px(f32::from(corners.top_right)))
+                .rounded_bl(px(f32::from(corners.bottom_left)))
+                .rounded_br(px(f32::from(corners.bottom_right)))
+                .bg(rgba(palette.fill_bubble_agent))
+                .shadow(tokens::bubble_shadows(palette))
+                .px(px(tokens::BUBBLE_PAD_X))
+                .py(px(tokens::BUBBLE_PAD_Y))
+        })
+        .flex()
+        .flex_col()
+        .gap(px(tokens::BLOCK_GAP))
+        .text_size(px(tokens::FONT_SIZE_LG))
+        .line_height(px(tokens::LINE_HEIGHT_LG))
+        .text_color(rgb(palette.text_primary))
+        .children(rendered_blocks)
+        .into_any_element()
 }
 
-fn render_delivered_row(
+fn render_delivered_card(
     id: &'static str,
     mark: AnyElement,
     sender: &str,
-    text: &str,
+    rendered_blocks: Vec<AnyElement>,
     theme: BubbleTheme,
 ) -> impl IntoElement {
     let palette = tokens::palette(theme.appearance);
@@ -652,10 +1723,6 @@ fn render_delivered_row(
         .gap(px(tokens::TRANSCRIPT_SAME_SENDER_GAP))
         .child(
             div()
-                .id("transcript-sender")
-                .test_support()
-                .role(Role::Label)
-                .aria_label(sender.to_owned())
                 .px(px(tokens::DELIVERED_CAPTION_PAD_X))
                 .flex()
                 .flex_row()
@@ -667,35 +1734,36 @@ fn render_delivered_row(
                 .child(mark)
                 .child(sender.to_owned()),
         )
-        .child(bubble_row(
-            false,
-            theme.max_w,
+        .child(
             div()
                 .id(id)
                 .test_support()
-                .role(Role::Group)
-                .aria_label(text.to_owned())
+                .min_w_0()
+                .max_w(px(theme.max_w))
                 .rounded(px(tokens::RADIUS_BUBBLE))
                 .bg(rgba(palette.fill_bubble_agent))
                 .shadow(tokens::bubble_shadows(palette))
                 .px(px(tokens::BUBBLE_PAD_X))
                 .py(px(tokens::BUBBLE_PAD_Y))
+                .flex()
+                .flex_col()
+                .gap(px(tokens::BLOCK_GAP))
                 .text_size(px(tokens::FONT_SIZE_LG))
                 .line_height(px(tokens::LINE_HEIGHT_LG))
                 .text_color(rgb(palette.text_primary))
-                .child(markdown(text, theme.appearance, theme.bot_color)),
-        ))
+                .children(rendered_blocks),
+        )
 }
 
 fn render_failed_row(text: &str, max_w: f32, palette: Palette) -> impl IntoElement {
-    bubble_row(
-        false,
-        max_w,
+    div().w_full().flex().flex_row().child(
         div()
             .id("transcript-failed")
             .test_support()
             .role(Role::Group)
             .aria_label(text.to_owned())
+            .min_w_0()
+            .max_w(px(max_w))
             .rounded(px(tokens::RADIUS_BUBBLE))
             .border(px(tokens::BORDER_CONTROL))
             .border_color(rgb(palette.danger_primary))
@@ -856,224 +1924,213 @@ fn approval_label(choice: &str) -> &str {
         .map_or(choice, |(_, label)| label)
 }
 
-fn render_reasoning_row(
-    id: RowId,
-    index: usize,
-    text: &str,
-    expanded: bool,
-    theme: BubbleTheme,
-    cx: &mut Context<Transcript>,
-) -> impl IntoElement {
-    let palette = tokens::palette(theme.appearance);
-    let indicator = if expanded { "▾" } else { "▸" };
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap(px(tokens::FOLD_ROW_GAP))
-        .child(
-            div()
-                .id("transcript-reasoning")
-                .test_support()
-                .role(Role::Button)
-                .aria_label("Reasoning")
-                .aria_expanded(expanded)
-                .cursor_pointer()
-                .rounded(px(tokens::RADIUS_MD))
-                .px(px(tokens::FOLD_ROW_PAD_X))
-                .py(px(tokens::FOLD_ROW_PAD_Y))
-                .bg(rgba(palette.bg_secondary))
-                .hover(|s| s.bg(rgba(palette.bg_secondary_hover)))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(tokens::FOLD_ROW_GAP))
-                .text_size(px(tokens::FONT_SIZE_SM))
-                .line_height(px(tokens::LINE_HEIGHT_SM))
-                .text_color(rgba(palette.text_secondary))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_reasoning(id, index, cx)))
-                .child(indicator)
-                .child("Reasoning"),
-        )
-        .when(expanded, |d| {
-            d.child(
-                div()
-                    .id("transcript-reasoning-body")
-                    .test_support()
-                    .max_w(px(theme.max_w))
-                    .ml(px(tokens::FOLD_DETAIL_INDENT))
-                    .rounded(px(tokens::RADIUS_MD))
-                    .px(px(tokens::FOLD_ROW_PAD_X))
-                    .py(px(tokens::FOLD_ROW_PAD_Y))
-                    .border(px(tokens::BORDER_HAIRLINE))
-                    .border_color(rgba(palette.border_tertiary))
-                    .text_size(px(tokens::FONT_SIZE_SM))
-                    .line_height(px(tokens::LINE_HEIGHT_SM))
-                    .text_color(rgba(palette.text_secondary))
-                    .child(markdown(text, theme.appearance, theme.bot_color)),
-            )
-        })
+fn filter_step_rows(rows: &[Row]) -> Vec<Row> {
+    rows.iter()
+        .filter(|row| !matches!(row.body, RowBody::Reasoning { .. } | RowBody::Tools { .. }))
+        .cloned()
+        .collect()
 }
 
-fn render_tools_row(
-    id: RowId,
-    index: usize,
-    calls: &[ToolCall],
-    expanded: bool,
-    palette: Palette,
-    cx: &mut Context<Transcript>,
-) -> impl IntoElement {
-    let title = tools_title(calls);
-    let summary = tools_summary(calls);
-    let indicator = if expanded { "▾" } else { "▸" };
-    let expanded_calls = expanded.then(|| {
-        calls
-            .iter()
-            .map(|call| render_tool_call(call, palette))
-            .collect::<Vec<_>>()
-    });
+fn build_display_items(
+    rows: &[Row],
+    now_unix: i64,
+    utc_offset: i64,
+    unread_first: Option<RowId>,
+    activity_visible: bool,
+) -> Vec<DisplayItem> {
+    let raw_rows = collapse_raw_rows(rows);
+    let group_inputs: Vec<(BlockSender, BlockRowKind)> = raw_rows
+        .iter()
+        .map(|item| classify_for_grouping(rows, item))
+        .collect();
+    let chromes = group_bubbles(&group_inputs);
+    let mut items = Vec::with_capacity(raw_rows.len() + 4);
+    let mut prev_unix: Option<i64> = None;
 
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_start()
-        .gap(px(tokens::FOLD_ROW_GAP))
-        .child(
-            div()
-                .id("transcript-tools")
-                .test_support()
-                .role(Role::Button)
-                .aria_label(title.clone())
-                .aria_expanded(expanded)
-                .cursor_pointer()
-                .rounded(px(tokens::RADIUS_MD))
-                .px(px(tokens::FOLD_ROW_PAD_X))
-                .py(px(tokens::FOLD_ROW_PAD_Y))
-                .bg(rgba(palette.bg_secondary))
-                .hover(|s| s.bg(rgba(palette.bg_secondary_hover)))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(tokens::FOLD_ROW_GAP))
-                .text_size(px(tokens::FONT_SIZE_SM))
-                .line_height(px(tokens::LINE_HEIGHT_SM))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_tools(id, index, cx)))
-                .child(
-                    div()
-                        .text_color(rgba(palette.text_tertiary))
-                        .child(indicator),
-                )
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(palette.text_primary))
-                        .child(title),
-                )
-                .when(!summary.is_empty(), |d| {
-                    d.child(div().text_color(rgba(palette.text_tertiary)).child(summary))
-                }),
-        )
-        .when_some(expanded_calls, |d, items| {
-            d.child(
-                div()
-                    .id("transcript-tools-list")
-                    .test_support()
-                    .ml(px(tokens::FOLD_DETAIL_INDENT))
-                    .flex()
-                    .flex_col()
-                    .gap(px(tokens::FOLD_CALL_GAP))
-                    .children(items),
-            )
-        })
+    for (raw, chrome) in raw_rows.into_iter().zip(chromes) {
+        let first_idx = raw.first_row_index();
+        if let Some(ts) = rows[first_idx].at_unix {
+            if let Some(label) = separator_before(prev_unix, ts, now_unix, utc_offset) {
+                items.push(DisplayItem::DateSeparator(label));
+            }
+            prev_unix = Some(ts);
+        }
+        if unread_first.is_some_and(|target| raw.contains_row(rows, target)) {
+            items.push(DisplayItem::UnreadDivider);
+        }
+        items.push(raw.into_display_item(chrome));
+    }
+    if activity_visible {
+        items.push(DisplayItem::Activity);
+    }
+    items
 }
 
-fn render_tool_call(call: &ToolCall, palette: Palette) -> impl IntoElement {
-    let (dot_color, detail) = match call.outcome {
-        ToolOutcome::Running => (palette.accent_primary, "running".to_owned()),
-        ToolOutcome::Succeeded { seconds } => (palette.success_primary, format_seconds(seconds)),
-        ToolOutcome::Failed { seconds } => (
-            palette.danger_primary,
-            format!("failed · {}", format_seconds(seconds)),
-        ),
+fn collapse_raw_rows(rows: &[Row]) -> Vec<RawDisplayRow> {
+    let entries: Vec<SystemEntry<usize>> = rows
+        .iter()
+        .enumerate()
+        .map(|(idx, row)| match &row.body {
+            RowBody::Relay { from, .. } => SystemEntry::AgentComm(AgentComm {
+                peer: from.clone(),
+                direction: CommDirection::Inbound,
+            }),
+            RowBody::Routine { name, .. } => SystemEntry::RoutineChange(RoutineChange {
+                routine_id: name.clone(),
+                name: name.clone(),
+                action: RoutineAction::Updated,
+            }),
+            _ => SystemEntry::Other(idx),
+        })
+        .collect();
+
+    let mut raw_rows = Vec::new();
+    let mut cursor = 0usize;
+    for entry in collapse_system_rows(entries) {
+        match entry {
+            CollapsedRow::Other(idx) => {
+                cursor = idx + 1;
+                raw_rows.push(RawDisplayRow::Message(idx));
+            }
+            CollapsedRow::AgentCommGroup(group) => {
+                let start = cursor;
+                let end = (start + group.count).min(rows.len());
+                cursor = end;
+                raw_rows.push(RawDisplayRow::RelayGroup {
+                    group,
+                    row_indices: (start..end).collect(),
+                });
+            }
+            CollapsedRow::RoutineChangeGroup(changes) => {
+                let start = cursor;
+                while cursor < rows.len() && matches!(rows[cursor].body, RowBody::Routine { .. }) {
+                    cursor += 1;
+                }
+                raw_rows.push(RawDisplayRow::RoutineGroup {
+                    changes,
+                    row_indices: (start..cursor).collect(),
+                });
+            }
+        }
+    }
+    raw_rows
+}
+
+enum RawDisplayRow {
+    Message(usize),
+    RelayGroup {
+        group: AgentCommGroup,
+        row_indices: Vec<usize>,
+    },
+    RoutineGroup {
+        changes: Vec<RoutineChange>,
+        row_indices: Vec<usize>,
+    },
+}
+
+impl RawDisplayRow {
+    fn first_row_index(&self) -> usize {
+        match self {
+            Self::Message(idx) => *idx,
+            Self::RelayGroup { row_indices, .. } | Self::RoutineGroup { row_indices, .. } => {
+                row_indices.first().copied().unwrap_or(0)
+            }
+        }
+    }
+
+    fn contains_row(&self, rows: &[Row], id: RowId) -> bool {
+        match self {
+            Self::Message(idx) => rows.get(*idx).is_some_and(|r| r.id == id),
+            Self::RelayGroup { row_indices, .. } | Self::RoutineGroup { row_indices, .. } => {
+                row_indices
+                    .iter()
+                    .any(|&idx| rows.get(idx).is_some_and(|r| r.id == id))
+            }
+        }
+    }
+
+    fn into_display_item(self, chrome: BubbleChrome) -> DisplayItem {
+        match self {
+            Self::Message(row_idx) => DisplayItem::Message { row_idx, chrome },
+            Self::RelayGroup { group, row_indices } => DisplayItem::RelayGroup {
+                group,
+                row_indices,
+                chrome,
+            },
+            Self::RoutineGroup {
+                changes,
+                row_indices,
+            } => DisplayItem::RoutineGroup {
+                changes,
+                row_indices,
+                chrome,
+            },
+        }
+    }
+}
+
+fn classify_for_grouping(rows: &[Row], item: &RawDisplayRow) -> (BlockSender, BlockRowKind) {
+    let RawDisplayRow::Message(idx) = item else {
+        return (BlockSender::System, BlockRowKind::System);
     };
-    div()
-        .id("transcript-tool-call")
-        .test_support()
-        .role(Role::ListItem)
-        .aria_label(call.name.clone())
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(tokens::FOLD_ROW_GAP))
-        .text_size(px(tokens::FONT_SIZE_SM))
-        .line_height(px(tokens::LINE_HEIGHT_SM))
-        .child(
-            div()
-                .w(px(tokens::STATUS_DOT_SIZE))
-                .h(px(tokens::STATUS_DOT_SIZE))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(rgb(dot_color)),
-        )
-        .child(
-            div()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(palette.text_primary))
-                .child(call.name.clone()),
-        )
-        .when(!call.context.is_empty(), |d| {
-            d.child(
-                div()
-                    .text_color(rgba(palette.text_secondary))
-                    .child(call.context.clone()),
+    match &rows[*idx].body {
+        RowBody::User {
+            text, attachments, ..
+        } => {
+            if attachments.is_empty() && emoji_only(text) {
+                (BlockSender::User, BlockRowKind::Emoji)
+            } else {
+                (BlockSender::User, BlockRowKind::Bubble)
+            }
+        }
+        RowBody::Assistant {
+            text, streaming, ..
+        } => {
+            if !*streaming && emoji_only(text) {
+                (BlockSender::Assistant, BlockRowKind::Emoji)
+            } else {
+                (BlockSender::Assistant, BlockRowKind::Bubble)
+            }
+        }
+        RowBody::Ask { .. } | RowBody::Subagent { .. } | RowBody::Checklist { .. } => {
+            (BlockSender::Assistant, BlockRowKind::Card)
+        }
+        _ => (BlockSender::System, BlockRowKind::System),
+    }
+}
+
+fn item_key(rows: &[Row], item: &DisplayItem) -> ItemKey {
+    match item {
+        DisplayItem::DateSeparator(label) => ItemKey::Date(label.clone()),
+        DisplayItem::UnreadDivider => ItemKey::Unread,
+        DisplayItem::Message { row_idx, .. } => ItemKey::Message(rows[*row_idx].id),
+        DisplayItem::RelayGroup { row_indices, .. } => ItemKey::Relay(rows[row_indices[0]].id),
+        DisplayItem::RoutineGroup { row_indices, .. } => ItemKey::Routine(rows[row_indices[0]].id),
+        DisplayItem::Activity => ItemKey::Activity,
+    }
+}
+
+fn is_media_only(blocks_list: &[Block]) -> bool {
+    !blocks_list.is_empty()
+        && blocks_list.iter().all(|block| {
+            matches!(
+                block.kind,
+                BlockKind::Image(_)
+                    | BlockKind::ImageRow(_)
+                    | BlockKind::LinkCard { .. }
+                    | BlockKind::Media { .. }
             )
         })
-        .child(div().text_color(rgba(palette.text_tertiary)).child(detail))
 }
 
-fn tools_title(calls: &[ToolCall]) -> String {
-    match calls.last() {
-        Some(call) => call.name.clone(),
-        None => "Tools".to_owned(),
+fn avatar_state_for_activity(activity: &Activity) -> AvatarState {
+    match activity {
+        Activity::Idle => AvatarState::Idle,
+        Activity::Thinking { .. } => AvatarState::Thinking,
+        Activity::Working { .. } => AvatarState::Working,
+        Activity::Streaming => AvatarState::Streaming,
+        Activity::Blocked => AvatarState::Blocked,
     }
-}
-
-fn tools_summary(calls: &[ToolCall]) -> String {
-    if calls.is_empty() {
-        return String::new();
-    }
-    if calls
-        .iter()
-        .any(|call| matches!(call.outcome, ToolOutcome::Running))
-    {
-        return "Running".to_owned();
-    }
-    let total: f64 = calls
-        .iter()
-        .map(|call| match call.outcome {
-            ToolOutcome::Running => 0.0,
-            ToolOutcome::Succeeded { seconds } | ToolOutcome::Failed { seconds } => seconds,
-        })
-        .sum();
-    if total == 0.0 {
-        return String::new();
-    }
-    format!("Worked for {}", format_seconds(total))
-}
-
-fn format_seconds(seconds: f64) -> String {
-    let whole = seconds.round().max(0.0) as u64;
-    if whole >= SECONDS_PER_MINUTE {
-        let mins = whole / SECONDS_PER_MINUTE;
-        let rem = whole % SECONDS_PER_MINUTE;
-        return format!("{mins}m {rem}s");
-    }
-    if seconds < 1.0 && seconds > 0.0 {
-        return format!("{:.0}ms", seconds * 1000.0);
-    }
-    format!("{whole}s")
 }
 
 fn working_label(activity: &Activity) -> Option<String> {
@@ -1093,189 +2150,235 @@ fn non_empty_or_thinking(text: &str) -> String {
     }
 }
 
-fn working_dot_wave(avatar_t: f32, index: usize) -> f32 {
-    let shifted = avatar_t - (index as f32) * tokens::WORKING_DOT_STAGGER_S;
-    let phase = shifted.rem_euclid(tokens::WORKING_DOT_PERIOD_S) / tokens::WORKING_DOT_PERIOD_S;
-    if phase < tokens::WORKING_DOT_PEAK_FRAC {
-        smoothstep(phase / tokens::WORKING_DOT_PEAK_FRAC)
-    } else if phase < tokens::WORKING_DOT_REST_FRAC {
-        let span = tokens::WORKING_DOT_REST_FRAC - tokens::WORKING_DOT_PEAK_FRAC;
-        1.0 - smoothstep((phase - tokens::WORKING_DOT_PEAK_FRAC) / span)
-    } else {
-        0.0
+fn render_shimmer_label(
+    label: &str,
+    avatar_t: f32,
+    reduce_motion: bool,
+    palette: Palette,
+) -> AnyElement {
+    if reduce_motion {
+        return div()
+            .id("transcript-working-label")
+            .test_support()
+            .text_size(px(tokens::FONT_SIZE_SM))
+            .line_height(px(tokens::LINE_HEIGHT_SM))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgba(palette.text_secondary))
+            .child(label.to_owned())
+            .into_any_element();
     }
-}
-
-fn smoothstep(t: f32) -> f32 {
-    let u = t.clamp(0.0, 1.0);
-    u * u * (3.0 - 2.0 * u)
-}
-
-fn render_working_row(label: &str, avatar_t: f32, palette: Palette) -> impl IntoElement {
-    let dots = (0..tokens::WORKING_DOT_COUNT).map(|index| {
-        let wave = working_dot_wave(avatar_t, index);
-        let opacity =
-            tokens::WORKING_DOT_MIN_OPACITY + (1.0 - tokens::WORKING_DOT_MIN_OPACITY) * wave;
-        let lift = tokens::WORKING_DOT_LIFT * wave;
+    let chars = label.chars().enumerate().map(|(i, ch)| {
+        let phase =
+            (avatar_t * tokens::SHIMMER_SPEED - (i as f32) * tokens::SHIMMER_STEP).rem_euclid(1.0);
+        let pulse = 0.5 + 0.5 * (phase * std::f32::consts::TAU).cos();
+        let opacity = 0.45 + 0.55 * pulse;
         div()
-            .relative()
-            .top(px(-lift))
-            .w(px(tokens::WORKING_DOT_SIZE))
-            .h(px(tokens::WORKING_DOT_SIZE))
-            .rounded_full()
-            .bg(rgba(palette.text_tertiary))
+            .text_color(rgb(palette.text_primary))
             .opacity(opacity)
+            .child(ch.to_string())
     });
 
-    div().w_full().flex().flex_row().justify_start().child(
-        div()
-            .id("transcript-working")
-            .test_support()
-            .role(Role::Status)
-            .aria_label(label.to_owned())
-            .rounded_full()
-            .bg(rgba(palette.fill_bubble_agent))
-            .px(px(tokens::WORKING_PILL_PAD_X))
-            .py(px(tokens::WORKING_PILL_PAD_Y))
-            .child(
-                div()
-                    .h(px(tokens::WORKING_DOTS_ROW_HEIGHT))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(tokens::WORKING_DOT_GAP))
-                    .children(dots),
-            ),
-    )
+    div()
+        .id("transcript-working-label")
+        .test_support()
+        .flex()
+        .flex_row()
+        .items_center()
+        .text_size(px(tokens::FONT_SIZE_SM))
+        .line_height(px(tokens::LINE_HEIGHT_SM))
+        .font_weight(FontWeight::MEDIUM)
+        .children(chars)
+        .into_any_element()
 }
 
-fn markdown(text: &str, appearance: Appearance, bot_color: Color) -> TextView {
-    TextView::markdown("markdown", text.to_owned()).style(text_view_style(appearance, bot_color))
+fn render_date_separator(label: &str, palette: Palette) -> AnyElement {
+    div()
+        .id("transcript-date-separator")
+        .test_support()
+        .role(Role::Label)
+        .aria_label(label.to_owned())
+        .w_full()
+        .pt(px(tokens::DATE_SEP_MARGIN_TOP))
+        .pb(px(tokens::DATE_SEP_MARGIN_BOTTOM))
+        .flex()
+        .justify_center()
+        .text_size(px(tokens::FONT_SIZE_XS))
+        .line_height(px(tokens::LINE_HEIGHT_XS))
+        .text_color(rgba(palette.text_secondary))
+        .child(label.to_owned())
+        .into_any_element()
 }
 
-fn text_view_style(appearance: Appearance, bot_color: Color) -> TextViewStyle {
-    let palette = tokens::palette(appearance);
-    let accent = tokens::bot_accent(bot_color, appearance);
-    let mut table = StyleRefinement::default().bg(transparent_black());
-    table.overflow.x = Some(Overflow::Scroll);
-    TextViewStyle::default()
-        .with_foreground(rgb(palette.text_primary).into())
-        .with_muted_foreground(rgba(palette.text_secondary).into())
-        .with_link(rgb(accent.link_text).into())
-        .with_selection(rgba(palette.accent_selection).into())
-        .with_code_background(rgba(palette.bg_secondary).into())
-        .with_inline_code(HighlightStyle::default())
-        .with_table(table)
-        .with_dark(appearance == Appearance::Dark)
-        .with_border(rgba(palette.border_secondary).into())
-        .with_paragraph_gap(rems(tokens::MARKDOWN_PARAGRAPH_GAP_REMS))
-        .with_heading(|level| {
-            let smallest = tokens::MARKDOWN_HEADINGS.len();
-            let (size, line_height) =
-                tokens::MARKDOWN_HEADINGS[usize::from(level).clamp(1, smallest) - 1];
-            StyleRefinement::default()
-                .text_size(px(size))
-                .line_height(px(line_height))
-                .font_weight(FontWeight::SEMIBOLD)
-        })
+fn render_unread_divider(palette: Palette) -> AnyElement {
+    div()
+        .id("transcript-unread-divider")
+        .test_support()
+        .role(Role::Label)
+        .aria_label("New messages")
+        .w_full()
+        .pt(px(tokens::UNREAD_DIVIDER_MARGIN_TOP))
+        .pb(px(tokens::UNREAD_DIVIDER_MARGIN_BOTTOM))
+        .child(
+            div()
+                .h(px(tokens::UNREAD_DIVIDER_HEIGHT))
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .child(div().flex_1().h(px(1.0)).bg(rgba(palette.border_secondary)))
+                .child(
+                    div()
+                        .text_size(px(tokens::FONT_SIZE_XS))
+                        .line_height(px(tokens::LINE_HEIGHT_XS))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(palette.accent_primary))
+                        .child("New"),
+                )
+                .child(div().flex_1().h(px(1.0)).bg(rgba(palette.border_secondary))),
+        )
+        .into_any_element()
 }
 
-pub(crate) fn is_single_emoji(text: &str) -> bool {
-    let chars: Vec<char> = text.trim().chars().collect();
-    if chars.is_empty() {
-        return false;
-    }
-    consume_emoji(&chars, 0) == Some(chars.len())
+fn render_system_pill(
+    pill: SystemPill<'_>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    expanded_body: Option<impl IntoElement>,
+) -> AnyElement {
+    let palette = pill.palette;
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(tokens::BLOCK_GAP))
+        .child(
+            div()
+                .id(pill.id)
+                .test_support()
+                .role(Role::Button)
+                .aria_label(format!("{} {}", pill.prefix, pill.sender_label))
+                .aria_expanded(pill.expanded)
+                .cursor_pointer()
+                .h(px(tokens::SYSTEM_PILL_HEIGHT))
+                .rounded_full()
+                .px(px(tokens::SYSTEM_PILL_PAD_X))
+                .bg(rgba(palette.bg_secondary))
+                .border(px(tokens::BORDER_HAIRLINE))
+                .border_color(rgba(palette.border_tertiary))
+                .hover(|s| s.bg(rgba(palette.bg_secondary_hover)))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .text_size(px(tokens::FONT_SIZE_XS))
+                .line_height(px(tokens::LINE_HEIGHT_XS))
+                .text_color(rgba(palette.text_secondary))
+                .on_click(on_click)
+                .child(pill.prefix.to_owned())
+                .child(pill.mark)
+                .child(
+                    div()
+                        .id("transcript-sender")
+                        .test_support()
+                        .role(Role::Label)
+                        .aria_label(pill.sender_label.to_owned())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(palette.text_primary))
+                        .child(pill.sender_label.to_owned()),
+                ),
+        )
+        .children(expanded_body)
+        .into_any_element()
 }
 
-fn consume_emoji(chars: &[char], start: usize) -> Option<usize> {
-    let mut index = consume_emoji_atom(chars, start)?;
-    while index < chars.len() && chars[index] == '\u{200D}' {
-        index = consume_emoji_atom(chars, index + 1)?;
+fn format_peer_summary(peers: &[String]) -> String {
+    match peers {
+        [] => "Bot".to_owned(),
+        [only] => only.clone(),
+        [a, b] => format!("{a} and {b}"),
+        many => format!("{} Bots", many.len()),
     }
-    Some(index)
 }
 
-fn consume_emoji_atom(chars: &[char], start: usize) -> Option<usize> {
-    let &first = chars.get(start)?;
-    if matches!(first, '\u{1F1E6}'..='\u{1F1FF}') {
-        let &second = chars.get(start + 1)?;
-        return matches!(second, '\u{1F1E6}'..='\u{1F1FF}').then_some(start + 2);
+fn format_routine_summary(names: &[String]) -> String {
+    match names {
+        [] => "Routine".to_owned(),
+        [only] => only.clone(),
+        [a, b] => format!("{a} and {b}"),
+        many => format!("{} routines", many.len()),
     }
-    if matches!(first, '0'..='9' | '#' | '*') {
-        let mut index = start + 1;
-        if chars.get(index) == Some(&'\u{FE0F}') {
-            index += 1;
-        }
-        return (chars.get(index) == Some(&'\u{20E3}')).then_some(index + 1);
-    }
-    if !is_emoji_base(first) {
-        return None;
-    }
-    let mut index = start + 1;
-    while let Some(&ch) = chars.get(index) {
-        if matches!(
-            ch,
-            '\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0020}'..='\u{E007F}'
-        ) {
-            index += 1;
+}
+
+fn tray_button(
+    id: &'static str,
+    label: &'static str,
+    icon_kind: Icon,
+    palette: Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label)
+        .cursor_pointer()
+        .w(px(tokens::HOVER_TRAY_BTN_SIZE))
+        .h(px(tokens::HOVER_TRAY_BTN_SIZE))
+        .rounded(px(tokens::RADIUS_SM))
+        .hover(|s| s.bg(rgba(palette.bg_hover)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(on_click)
+        .child(icon(
+            icon_kind,
+            tokens::HOVER_TRAY_ICON_SIZE,
+            tokens::HOVER_TRAY_ICON_SIZE,
+            rgba(palette.icon_secondary),
+        ))
+}
+
+fn context_menu_row(
+    id: &'static str,
+    label: &'static str,
+    icon_kind: Icon,
+    palette: Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::MenuItem)
+        .aria_label(label)
+        .cursor_pointer()
+        .h(px(tokens::CTX_MENU_ROW_HEIGHT))
+        .w_full()
+        .rounded(px(tokens::RADIUS_ROW))
+        .px(px(10.0))
+        .hover(|s| s.bg(rgba(palette.bg_hover)))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .text_size(px(tokens::FONT_SIZE_BASE))
+        .line_height(px(tokens::LINE_HEIGHT_BASE))
+        .text_color(rgb(palette.text_primary))
+        .on_click(on_click)
+        .child(icon(icon_kind, 14.0, 14.0, rgba(palette.icon_secondary)))
+        .child(label)
+}
+
+fn group_reactions(reactions: &[Reaction]) -> Vec<(String, usize, bool)> {
+    let mut grouped: Vec<(String, usize, bool)> = Vec::new();
+    for reaction in reactions {
+        let is_mine = reaction.author == "user";
+        if let Some(entry) = grouped.iter_mut().find(|(e, _, _)| e == &reaction.emoji) {
+            entry.1 += 1;
+            entry.2 |= is_mine;
         } else {
-            break;
+            grouped.push((reaction.emoji.clone(), 1, is_mine));
         }
     }
-    Some(index)
-}
-
-fn is_emoji_base(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{1F300}'..='\u{1FAFF}'
-            | '\u{2600}'..='\u{27BF}'
-            | '\u{231A}'..='\u{231B}'
-            | '\u{23E9}'..='\u{23F3}'
-            | '\u{23F8}'..='\u{23FA}'
-            | '\u{25AA}'..='\u{25AB}'
-            | '\u{25B6}'
-            | '\u{25C0}'
-            | '\u{25FB}'..='\u{25FE}'
-            | '\u{2934}'..='\u{2935}'
-            | '\u{2B05}'..='\u{2B07}'
-            | '\u{2B1B}'..='\u{2B1C}'
-            | '\u{2B50}'
-            | '\u{2B55}'
-            | '\u{3030}'
-            | '\u{303D}'
-            | '\u{3297}'
-            | '\u{3299}'
-            | '\u{00A9}'
-            | '\u{00AE}'
-            | '\u{203C}'
-            | '\u{2049}'
-            | '\u{2122}'
-            | '\u{2139}'
-            | '\u{2194}'..='\u{2199}'
-            | '\u{21A9}'..='\u{21AA}'
-            | '\u{2328}'
-            | '\u{23CF}'
-            | '\u{24C2}'
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_single_emoji;
-
-    #[test]
-    fn recognizes_single_emoji_only() {
-        assert!(is_single_emoji("🎉"));
-        assert!(is_single_emoji(" 👍🏽 "));
-        assert!(is_single_emoji("👨‍👩‍👧‍👦"));
-        assert!(is_single_emoji("🇺🇸"));
-        assert!(is_single_emoji("1️⃣"));
-        assert!(!is_single_emoji(""));
-        assert!(!is_single_emoji("a"));
-        assert!(!is_single_emoji("1"));
-        assert!(!is_single_emoji("hi 🎉"));
-        assert!(!is_single_emoji("🎉🎉"));
-    }
+    grouped
 }

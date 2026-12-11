@@ -11,10 +11,13 @@ use gpui_kit::{
     *,
 };
 use hermes_avatar::{Color, Identity, Shape, State, pose, still};
-use hermes_core::{Activity, Attention, BotSummary, Creation, Link, Plugin, Routine, Row, Session};
+use hermes_core::{
+    Activity, ActivityLine, Attention, BotSummary, Creation, Link, Plugin, ReactionTarget, Routine,
+    Row, Session, Step, ToolCall, ToolOutcome,
+};
 use hermes_proto::{Envelope, Event, Inbound, Json, MessageComplete, MessageDelta, decode};
 use hermes_ui::{
-    Appearance, Avatar, BotWindow, ConnectView, Shell, WindowPrefs, WindowState, tokens,
+    Appearance, Avatar, BotWindow, ConnectView, Shell, WindowPrefs, WindowState, steps, tokens,
 };
 
 const BG_HEX: u32 = 0xf9f8f7;
@@ -421,17 +424,9 @@ fn assert_layout_and_roster(window: &mut Window, bots: &[BotSummary], selected: 
 
 fn assert_transcript_tools_and_banner(window: &mut Window, view: &Entity<BotWindow>, cx: &mut App) {
     assert_eq!(window.find_all("transcript-user").len(), 1);
-    assert_eq!(window.find_all("transcript-tools").len(), 1);
+    assert!(window.find_all("transcript-tools").is_empty());
+    assert!(window.find_all("transcript-reasoning").is_empty());
     assert_eq!(window.find_all("transcript-assistant").len(), 1);
-
-    assert_eq!(window.find("transcript-tools").expanded(), Some(false));
-    assert!(window.find_all("transcript-tool-call").is_empty());
-
-    window.click("transcript-tools", cx);
-    assert_eq!(window.find("transcript-tools").expanded(), Some(true));
-    let calls = window.find_all("transcript-tool-call");
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].label(), Some("terminal"));
 
     assert!(window.try_find("link-banner").is_none());
     view.update(cx, |this, cx| this.set_link(Link::Connecting, window, cx));
@@ -2392,6 +2387,688 @@ fn assert_dialog_details_and_pages(cx: &mut HeadlessAppContext) {
     assert_pages(cx, handle, &view, &asked);
 }
 
+fn assert_chrome_inline_and_code_bounds(window: &mut Window) {
+    assert!(window.try_find("inline-github-chip").is_some());
+    assert!(window.try_find("inline-citation-chip").is_some());
+    assert!(window.try_find("inline-file-chip").is_some());
+
+    let code_headers = window.find_all("block-code-header");
+    assert_eq!(code_headers.len(), 2);
+    assert_eq!(
+        code_headers[0].bounds().size.height,
+        px(tokens::CODE_HEADER_HEIGHT)
+    );
+    let codes = window.find_all("block-code");
+    assert_eq!(codes.len(), 2);
+    assert_eq!(codes[0].label(), Some("rust"));
+    assert_eq!(codes[1].label(), Some("mermaid"));
+
+    assert!(window.try_find("block-table").is_some());
+    assert!(window.try_find("block-table-header").is_some());
+    assert!(window.try_find(("block-table-row", 0usize)).is_some());
+    assert!(window.try_find(("block-table-row", 1usize)).is_some());
+}
+
+fn assert_chrome_media_and_task_bounds(window: &mut Window) {
+    let mermaid = window.find("block-mermaid").bounds();
+    assert!(mermaid.size.width > px(40.0));
+    assert!(mermaid.size.height > px(20.0));
+    assert!(mermaid.size.height <= px(tokens::MERMAID_MAX_HEIGHT + 24.0));
+    assert!(window.try_find("block-math").is_some());
+
+    let single_img = window.find("block-image").bounds();
+    assert!(single_img.size.width <= px(tokens::IMAGE_MAX_WIDTH + 2.0));
+    assert!(single_img.size.height <= px(tokens::IMAGE_MAX_HEIGHT + 2.0));
+    let img_row = window.find("block-image-row").bounds();
+    assert_eq!(img_row.size.height, px(tokens::IMAGE_ROW_HEIGHT));
+    assert!(window.try_find("block-image-overflow").is_some());
+
+    let link_card = window.find("block-link-card").bounds();
+    assert!(link_card.size.width <= px(tokens::LINK_CARD_MAX_WIDTH + 2.0));
+    assert!(window.try_find("block-media").is_some());
+    assert_eq!(window.find_all("block-task-item").len(), 2);
+}
+
+fn assert_chrome_block_bounds(window: &mut Window, cx: &mut App) {
+    window.render_frame(cx);
+    assert_chrome_inline_and_code_bounds(window);
+    assert_chrome_media_and_task_bounds(window);
+}
+
+fn assert_chrome_blocks_both_themes(cx: &mut HeadlessAppContext) {
+    let long_code: String = (1..=20)
+        .map(|i| format!("let line_{i} = {i};"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let rich_text = format!(
+        "See [PR](https://github.com/org/repo/pull/42) and [1](https://example.com/ref) in `/tmp/app.rs`.\n\n\
+        ```rust\n{long_code}\n```\n\n\
+        | Metric | Count | Status |\n\
+        | :--- | ---: | :---: |\n\
+        | Build | 12 | ok |\n\
+        | Tests | 48 | pass |\n\n\
+        ```mermaid\ngraph TD\n  A[Start] --> B{{Check}}\n  B -->|Yes| C[Done]\n```\n\n\
+        ```mermaid\nnot valid mermaid syntax %%%%\n```\n\n\
+        $$\n\\sum_{{i=1}}^n i = \\frac{{n(n+1)}}{{2}}\n$$\n\n\
+        ![Single diagram](/tmp/nonexistent-single.png)\n\n\
+        ![One](/tmp/one.png) ![Two](/tmp/two.png) ![Three](/tmp/three.png) ![Four](/tmp/four.png)\n\n\
+        https://docs.rs/gpui/latest\n\n\
+        MEDIA:/tmp/report.pdf\n\n\
+        - [ ] Ship release\n\
+        - [x] Verify blocks"
+    );
+
+    let rows: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {"id": 10, "body": {"Assistant": {
+            "turn_id": "t-blocks", "segment": 0, "text": rich_text, "streaming": false
+        }}}
+    ]))
+    .unwrap();
+
+    let opened_urls: Arc<std::sync::Mutex<Vec<String>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let opened_files: Arc<std::sync::Mutex<Vec<String>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let url_cap = opened_urls.clone();
+    let file_cap = opened_files.clone();
+
+    let (handle, view) = open_window_sync(cx, tokens::WINDOW_WIDTH, 2400.0, move |window, cx| {
+        cx.new(|cx| {
+            let mut view = BotWindow::new(
+                WindowState {
+                    bots: five_bots(),
+                    selected: Some("kenny".to_owned()),
+                    rows,
+                    link: Link::Online,
+                    server: "hermes.example.com".to_owned(),
+                    now_unix: NOW_UNIX,
+                    utc_offset: 0,
+                    avatar_t: SAMPLE_T,
+                    prefs: WindowPrefs::default(),
+                },
+                |_, _, _| {},
+                window,
+                cx,
+            );
+            view.set_on_open_url(
+                Arc::new(move |url, _, _| url_cap.lock().unwrap().push(url.to_owned())),
+                cx,
+            );
+            view.set_on_open_file(
+                Arc::new(move |path, _, _| file_cap.lock().unwrap().push(path.to_owned())),
+                cx,
+            );
+            view
+        })
+    });
+
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        drive(cx, handle, |_, cx| {
+            view.update(cx, |this, cx| this.set_appearance(appearance, cx));
+        });
+        for _ in 0..20 {
+            cx.run_until_parked();
+            let ready = cx
+                .update_window(handle, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.try_find("block-mermaid").is_some()
+                })
+                .unwrap();
+            if ready {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        cx.update_window(handle, |_, window, cx| {
+            assert_chrome_block_bounds(window, cx);
+        })
+        .unwrap();
+
+        if appearance == Appearance::Dark {
+            let dark = cx.capture_screenshot(handle).unwrap();
+            assert!(
+                !has_light_block(dark.as_raw(), dark.width() as usize),
+                "dark chrome blocks painted a light block"
+            );
+        }
+    }
+
+    drive(cx, handle, |window, cx| {
+        let collapsed_h = window
+            .within(("block-slot", 1usize))
+            .find("block-code")
+            .bounds()
+            .size
+            .height;
+        window
+            .within(("block-slot", 1usize))
+            .click("block-code-expand", cx);
+        window.render_frame(cx);
+        let expanded_h = window
+            .within(("block-slot", 1usize))
+            .find("block-code")
+            .bounds()
+            .size
+            .height;
+        assert!(
+            expanded_h > collapsed_h,
+            "code block expand should grow height: {collapsed_h:?} -> {expanded_h:?}"
+        );
+
+        window
+            .within(("block-slot", 1usize))
+            .click("block-code-copy", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .within(("block-slot", 1usize))
+                .find("block-code-copy")
+                .label(),
+            Some("Copied")
+        );
+
+        window.click("block-mermaid", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("mermaid-modal").is_some());
+        window.click("mermaid-modal-close", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("mermaid-modal").is_none());
+
+        window.click("inline-github-chip", cx);
+        window.click("inline-citation-chip", cx);
+        window.click("block-link-card", cx);
+        window.click("inline-file-chip", cx);
+        window.click("block-media", cx);
+    });
+    assert_eq!(
+        cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()))
+            .as_deref(),
+        Some(long_code.as_str())
+    );
+    assert_eq!(opened_urls.lock().unwrap().len(), 3);
+    assert_eq!(opened_files.lock().unwrap().len(), 2);
+
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "chrome-blocks",
+    );
+}
+
+fn assert_chrome_activity_and_step_list(cx: &mut HeadlessAppContext) {
+    let steps_data = vec![
+        Step::Reasoning {
+            text: "Checking repository layout and build logs.".to_owned(),
+        },
+        Step::Tool(ToolCall {
+            call_id: "c-1".to_owned(),
+            name: "terminal".to_owned(),
+            context: "cargo check --workspace".to_owned(),
+            outcome: ToolOutcome::Succeeded { seconds: 1.4 },
+        }),
+        Step::Tool(ToolCall {
+            call_id: "c-2".to_owned(),
+            name: "search".to_owned(),
+            context: "find step_list callers".to_owned(),
+            outcome: ToolOutcome::Running,
+        }),
+    ];
+    let _exported = steps::step_list(&steps_data, tokens::LIGHT);
+
+    let rows: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {"id": 1, "body": {"User": {"submission_id": "s-1", "text": "Inspect the workspace"}}}
+    ]))
+    .unwrap();
+    let mut bots = five_bots();
+    bots[0].activity = Activity::Working {
+        tool: "search".to_owned(),
+    };
+    let steps_init = steps_data.clone();
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                let mut view = BotWindow::new(
+                    WindowState {
+                        bots,
+                        selected: Some("kenny".to_owned()),
+                        rows,
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: 0.25,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+                view.set_activity_line(
+                    Some(ActivityLine {
+                        label: "search: find step_list callers".to_owned(),
+                        since: 1000,
+                    }),
+                    cx,
+                );
+                view.set_steps(steps_init, cx);
+                view
+            })
+        },
+    );
+
+    drive(cx, handle, |window, cx| {
+        let activity = window.find("transcript-working");
+        assert_eq!(
+            activity.bounds().size.height,
+            px(tokens::ACTIVITY_ROW_HEIGHT)
+        );
+        assert_eq!(activity.label(), Some("search: find step_list callers"));
+        assert_eq!(activity.expanded(), Some(false));
+        assert_eq!(
+            window.find("transcript-working-avatar").bounds().size,
+            size(px(28.0), px(28.0))
+        );
+        assert!(window.try_find("step-list").is_none());
+
+        window.click("transcript-working", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("transcript-working").expanded(), Some(true));
+        assert!(window.try_find("step-list").is_some());
+        assert_eq!(window.find(("step-row", 0usize)).label(), Some("Thinking"));
+        assert_eq!(window.find(("step-row", 1usize)).label(), Some("terminal"));
+        assert_eq!(window.find(("step-row", 2usize)).label(), Some("search"));
+        assert!(window.try_find(("step-detail", 1usize)).is_none());
+
+        window.click(("step-row", 1usize), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("step-detail", 1usize)).is_some());
+    });
+
+    save(cx, handle, &view, BotWindow::set_appearance, "chrome-steps");
+
+    drive(cx, handle, |window, cx| {
+        window.click("transcript-working", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("transcript-working").expanded(), Some(false));
+        assert!(window.try_find("step-list").is_none());
+    });
+}
+
+fn assert_chrome_hover_tray_reactions_context_and_attachments(cx: &mut HeadlessAppContext) {
+    let rows: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {
+            "id": 1,
+            "body": {
+                "User": {
+                    "submission_id": "s-1",
+                    "text": "Check these files",
+                    "attachments": [
+                        {"name": "shot.png", "mime": "image/png", "path": "/tmp/nonexistent-shot.png"},
+                        {"name": "notes.txt", "mime": "text/plain", "path": "/tmp/notes.txt"}
+                    ]
+                }
+            }
+        },
+        {
+            "id": 2,
+            "reactions": [
+                {"emoji": "👍", "author": "assistant"},
+                {"emoji": "👍", "author": "user"}
+            ],
+            "body": {
+                "Assistant": {
+                    "turn_id": "t-1",
+                    "segment": 0,
+                    "text": "Looks **great** to me.",
+                    "streaming": false
+                }
+            }
+        }
+    ]))
+    .unwrap();
+
+    type ReactionLog = Rc<RefCell<Vec<(ReactionTarget, Option<String>)>>>;
+    let reacted: ReactionLog = Rc::new(RefCell::new(Vec::new()));
+    let replied: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let react_cap = reacted.clone();
+    let reply_cap = replied.clone();
+
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                let mut view = BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows,
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+                view.set_on_react(
+                    Rc::new(move |target, emoji, _, _| {
+                        react_cap.borrow_mut().push((target, emoji));
+                    }),
+                    cx,
+                );
+                view.set_on_reply(
+                    Rc::new(move |_, quote, _, _| reply_cap.borrow_mut().push(quote)),
+                    cx,
+                );
+                view
+            })
+        },
+    );
+
+    drive(cx, handle, |window, cx| {
+        let att = window.find("user-attachments").bounds();
+        let user = window.find("transcript-user").bounds();
+        assert!(att.bottom() <= user.top());
+        assert!(window.try_find(("user-attachment-image", 0usize)).is_some());
+        assert!(window.try_find(("user-attachment-file", 1usize)).is_some());
+
+        let assistant = window.find("transcript-assistant").bounds();
+        let reactions = window.find("row-reactions").bounds();
+        assert!(reactions.top() >= assistant.bottom());
+        assert_eq!(window.find(("reaction-chip", 0usize)).label(), Some("👍 2"));
+
+        assert!(window.try_find("message-hover-tray").is_none());
+        window.hover("transcript-assistant", cx);
+        window.render_frame(cx);
+        let tray = window.find("message-hover-tray").bounds();
+        assert_eq!(tray.left() - assistant.right(), px(tokens::HOVER_TRAY_GAP));
+        assert_eq!(
+            window.find("tray-copy").bounds().size,
+            size(
+                px(tokens::HOVER_TRAY_BTN_SIZE),
+                px(tokens::HOVER_TRAY_BTN_SIZE)
+            )
+        );
+        assert_eq!(
+            window.find("tray-reply").bounds().size,
+            size(
+                px(tokens::HOVER_TRAY_BTN_SIZE),
+                px(tokens::HOVER_TRAY_BTN_SIZE)
+            )
+        );
+        assert_eq!(
+            window.find("tray-react").bounds().size,
+            size(
+                px(tokens::HOVER_TRAY_BTN_SIZE),
+                px(tokens::HOVER_TRAY_BTN_SIZE)
+            )
+        );
+
+        window.click("tray-copy", cx);
+        window.click("tray-reply", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("composer-reply-quote").is_some());
+
+        window.click("tray-react", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("react-picker").is_some());
+        window.click(("react-emoji", 0usize), cx);
+        window.render_frame(cx);
+    });
+
+    assert_eq!(
+        cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()))
+            .as_deref(),
+        Some("Looks great to me.")
+    );
+    assert_eq!(replied.borrow().as_slice(), ["Looks great to me."]);
+    assert_eq!(reacted.borrow().len(), 1);
+    assert_eq!(reacted.borrow()[0].1.as_deref(), Some("👍"));
+
+    drive(cx, handle, |window, cx| {
+        window.hover("transcript-user", cx);
+        window.render_frame(cx);
+        let user = window.find("transcript-user").bounds();
+        let tray = window.find("message-hover-tray").bounds();
+        assert_eq!(user.left() - tray.right(), px(tokens::HOVER_TRAY_GAP));
+
+        window.right_click("transcript-assistant", cx);
+        window.render_frame(cx);
+        let menu = window.find("message-context-menu").bounds();
+        assert_eq!(menu.size.width, px(tokens::CTX_MENU_WIDTH));
+        assert!(window.try_find("ctx-reply").is_some());
+        assert!(window.try_find("ctx-copy").is_some());
+        assert!(window.try_find("ctx-copy-markdown").is_some());
+    });
+    save(cx, handle, &view, BotWindow::set_appearance, "chrome-tray");
+
+    drive(cx, handle, |window, cx| {
+        window.click("ctx-copy-markdown", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("message-context-menu").is_none());
+    });
+    assert_eq!(
+        cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()))
+            .as_deref(),
+        Some("Looks **great** to me.")
+    );
+}
+
+fn assert_chrome_dates_unread_system_and_grouped_corners(cx: &mut HeadlessAppContext) {
+    let rows: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {"id": 1, "at_unix": NOW_UNIX - 86_400, "body": {"User": {"submission_id": "s-1", "text": "Yesterday message"}}},
+        {"id": 2, "at_unix": NOW_UNIX - 1200, "body": {"User": {"submission_id": "s-2", "text": "Grouped user one"}}},
+        {"id": 3, "at_unix": NOW_UNIX - 1100, "body": {"User": {"submission_id": "s-3", "text": "Grouped user two"}}},
+        {"id": 4, "at_unix": NOW_UNIX - 60, "body": {"Relay": {"from": "Ada", "text": "First relay body."}}},
+        {"id": 5, "at_unix": NOW_UNIX - 55, "body": {"Relay": {"from": "Tyler", "text": "Second relay body."}}},
+        {"id": 6, "at_unix": NOW_UNIX - 30, "body": {"Routine": {"name": "Morning brief", "text": "Routine report."}}},
+        {"id": 7, "at_unix": NOW_UNIX - 10, "body": {"Assistant": {"turn_id": "t-1", "segment": 0, "text": "Unread reply one", "streaming": false}}},
+        {"id": 8, "at_unix": NOW_UNIX - 5, "body": {"Assistant": {"turn_id": "t-1", "segment": 1, "text": "Unread reply two", "streaming": false}}}
+    ]))
+    .unwrap();
+    let unread_id = rows[6].id;
+
+    let (handle, view) = open_window_sync(cx, tokens::WINDOW_WIDTH, 1100.0, move |window, cx| {
+        cx.new(|cx| {
+            let mut view = BotWindow::new(
+                WindowState {
+                    bots: five_bots(),
+                    selected: Some("kenny".to_owned()),
+                    rows,
+                    link: Link::Online,
+                    server: "hermes.example.com".to_owned(),
+                    now_unix: NOW_UNIX,
+                    utc_offset: 0,
+                    avatar_t: SAMPLE_T,
+                    prefs: WindowPrefs::default(),
+                },
+                |_, _, _| {},
+                window,
+                cx,
+            );
+            view.set_unread_first(Some(unread_id), cx);
+            view
+        })
+    });
+
+    drive(cx, handle, |window, cx| {
+        let seps = window.find_all("transcript-date-separator");
+        assert!(
+            seps.len() >= 3,
+            "expected >= 3 date separators, got {}",
+            seps.len()
+        );
+        assert!(seps[0].label().is_some_and(|l| l.starts_with("Yesterday ")));
+
+        let unread = window.find("transcript-unread-divider").bounds();
+        assert_eq!(unread.size.height, px(46.0));
+        let first_unread = window.find_all("transcript-assistant")[0].bounds();
+        assert!(unread.bottom() <= first_unread.top());
+
+        let users = window.find_all("transcript-user");
+        assert_eq!(
+            users[2].bounds().top() - users[1].bounds().bottom(),
+            px(4.0)
+        );
+        let assistants = window.find_all("transcript-assistant");
+        assert_eq!(
+            assistants[1].bounds().top() - assistants[0].bounds().bottom(),
+            px(4.0)
+        );
+
+        let relay_pill = window.find("transcript-relay");
+        assert_eq!(
+            relay_pill.bounds().size.height,
+            px(tokens::SYSTEM_PILL_HEIGHT)
+        );
+        assert_eq!(relay_pill.expanded(), Some(false));
+        assert!(window.try_find("transcript-relay-expanded").is_none());
+        window.click("transcript-relay", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("transcript-relay").expanded(), Some(true));
+        assert!(window.try_find("transcript-relay-expanded").is_some());
+
+        let routine_pill = window.find("transcript-routine");
+        assert_eq!(
+            routine_pill.bounds().size.height,
+            px(tokens::SYSTEM_PILL_HEIGHT)
+        );
+        window.click("transcript-routine", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("transcript-routine-expanded").is_some());
+    });
+
+    let (u1, u2) = cx
+        .update_window(handle, |_, window, _| {
+            let users = window.find_all("transcript-user");
+            (users[1].bounds(), users[2].bounds())
+        })
+        .unwrap();
+    let bot_color = Identity::from_name("kenny").color;
+    let accent = tokens::bot_accent(bot_color, Appearance::Light);
+    let tight_corner_px = sample_pixel(
+        cx,
+        handle,
+        point(u1.right() - px(3.0), u1.bottom() - px(3.0)),
+    );
+    let round_corner_px = sample_pixel(
+        cx,
+        handle,
+        point(u2.left() + px(3.0), u2.bottom() - px(3.0)),
+    );
+    assert_rgb_close(
+        tight_corner_px,
+        hex_rgba_rgb(accent.bubble_user),
+        "grouped bottom-right 6px corner is filled",
+    );
+    assert_rgb_close(
+        round_corner_px,
+        hex_rgb(tokens::LIGHT.bg_pane),
+        "outer bottom-left 18px corner stays pane background",
+    );
+
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "chrome-system",
+    );
+}
+
+fn assert_chrome_streaming_stability(cx: &mut HeadlessAppContext) {
+    let full = "Intro paragraph.\n\n```rust\nlet x = 1;\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |\n";
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows: Vec::new(),
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
+
+    let mut seen_code = false;
+    let mut seen_table = false;
+    let mut first_top: Option<Pixels> = None;
+
+    for end in (4..=full.len()).step_by(4) {
+        if !full.is_char_boundary(end) {
+            continue;
+        }
+        let prefix = &full[..end];
+        let streaming = end < full.len();
+        let rows: Vec<Row> = serde_json::from_value(serde_json::json!([
+            {"id": 1, "body": {"Assistant": {
+                "turn_id": "t-stream", "segment": 0, "text": prefix, "streaming": streaming
+            }}}
+        ]))
+        .unwrap();
+        drive(cx, handle, |window, cx| {
+            view.update(cx, |this, cx| this.set_rows(&rows, cx));
+            window.render_frame(cx);
+        });
+        advance(cx, handle, 260);
+        cx.update_window(handle, |_, window, _| {
+            let bubble = window.find("transcript-assistant").bounds();
+            if let Some(top) = first_top {
+                assert!(
+                    (f32::from(bubble.top()) - f32::from(top)).abs() <= 1.0,
+                    "streaming bubble jumped vertically: {top:?} -> {:?}",
+                    bubble.top()
+                );
+            } else {
+                first_top = Some(bubble.top());
+            }
+            let has_code = window.try_find("block-code").is_some();
+            let has_table = window.try_find("block-table").is_some();
+            if seen_code {
+                assert!(
+                    has_code,
+                    "code block flickered back after prefix {prefix:?}"
+                );
+            }
+            if seen_table {
+                assert!(
+                    has_table,
+                    "table block flickered back after prefix {prefix:?}"
+                );
+            }
+            seen_code |= has_code;
+            seen_table |= has_table;
+        })
+        .unwrap();
+    }
+    assert!(seen_code && seen_table);
+}
+
 fn main() {
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
@@ -2416,4 +3093,9 @@ fn main() {
     assert_bubbles_and_banners_fit_at_all_widths(&mut cx);
     assert_connect_view(&mut cx);
     assert_dialog_details_and_pages(&mut cx);
+    assert_chrome_blocks_both_themes(&mut cx);
+    assert_chrome_activity_and_step_list(&mut cx);
+    assert_chrome_hover_tray_reactions_context_and_attachments(&mut cx);
+    assert_chrome_dates_unread_system_and_grouped_corners(&mut cx);
+    assert_chrome_streaming_stability(&mut cx);
 }

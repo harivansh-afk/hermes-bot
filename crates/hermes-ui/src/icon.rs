@@ -17,9 +17,19 @@ pub(crate) enum Icon {
     Sidebar,
     ChevronRight,
     Star,
+    Copy,
+    Check,
+    Reply,
+    Smile,
+    ExternalLink,
+    File,
+    Wrench,
+    Sparkle,
+    Expand,
+    ChevronDown,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 13] = [
+const ICONS: [(Icon, &str, &[u8]); 23] = [
     (
         Icon::Plus,
         "icons/plus.svg",
@@ -84,6 +94,56 @@ const ICONS: [(Icon, &str, &[u8]); 13] = [
         Icon::Star,
         "icons/star.svg",
         include_bytes!("../assets/icons/star.svg"),
+    ),
+    (
+        Icon::Copy,
+        "icons/copy.svg",
+        include_bytes!("../assets/icons/copy.svg"),
+    ),
+    (
+        Icon::Check,
+        "icons/check.svg",
+        include_bytes!("../assets/icons/check.svg"),
+    ),
+    (
+        Icon::Reply,
+        "icons/reply.svg",
+        include_bytes!("../assets/icons/reply.svg"),
+    ),
+    (
+        Icon::Smile,
+        "icons/smile.svg",
+        include_bytes!("../assets/icons/smile.svg"),
+    ),
+    (
+        Icon::ExternalLink,
+        "icons/external-link.svg",
+        include_bytes!("../assets/icons/external-link.svg"),
+    ),
+    (
+        Icon::File,
+        "icons/file.svg",
+        include_bytes!("../assets/icons/file.svg"),
+    ),
+    (
+        Icon::Wrench,
+        "icons/wrench.svg",
+        include_bytes!("../assets/icons/wrench.svg"),
+    ),
+    (
+        Icon::Sparkle,
+        "icons/sparkle.svg",
+        include_bytes!("../assets/icons/sparkle.svg"),
+    ),
+    (
+        Icon::Expand,
+        "icons/expand.svg",
+        include_bytes!("../assets/icons/expand.svg"),
+    ),
+    (
+        Icon::ChevronDown,
+        "icons/chevron-down.svg",
+        include_bytes!("../assets/icons/chevron-down.svg"),
     ),
 ];
 
