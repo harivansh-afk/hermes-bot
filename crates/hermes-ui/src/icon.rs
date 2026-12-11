@@ -2,6 +2,8 @@ use std::borrow::Cow;
 
 use gpui_kit::*;
 
+use crate::tokens::px;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Icon {
     Plus,

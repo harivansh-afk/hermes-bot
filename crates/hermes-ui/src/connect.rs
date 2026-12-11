@@ -12,6 +12,7 @@ use crate::form::{
     labeled_field, text_field,
 };
 use crate::tokens::{self, Appearance};
+use crate::window::titlebar_drag;
 
 pub type ConnectHandler = Box<dyn Fn(&str, &str, &mut Window, &mut App) -> Result<(), String>>;
 
@@ -35,6 +36,8 @@ impl ConnectView {
     ) -> Self {
         let appearance = Appearance::from(window.appearance());
         let url = text_field("Server URL", URL_PLACEHOLDER, appearance, window, cx);
+        let url_focus = url.read(cx).focus_handle(cx);
+        window.focus(&url_focus, cx);
         let token = cx.new(|cx| {
             let mut state = InputState::new(window, cx)
                 .masked(true)
@@ -83,12 +86,18 @@ impl ConnectView {
 
     fn on_input_event(
         &mut self,
-        _: &Entity<InputState>,
+        source: &Entity<InputState>,
         event: &InputEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
+            InputEvent::PressEnter { .. }
+                if *source == self.url && self.token.read(cx).value().trim().is_empty() =>
+            {
+                let handle = self.token.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
+            }
             InputEvent::PressEnter { .. } => self.submit(window, cx),
             InputEvent::Change => cx.notify(),
             _ => {}
@@ -132,8 +141,7 @@ impl Render for ConnectView {
             cx,
         );
 
-        div()
-            .id("connect-view")
+        titlebar_drag(div().id("connect-view"), window, cx)
             .test_support()
             .size_full()
             .flex()

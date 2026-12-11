@@ -19,6 +19,7 @@ use crate::icon::{Icon, icon};
 use crate::model_menu::{ModelMenu, PickModelHandler};
 use crate::motion::{RoundButton, round_button};
 use crate::sidebar::ClickHandler;
+use crate::tokens::px;
 use crate::tokens::{self, Appearance, BotAccent, Palette};
 
 pub type SendHandler = Box<dyn Fn(String, &mut Window, &mut App)>;
