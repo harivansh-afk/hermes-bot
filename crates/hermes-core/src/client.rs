@@ -29,6 +29,8 @@ use crate::session::{Activity, Applied, Session};
 const SAVED_ROWS: usize = 200;
 const CREATE_OFFLINE: &str = "Hermes is offline. Try again when it reconnects.";
 const CREATE_DROPPED: &str = "The connection dropped before Hermes answered.";
+const ATTACH_TRIES: u8 = 2;
+const ATTACH_FAILED: &str = "This chat did not load. Select it to try again.";
 const RPC_ERR_METHOD_NOT_FOUND: i64 = -32601;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -615,6 +617,9 @@ impl Client {
             return Vec::new();
         };
         let active = bot.active_chat();
+        let failed = active
+            .or_else(|| bot.bot_chat())
+            .is_some_and(|chat| chat.session.is_none() && chat.attach_failures >= ATTACH_TRIES);
         let mut rows = match active.and_then(|chat| chat.session.as_ref()) {
             Some(session) if without_steps => session.rows_without_steps(),
             Some(session) => session.rows().to_vec(),
@@ -657,6 +662,7 @@ impl Client {
                 Some(outgoing.at_unix),
             )
         });
+        let base = rows.len();
         for (offset, (submission_id, text, attachments, at_unix)) in
             queued.chain(unsent).enumerate()
         {
@@ -668,6 +674,16 @@ impl Client {
                     submission_id,
                     text,
                     attachments,
+                },
+            });
+        }
+        if failed {
+            rows.push(Row {
+                id: RowId(u64::MAX - (rows.len() - base) as u64),
+                at_unix: None,
+                reactions: Vec::new(),
+                body: RowBody::Failed {
+                    text: ATTACH_FAILED.to_owned(),
                 },
             });
         }
@@ -726,6 +742,7 @@ impl Client {
             }
             for chat in &mut bot.chats {
                 chat.attach = Attach::Detached;
+                chat.attach_failures = 0;
                 for outgoing in &mut chat.outbox {
                     outgoing.sent = false;
                 }
@@ -910,16 +927,15 @@ impl Client {
         for bot in &self.bots {
             let mut attached_any = false;
             for chat in &bot.chats {
-                let want = chat.is_bot_chat
-                    || bot.selected_chat.as_deref() == Some(chat.id.as_str())
-                    || chat.session.is_some()
-                    || !chat.outbox.is_empty();
+                let want = chat.attach_failures < ATTACH_TRIES
+                    && (chat.is_bot_chat
+                        || bot.selected_chat.as_deref() == Some(chat.id.as_str())
+                        || chat.session.is_some()
+                        || !chat.outbox.is_empty());
                 if want {
                     targets.push((bot.profile.clone(), Some(chat.id.clone()), chat.is_bot_chat));
-                    if chat.is_bot_chat {
-                        attached_any = true;
-                    }
                 }
+                attached_any |= chat.is_bot_chat;
             }
             if !attached_any && (bot.bot_chat_id.is_some() || !bot.pending_bot_outbox.is_empty()) {
                 targets.push((bot.profile.clone(), bot.bot_chat_id.clone(), true));
@@ -1069,6 +1085,10 @@ impl Client {
                 if chat.session.take().is_some() {
                     let is_canonical = chat.is_bot_chat;
                     self.attach_chat(profile, Some(sid), is_canonical);
+                    return;
+                }
+                chat.attach_failures += 1;
+                if chat.attach_failures < ATTACH_TRIES {
                     return;
                 }
             }
@@ -1436,8 +1456,12 @@ impl Client {
         bot.selected_chat = bot.bot_chat_id.clone();
         if let Some(chat) = bot.bot_chat_mut() {
             chat.unread = false;
+            chat.attach_failures = 0;
         }
-        let target = bot.bot_chat_id.clone();
+        let target = bot
+            .bot_chat_id
+            .clone()
+            .or_else(|| bot.bot_chat().map(|chat| chat.id.clone()));
         self.selected = Some(profile.to_owned());
         self.attach_chat(profile, target.as_deref(), true);
     }
@@ -1479,6 +1503,17 @@ impl Client {
             bot.stored_listed.as_deref(),
         );
         bot.sync_summary_from_chats();
+        if self.selected.as_deref() != Some(profile) {
+            return;
+        }
+        let retry = self
+            .selected_bot()
+            .and_then(Bot::active_chat)
+            .filter(|chat| chat.attach_failures == 1)
+            .map(|chat| (chat.id.clone(), chat.is_bot_chat));
+        if let Some((sid, is_bot_chat)) = retry {
+            self.attach_chat(profile, Some(&sid), is_bot_chat);
+        }
     }
 
     fn create_chat(&mut self, profile: &str) {
@@ -1544,6 +1579,7 @@ impl Client {
         let was_unread = chat.unread;
         let is_bot_chat = chat.is_bot_chat;
         chat.unread = false;
+        chat.attach_failures = 0;
         bot.selected_chat = Some(session_id.to_owned());
         bot.unread = bot.chats.iter().any(|chat| chat.unread);
         self.selected = Some(profile.to_owned());
