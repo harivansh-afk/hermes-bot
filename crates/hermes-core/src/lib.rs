@@ -8,6 +8,7 @@ mod row;
 mod schedule;
 mod session;
 mod spoken;
+mod working;
 
 pub use client::{Client, Effect, Input, Tag};
 pub use partial::close_open_markdown;
@@ -22,3 +23,4 @@ pub use row::{
 };
 pub use schedule::schedule_words;
 pub use session::{Activity, Applied, Session};
+pub use working::{THINKING_PHRASE, working_phrase};

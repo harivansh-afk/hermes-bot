@@ -12,12 +12,12 @@ use crate::row::{
     Reaction, Row, RowBody, RowId, Step, SubagentStatus, ToolCall, ToolOutcome,
 };
 use crate::spoken::{Spoken, classify};
+use crate::working::{THINKING_PHRASE, working_phrase};
 
 const FAILED_STATUS: &str = "error";
 const FAILED_DISPLAY_KIND: &str = "failed_turn";
 const APPROVAL_KIND: &str = "approval";
 const ACTIVITY_DWELL_MS: i64 = 800;
-const THINKING_LABEL: &str = "Thinking";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Applied {
@@ -427,11 +427,10 @@ impl Session {
                 .find(|call| call.outcome == ToolOutcome::Running),
             _ => None,
         });
-        match running_tool {
-            Some(call) if !call.context.is_empty() => format!("{}: {}", call.name, call.context),
-            Some(call) => call.name.clone(),
-            None => THINKING_LABEL.to_owned(),
-        }
+        running_tool.map_or_else(
+            || THINKING_PHRASE.to_owned(),
+            |call| working_phrase(&call.name),
+        )
     }
 
     fn order(&mut self, envelope: &Envelope) -> Option<Applied> {

@@ -7,7 +7,7 @@ use gpui_kit::*;
 use hermes_cache::{SavedPrefs, SavedTheme};
 use hermes_core::{Activity, Attention, BotSummary, Client};
 use hermes_net::Command;
-use hermes_ui::{AccentMode, BotWindow, SendKey, ThemeMode, UserPrefs, WindowPrefs};
+use hermes_ui::{AccentMode, BotWindow, BusySend, SendKey, ThemeMode, UserPrefs, WindowPrefs};
 
 const APP_IDENTIFIER: &str = "sh.harivan.hermes-bot";
 const APP_NAME: &str = "Hermes";
@@ -80,6 +80,11 @@ pub(crate) fn saved_to_user_prefs(saved: SavedPrefs) -> UserPrefs {
         } else {
             SendKey::Enter
         },
+        busy_send: if saved.queue_while_busy {
+            BusySend::Queue
+        } else {
+            BusySend::Interrupt
+        },
         notifications: saved.notifications,
         notification_sound: saved.notification_sound,
     }
@@ -97,6 +102,7 @@ pub(crate) fn merge_saved_prefs(window: WindowPrefs, user: UserPrefs) -> SavedPr
         },
         accent_follows_bot: user.accent == AccentMode::Bot,
         send_with_cmd_enter: user.send_key == SendKey::CmdEnter,
+        queue_while_busy: user.busy_send == BusySend::Queue,
         notifications: user.notifications,
         notification_sound: user.notification_sound,
     }

@@ -46,6 +46,7 @@ pub struct SavedPrefs {
     pub theme: SavedTheme,
     pub accent_follows_bot: bool,
     pub send_with_cmd_enter: bool,
+    pub queue_while_busy: bool,
     pub notifications: bool,
     pub notification_sound: bool,
 }
@@ -59,6 +60,7 @@ impl Default for SavedPrefs {
             theme: SavedTheme::System,
             accent_follows_bot: true,
             send_with_cmd_enter: false,
+            queue_while_busy: false,
             notifications: true,
             notification_sound: true,
         }
@@ -124,6 +126,10 @@ impl Cache {
                 .get("send_with_cmd_enter")
                 .and_then(Value::as_bool)
                 .unwrap_or(defaults.send_with_cmd_enter),
+            queue_while_busy: value
+                .get("queue_while_busy")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.queue_while_busy),
             notifications: value
                 .get("notifications")
                 .and_then(Value::as_bool)
@@ -152,6 +158,7 @@ impl Cache {
             "theme": prefs.theme.as_str(),
             "accent_follows_bot": prefs.accent_follows_bot,
             "send_with_cmd_enter": prefs.send_with_cmd_enter,
+            "queue_while_busy": prefs.queue_while_busy,
             "notifications": prefs.notifications,
             "notification_sound": prefs.notification_sound,
         });

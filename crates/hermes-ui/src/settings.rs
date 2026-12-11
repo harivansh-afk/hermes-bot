@@ -60,11 +60,19 @@ pub enum SendKey {
     CmdEnter,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BusySend {
+    #[default]
+    Interrupt,
+    Queue,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UserPrefs {
     pub theme: ThemeMode,
     pub accent: AccentMode,
     pub send_key: SendKey,
+    pub busy_send: BusySend,
     pub notifications: bool,
     pub notification_sound: bool,
 }
@@ -75,6 +83,7 @@ impl Default for UserPrefs {
             theme: ThemeMode::System,
             accent: AccentMode::Bot,
             send_key: SendKey::Enter,
+            busy_send: BusySend::Interrupt,
             notifications: true,
             notification_sound: true,
         }
@@ -771,6 +780,33 @@ fn general_panel(prefs: UserPrefs, palette: Palette, on_prefs: UserPrefsHandler)
     })
     .collect();
 
+    let busy_buttons = [
+        ("settings-busy-interrupt", "Interrupt", BusySend::Interrupt),
+        ("settings-busy-queue", "Queue", BusySend::Queue),
+    ]
+    .into_iter()
+    .map(|(id, label, mode)| {
+        let on_prefs = on_prefs.clone();
+        segment_button(
+            id,
+            label,
+            prefs.busy_send == mode,
+            palette,
+            Rc::new(move |window, cx| {
+                on_prefs(
+                    UserPrefs {
+                        busy_send: mode,
+                        ..prefs
+                    },
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .into_any_element()
+    })
+    .collect();
+
     div()
         .id("settings-panel-general")
         .test_support()
@@ -797,12 +833,19 @@ fn general_panel(prefs: UserPrefs, palette: Palette, on_prefs: UserPrefsHandler)
         .child(section(
             "Input",
             palette,
-            card_box(palette).child(setting_row(
-                true,
-                "Send message with",
-                palette,
-                segmented_group(palette, send_buttons),
-            )),
+            card_box(palette)
+                .child(setting_row(
+                    true,
+                    "Send message with",
+                    palette,
+                    segmented_group(palette, send_buttons),
+                ))
+                .child(setting_row(
+                    false,
+                    "When the bot is working",
+                    palette,
+                    segmented_group(palette, busy_buttons),
+                )),
         ))
         .into_any_element()
 }
