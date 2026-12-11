@@ -48,9 +48,9 @@ use crate::settings::{
 };
 use crate::shortcuts::{
     CloseWindow, DismissOverlay, FocusComposer, NewBotAction, NewChatAction, NextBot, OpenPalette,
-    OpenSettings, OpenShortcuts, PreviousBot, ResetZoom, SearchBots, SelectBot1, SelectBot2,
-    SelectBot3, SelectBot4, SelectBot5, SelectBot6, SelectBot7, SelectBot8, SelectBot9,
-    ShortcutsSheet, ToggleDetails, ZoomIn, ZoomOut,
+    OpenSettings, OpenShortcuts, PageDown, PageUp, PreviousBot, ResetZoom, ScrollToBottom,
+    ScrollToTop, SearchBots, SelectBot1, SelectBot2, SelectBot3, SelectBot4, SelectBot5,
+    SelectBot6, SelectBot7, SelectBot8, SelectBot9, ShortcutsSheet, ToggleDetails, ZoomIn, ZoomOut,
 };
 use crate::sidebar::{
     BoundsHandler, ClickHandler, DraggedBot, DropTarget, InlineRename, InlineRenameTarget,
@@ -2662,6 +2662,20 @@ impl Render for BotWindow {
             }))
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| {
                 window.remove_window();
+            }))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| {
+                this.transcript
+                    .update(cx, |transcript, cx| transcript.scroll_pages(-1.0, cx));
+            }))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| {
+                this.transcript
+                    .update(cx, |transcript, cx| transcript.scroll_pages(1.0, cx));
+            }))
+            .on_action(cx.listener(|this, _: &ScrollToTop, _, cx| {
+                this.transcript.update(cx, Transcript::scroll_to_top);
+            }))
+            .on_action(cx.listener(|this, _: &ScrollToBottom, _, cx| {
+                this.transcript.update(cx, Transcript::scroll_to_bottom);
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if event.pressed_button == Some(MouseButton::Left) {

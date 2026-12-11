@@ -525,6 +525,7 @@ pub const TRANSCRIPT_END_GAP: f32 = 16.0;
 pub const TRANSCRIPT_TOP_FADE: f32 = 60.0;
 pub const TRANSCRIPT_SAME_SENDER_GAP: f32 = 4.0;
 pub const TRANSCRIPT_OVERDRAW: f32 = 200.0;
+pub const TRANSCRIPT_PAGE_OVERLAP: f32 = 40.0;
 pub const MARKDOWN_HEADINGS: [(f32, f32); 3] = [(17.0, 24.0), (15.0, 22.0), (14.0, 20.0)];
 pub const MARKDOWN_PARAGRAPH_GAP_REMS: f32 = 0.625;
 
