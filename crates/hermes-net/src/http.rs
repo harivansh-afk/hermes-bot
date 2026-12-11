@@ -137,9 +137,23 @@ impl HttpClient {
         decode_http_json(&body).map_err(|_| HttpError::Malformed)
     }
 
+    pub async fn delete_profile(&self, name: &str) -> Result<(), HttpError> {
+        let req_path = build_request_target(&["api", "profiles", name], &[])?;
+        let _ = self.request_bytes("DELETE", &req_path).await?;
+        Ok(())
+    }
+
     async fn get_bytes(&self, request_target: &str) -> Result<Vec<u8>, HttpError> {
+        self.request_bytes("GET", request_target).await
+    }
+
+    async fn request_bytes(
+        &self,
+        method: &str,
+        request_target: &str,
+    ) -> Result<Vec<u8>, HttpError> {
         let target = parse_target(&self.endpoint)?;
-        let req_fut = self.perform_get(&target, request_target).fuse();
+        let req_fut = self.perform_request(method, &target, request_target).fuse();
         let timer = Timer::after(self.timeout).fuse();
         pin_mut!(req_fut, timer);
         select_biased! {
@@ -148,13 +162,15 @@ impl HttpClient {
         }
     }
 
-    async fn perform_get(
+    async fn perform_request(
         &self,
+        method: &str,
         target: &Target,
         request_target: &str,
     ) -> Result<Vec<u8>, HttpError> {
         let mut transport = Transport::connect(target).await?;
-        let request = format_get_request(request_target, &target.host_header, &target.token)?;
+        let request =
+            format_http_request(method, request_target, &target.host_header, &target.token)?;
         transport.write_all(request.as_bytes()).await?;
         let mut reader = BufferedReader::new(&mut transport);
         let head = read_head(&mut reader).await?;
@@ -232,16 +248,17 @@ fn build_request_target(segments: &[&str], query: &[(&str, &str)]) -> Result<Str
     Ok(url[url::Position::BeforePath..].to_owned())
 }
 
-fn format_get_request(
+fn format_http_request(
+    method: &str,
     request_target: &str,
     host_header: &str,
     token: &str,
 ) -> Result<String, HttpError> {
-    if has_crlf(request_target) || has_crlf(host_header) || has_crlf(token) {
+    if has_crlf(method) || has_crlf(request_target) || has_crlf(host_header) || has_crlf(token) {
         return Err(HttpError::Malformed);
     }
     Ok(format!(
-        "GET {request_target} HTTP/1.1\r\n\
+        "{method} {request_target} HTTP/1.1\r\n\
          Host: {host_header}\r\n\
          {SESSION_TOKEN_HEADER}: {token}\r\n\
          Accept: application/json\r\n\
@@ -876,5 +893,19 @@ mod tests {
         );
         let sent = block_on(req_rx.recv()).unwrap();
         assert!(sent.starts_with("GET /api/config HTTP/1.1\r\n"));
+    }
+
+    #[test]
+    fn delete_profile_sends_delete_with_token_header() {
+        let (port, req_rx) = spawn_single_response_server(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}".to_vec(),
+        );
+        let client = HttpClient::new(
+            Endpoint::new(&format!("http://127.0.0.1:{port}"), "del-secret".to_owned()).unwrap(),
+        );
+        assert_eq!(block_on(client.delete_profile("helper")), Ok(()));
+        let req = block_on(req_rx.recv()).unwrap();
+        assert!(req.starts_with("DELETE /api/profiles/helper HTTP/1.1\r\n"));
+        assert!(req.contains("X-Hermes-Session-Token: del-secret\r\n"));
     }
 }

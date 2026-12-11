@@ -17,7 +17,9 @@ use crate::wire_palette::{self, PaletteWire};
 
 use crate::wire_chrome::{self, UnreadTracker};
 
-use crate::wire_details::{self, DetailsEvent};
+use crate::wire_details::{self, HttpEvent, HttpRequest};
+
+use crate::wire_sidebar::{self, SidebarEvent, SidebarWiring};
 
 const COMMAND_CAPACITY: usize = 256;
 const OUTPUT_CAPACITY: usize = 1024;
@@ -95,6 +97,8 @@ struct Shell {
     unread: UnreadTracker,
     palette: PaletteWire,
     details_profile: Rc<RefCell<Option<String>>>,
+    http_requests: Sender<HttpRequest>,
+    sidebar: SidebarWiring,
 }
 
 pub fn ask(setup: Setup, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
@@ -167,13 +171,12 @@ fn show(
             }
         })
         .detach();
-    let details = wire_details::spawn_worker(endpoint_rx, cx);
+    let (ask, asked) = bounded::<Input>(COMMAND_CAPACITY);
+    let http = wire_details::spawn_worker(endpoint_rx, ask.clone(), cx);
     let initial_drafts = cache.as_ref().map(Cache::drafts).unwrap_or_default();
 
     let saved_prefs = cache.as_ref().and_then(Cache::prefs).unwrap_or_default();
     let prefs = wire_palette::saved_to_window_prefs(saved_prefs);
-    let palette_wire = PaletteWire::new(client.selected().map(str::to_owned));
-    let selected_slot = palette_wire.selected_slot();
     let state = WindowState {
         bots: client.bots(),
         selected: client.selected().map(str::to_owned),
@@ -190,14 +193,15 @@ fn show(
         .background_executor()
         .spawn(write(cache.clone(), pending));
     let (sign_out, signed_out) = bounded::<()>(1);
-    let (ask, asked) = bounded::<Input>(COMMAND_CAPACITY);
+    let (sidebar_tx, sidebar_rx) = bounded::<SidebarEvent>(COMMAND_CAPACITY);
     let opening = gpui_kit::open_window(window_options(), cx, {
         let ask = ask.clone();
         let pref_saves = saves.clone();
         let wire_commands = commands.clone();
         let draft_saves = saves.clone();
-        let details_reqs = details.requests.clone();
-        let details_profile = details.active_profile.clone();
+        let http_requests = http.requests.clone();
+        let details_profile = http.active_profile.clone();
+        let sidebar_tx = sidebar_tx.clone();
         move |window, cx| {
             cx.new(|cx| {
                 let send = ask.clone();
@@ -217,8 +221,6 @@ fn show(
                     &mut view,
                     wire_palette::WirePaletteSpec {
                         initial: saved_prefs,
-                        selected: selected_slot,
-                        ask: &ask,
                         commands: &wire_commands,
                         on_save_prefs: save_cb,
                     },
@@ -229,13 +231,14 @@ fn show(
                 wire_details::wire(
                     &mut view,
                     &ask,
-                    &details_reqs,
+                    &http_requests,
                     &details_profile,
                     move |drafts| {
                         let _ = draft_saves.try_send(Save::Drafts(drafts));
                     },
                     cx,
                 );
+                wire_sidebar::wire(&mut view, &ask, &sidebar_tx, &http_requests);
                 view
             })
         }
@@ -265,10 +268,20 @@ fn show(
             saved,
             busy: false,
             unread: UnreadTracker::default(),
-            palette: palette_wire,
-            details_profile: details.active_profile,
+            palette: PaletteWire::default(),
+            details_profile: http.active_profile,
+            http_requests: http.requests,
+            sidebar: SidebarWiring::default(),
         });
-        run(&shell, outputs, asked, signed_out, details.events, cx);
+        run(
+            &shell,
+            outputs,
+            asked,
+            signed_out,
+            http.events,
+            sidebar_rx,
+            cx,
+        );
         Ok(handle)
     })
 }
@@ -356,7 +369,8 @@ fn run(
     outputs: Receiver<Output>,
     asked: Receiver<Input>,
     signed_out: Receiver<()>,
-    details_events: Receiver<DetailsEvent>,
+    http_events: Receiver<HttpEvent>,
+    sidebar_events: Receiver<SidebarEvent>,
     cx: &mut AsyncApp,
 ) {
     cx.spawn({
@@ -389,8 +403,21 @@ fn run(
     cx.spawn({
         let shell = shell.clone();
         async move |cx| {
-            while let Ok(event) = details_events.recv().await {
-                shell.update(cx, |shell, cx| shell.details_event(event, cx));
+            while let Ok(event) = http_events.recv().await {
+                shell.update(cx, |shell, cx| shell.http_event(event, cx));
+            }
+        }
+    })
+    .detach();
+    cx.spawn({
+        let shell = shell.clone();
+        async move |cx| {
+            while let Ok(event) = sidebar_events.recv().await {
+                shell.update(cx, |shell, _| {
+                    shell
+                        .sidebar
+                        .handle_event(event, &shell.client, &shell.http_requests);
+                });
             }
         }
     })
@@ -487,18 +514,26 @@ impl Shell {
         let was_busy = self.busy;
         self.busy = bots.iter().any(|bot| bot.activity != Activity::Idle);
         let selected = self.client.selected().map(str::to_owned);
+        let chats = selected
+            .as_deref()
+            .map(|profile| self.client.chats(profile))
+            .unwrap_or_default();
+        let selected_chat = self.client.selected_chat().map(str::to_owned);
+        self.sidebar.on_present(&self.client, &self.asks);
         let view = self.view.clone();
         let _ = cx.update_window(self.window, |_, window, cx| {
             view.update(cx, |view, cx| {
                 view.set_bots(&bots, cx);
                 view.set_selected(selected, window, cx);
+                view.set_chats(&chats, cx);
+                view.set_selected_chat(selected_chat, window, cx);
                 view.set_rows(&rows, cx);
                 view.set_link(link, window, cx);
                 view.set_routines(self.client.routines(), cx);
                 view.set_plugins(self.client.plugins(), cx);
                 view.set_creation(self.client.creation(), window, cx);
                 wire_chrome::present_chrome(&self.client, &mut self.unread, &rows, view, cx);
-                wire_details::present(&self.client, &self.details_profile, view, window, cx);
+                wire_details::present(&self.client, &self.details_profile, view, cx);
             });
         });
         self.palette
@@ -520,7 +555,7 @@ impl Shell {
         let _ = self.saves.try_send(Save::State(roster, chats));
     }
 
-    fn details_event(&mut self, event: DetailsEvent, cx: &mut Context<Self>) {
+    fn http_event(&mut self, event: HttpEvent, cx: &mut Context<Self>) {
         let view = self.view.clone();
         let _ = cx.update_window(self.window, |_, _, cx| {
             view.update(cx, |view, cx| {

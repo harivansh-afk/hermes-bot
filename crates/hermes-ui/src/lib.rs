@@ -1,8 +1,10 @@
 mod avatar;
+mod avatar_editor;
 mod blocks;
 mod cards;
 mod composer;
 mod connect;
+mod context_menu;
 mod form;
 mod header;
 mod icon;
@@ -32,19 +34,22 @@ pub use composer::{
 };
 pub use connect::{ConnectHandler, ConnectView};
 pub use icon::Assets;
-pub use inspector::{DetailsTab, RenameBotHandler, SkillItem, SkillSource, StringHandler};
+pub use inspector::{DetailsTab, SkillItem, SkillSource, StringHandler};
 pub use model_menu::PickModelHandler;
 pub use motion::WindowPrefs;
-pub use new_bot::CreateBotHandler;
+pub use new_bot::{CreateBotHandler, CreateBotWithLookHandler};
 pub use palette::{FuzzyMatch, PaletteAction, fuzzy_match};
 pub use routine_dialog::{RoutineActionHandler, RoutineRunItem};
 pub use settings::{AccentMode, SendKey, SettingsTab, ThemeMode, UserPrefs, UserPrefsHandler};
-pub use sidebar::{ClickHandler, SelectBotHandler};
+pub use sidebar::{
+    BotLook, BotProfileHandler, ClickHandler, CreateChatHandler, DeleteChatHandler,
+    MarkBotUnreadHandler, MarkChatUnreadHandler, MessageSearchHandler, MessageSearchHit,
+    MoveBotSectionHandler, PinBotHandler, PinChatHandler, RenameBotHandler, RenameChatHandler,
+    SaveLookHandler, SelectBotHandler, SelectChatHandler, SidebarActions, UnpinBotHandler,
+};
 pub use tokens::{Appearance, Palette};
 pub use transcript::{AnswerHandler, ReactHandler, ReplyHandler, Transcript};
-pub use window::{
-    BotWindow, DraftsHandler, PrefsHandler, SelectChatHandler, ToggleSidebar, WindowState,
-};
+pub use window::{BotWindow, DraftsHandler, PrefsHandler, ToggleSidebar, WindowState};
 
 pub struct Shell;
 

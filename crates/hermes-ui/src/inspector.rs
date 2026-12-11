@@ -24,7 +24,6 @@ const EMPTY_LIBRARY: &str = "Files and images from this chat show up here.";
 const PAUSED: &str = "Paused";
 
 pub type StringHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
-pub type RenameBotHandler = Rc<dyn Fn(&str, String, &mut Window, &mut App)>;
 pub(crate) type TabHandler = Rc<dyn Fn(DetailsTab, &mut Window, &mut App)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -9,20 +9,31 @@ use gpui_kit::*;
 use hermes_core::{Client, Input};
 use hermes_net::{Endpoint, HttpClient};
 use hermes_proto::{RoutineRun, SkillProvenance, SkillRow};
-use hermes_ui::{BotWindow, RoutineRunItem, SkillItem, SkillSource};
+use hermes_ui::{BotWindow, MessageSearchHit, RoutineRunItem, SkillItem, SkillSource};
 
 const REQUEST_CAPACITY: usize = 64;
 const EVENT_CAPACITY: usize = 64;
 const ROUTINE_RUNS_LIMIT: u32 = 10;
 const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-pub(crate) enum DetailsRequest {
+pub(crate) enum HttpRequest {
     Skills(String),
-    SkillContent { profile: String, name: String },
-    RoutineRuns { profile: String, job_id: String },
+    SkillContent {
+        profile: String,
+        name: String,
+    },
+    RoutineRuns {
+        profile: String,
+        job_id: String,
+    },
+    SearchMessages {
+        profiles: Vec<String>,
+        query: String,
+    },
+    DeleteProfile(String),
 }
 
-pub(crate) enum DetailsEvent {
+pub(crate) enum HttpEvent {
     ModelAliases(BTreeMap<String, (String, String)>),
     Skills {
         profile: String,
@@ -36,15 +47,20 @@ pub(crate) enum DetailsEvent {
         job_id: String,
         runs: Vec<RoutineRunItem>,
     },
+    MessageHits(Vec<MessageSearchHit>),
 }
 
-pub(crate) struct DetailsBridge {
-    pub requests: Sender<DetailsRequest>,
-    pub events: Receiver<DetailsEvent>,
+pub(crate) struct HttpBridge {
+    pub requests: Sender<HttpRequest>,
+    pub events: Receiver<HttpEvent>,
     pub active_profile: Rc<RefCell<Option<String>>>,
 }
 
-pub(crate) fn spawn_worker(endpoint_rx: Receiver<Endpoint>, cx: &App) -> DetailsBridge {
+pub(crate) fn spawn_worker(
+    endpoint_rx: Receiver<Endpoint>,
+    ask: Sender<Input>,
+    cx: &App,
+) -> HttpBridge {
     let (requests, request_rx) = bounded(REQUEST_CAPACITY);
     let (event_tx, events) = bounded(EVENT_CAPACITY);
     let bg = cx.background_executor().clone();
@@ -60,55 +76,74 @@ pub(crate) fn spawn_worker(endpoint_rx: Receiver<Endpoint>, cx: &App) -> Details
                 if let Ok(config) = alias_http.config_model_aliases().await {
                     let map = config.into_map();
                     if !map.is_empty() {
-                        let _ = alias_tx.send(DetailsEvent::ModelAliases(map)).await;
+                        let _ = alias_tx.send(HttpEvent::ModelAliases(map)).await;
                     }
                 }
             })
             .detach();
 
+            let mut search = None;
             while let Ok(req) = request_rx.recv().await {
-                let http = http.clone();
-                let tx = event_tx.clone();
-                bg.spawn(async move {
-                    handle_request(http, req, tx).await;
-                })
-                .detach();
+                let is_search = matches!(req, HttpRequest::SearchMessages { .. });
+                let task = bg.spawn(handle_request(
+                    http.clone(),
+                    req,
+                    event_tx.clone(),
+                    ask.clone(),
+                ));
+                if is_search {
+                    search.replace(task);
+                } else {
+                    task.detach();
+                }
             }
         })
         .detach();
-    DetailsBridge {
+    HttpBridge {
         requests,
         events,
         active_profile: Rc::new(RefCell::new(None)),
     }
 }
 
-async fn handle_request(http: HttpClient, req: DetailsRequest, tx: Sender<DetailsEvent>) {
+async fn handle_request(
+    http: HttpClient,
+    req: HttpRequest,
+    tx: Sender<HttpEvent>,
+    ask: Sender<Input>,
+) {
     match req {
-        DetailsRequest::Skills(profile) => {
+        HttpRequest::Skills(profile) => {
             if let Ok(list) = http.skills(&profile).await {
                 let items = list.skills.into_iter().map(convert_skill).collect();
-                let _ = tx.send(DetailsEvent::Skills { profile, items }).await;
+                let _ = tx.send(HttpEvent::Skills { profile, items }).await;
             }
         }
-        DetailsRequest::SkillContent { profile, name } => {
+        HttpRequest::SkillContent { profile, name } => {
             if let Ok(content) = http.skill_content(&profile, &name).await {
                 let _ = tx
-                    .send(DetailsEvent::SkillContent {
+                    .send(HttpEvent::SkillContent {
                         name: content.name,
                         content: content.content,
                     })
                     .await;
             }
         }
-        DetailsRequest::RoutineRuns { profile, job_id } => {
+        HttpRequest::RoutineRuns { profile, job_id } => {
             if let Ok(reply) = http
                 .routine_runs(&profile, &job_id, ROUTINE_RUNS_LIMIT)
                 .await
             {
                 let runs = reply.runs.into_iter().map(convert_run).collect();
-                let _ = tx.send(DetailsEvent::RoutineRuns { job_id, runs }).await;
+                let _ = tx.send(HttpEvent::RoutineRuns { job_id, runs }).await;
             }
+        }
+        HttpRequest::SearchMessages { profiles, query } => {
+            let hits = crate::wire_sidebar::search_messages(&http, profiles, &query).await;
+            let _ = tx.send(HttpEvent::MessageHits(hits)).await;
+        }
+        HttpRequest::DeleteProfile(profile) => {
+            crate::wire_sidebar::delete_profile(&http, &profile, &ask).await;
         }
     }
 }
@@ -116,7 +151,7 @@ async fn handle_request(http: HttpClient, req: DetailsRequest, tx: Sender<Detail
 pub(crate) fn wire(
     view: &mut BotWindow,
     ask: &Sender<Input>,
-    requests: &Sender<DetailsRequest>,
+    requests: &Sender<HttpRequest>,
     active_profile: &Rc<RefCell<Option<String>>>,
     on_save_drafts: impl Fn(BTreeMap<String, String>) + 'static,
     cx: &mut Context<BotWindow>,
@@ -213,7 +248,7 @@ fn wire_composer(
 fn wire_details_panel(
     view: &mut BotWindow,
     ask: &Sender<Input>,
-    requests: &Sender<DetailsRequest>,
+    requests: &Sender<HttpRequest>,
     active_profile: &Rc<RefCell<Option<String>>>,
     cx: &mut Context<BotWindow>,
 ) {
@@ -224,7 +259,7 @@ fn wire_details_panel(
         let _ = inspect_ask.try_send(Input::Inspect);
         let _ = inspect_ask.try_send(Input::ListMcpServers);
         if let Some(profile) = inspect_profile.borrow().clone() {
-            let _ = inspect_reqs.try_send(DetailsRequest::Skills(profile));
+            let _ = inspect_reqs.try_send(HttpRequest::Skills(profile));
         }
     }));
 
@@ -256,19 +291,11 @@ fn wire_details_panel(
         });
     }));
 
-    let rename = ask.clone();
-    view.set_on_rename_bot(Rc::new(move |profile, display_name, _, _| {
-        let _ = rename.try_send(Input::RenameBot {
-            profile: profile.to_owned(),
-            display_name,
-        });
-    }));
-
     let runs_reqs = requests.clone();
     let runs_profile = active_profile.clone();
     view.set_on_load_routine_runs(Rc::new(move |job_id, _, _| {
         if let Some(profile) = runs_profile.borrow().clone() {
-            let _ = runs_reqs.try_send(DetailsRequest::RoutineRuns {
+            let _ = runs_reqs.try_send(HttpRequest::RoutineRuns {
                 profile,
                 job_id: job_id.to_owned(),
             });
@@ -279,7 +306,7 @@ fn wire_details_panel(
     let skill_profile = active_profile.clone();
     view.set_on_load_skill_content(Rc::new(move |name, _, _| {
         if let Some(profile) = skill_profile.borrow().clone() {
-            let _ = skill_reqs.try_send(DetailsRequest::SkillContent {
+            let _ = skill_reqs.try_send(HttpRequest::SkillContent {
                 profile,
                 name: name.to_owned(),
             });
@@ -302,11 +329,9 @@ pub(crate) fn present(
     client: &Client,
     active_profile: &Rc<RefCell<Option<String>>>,
     view: &mut BotWindow,
-    window: &mut Window,
     cx: &mut Context<BotWindow>,
 ) {
     *active_profile.borrow_mut() = client.selected().map(str::to_owned);
-    view.set_selected_chat(client.selected_chat().map(str::to_owned), window, cx);
     view.set_models(client.models(), cx);
     view.set_selected_model(client.selected_model().map(str::to_owned), cx);
     view.set_pending_model(client.pending_model().map(str::to_owned), cx);
@@ -321,24 +346,25 @@ pub(crate) fn present(
 }
 
 pub(crate) fn apply_event(
-    event: DetailsEvent,
+    event: HttpEvent,
     client: &mut Client,
     view: &mut BotWindow,
     cx: &mut Context<BotWindow>,
 ) {
     match event {
-        DetailsEvent::ModelAliases(map) => client.set_model_aliases(map),
-        DetailsEvent::Skills { profile, items } => {
+        HttpEvent::ModelAliases(map) => client.set_model_aliases(map),
+        HttpEvent::Skills { profile, items } => {
             if client.selected() == Some(profile.as_str()) {
                 view.set_skills(Some(&items), cx);
             }
         }
-        DetailsEvent::SkillContent { name, content } => {
+        HttpEvent::SkillContent { name, content } => {
             view.set_skill_content(name, content, cx);
         }
-        DetailsEvent::RoutineRuns { job_id, runs } => {
+        HttpEvent::RoutineRuns { job_id, runs } => {
             view.set_routine_runs(job_id, runs, cx);
         }
+        HttpEvent::MessageHits(hits) => view.set_message_search_results(hits, cx),
     }
 }
 

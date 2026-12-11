@@ -5,7 +5,7 @@ use std::rc::Rc;
 use async_channel::Sender;
 use gpui_kit::*;
 use hermes_cache::{SavedPrefs, SavedTheme};
-use hermes_core::{Activity, Attention, BotSummary, Client, Input};
+use hermes_core::{Activity, Attention, BotSummary, Client};
 use hermes_net::Command;
 use hermes_ui::{AccentMode, BotWindow, SendKey, ThemeMode, UserPrefs, WindowPrefs};
 
@@ -104,8 +104,6 @@ pub(crate) fn merge_saved_prefs(window: WindowPrefs, user: UserPrefs) -> SavedPr
 
 pub(crate) struct WirePaletteSpec<'a> {
     pub initial: SavedPrefs,
-    pub selected: Rc<std::cell::RefCell<Option<String>>>,
-    pub ask: &'a Sender<Input>,
     pub commands: &'a Sender<Command>,
     pub on_save_prefs: Rc<dyn Fn(SavedPrefs)>,
 }
@@ -137,25 +135,6 @@ pub(crate) fn wire_view(
     let reconnect_commands = spec.commands.clone();
     view.set_on_reconnect(Rc::new(move |_, _| {
         let _ = reconnect_commands.try_send(Command::Reconnect);
-    }));
-
-    let new_chat_sel = spec.selected.clone();
-    let new_chat_ask = spec.ask.clone();
-    view.set_on_new_chat(Rc::new(move |_, _| {
-        if let Some(profile) = new_chat_sel.borrow().clone() {
-            let _ = new_chat_ask.try_send(Input::CreateChat { profile });
-        }
-    }));
-
-    let select_chat_ask = spec.ask.clone();
-    let select_chat_sel = spec.selected;
-    view.set_on_select_chat(Rc::new(move |session_id, _, _| {
-        if let Some(profile) = select_chat_sel.borrow().clone() {
-            let _ = select_chat_ask.try_send(Input::SelectChat {
-                profile,
-                session_id: session_id.to_owned(),
-            });
-        }
     }));
 }
 
@@ -194,23 +173,9 @@ pub(crate) struct PaletteWire {
     prev: BTreeMap<String, BotSnapshot>,
     seeded: bool,
     last_badge: usize,
-    selected_profile: Rc<std::cell::RefCell<Option<String>>>,
 }
 
 impl PaletteWire {
-    pub(crate) fn new(selected: Option<String>) -> Self {
-        Self {
-            prev: BTreeMap::new(),
-            seeded: false,
-            last_badge: 0,
-            selected_profile: Rc::new(std::cell::RefCell::new(selected)),
-        }
-    }
-
-    pub(crate) fn selected_slot(&self) -> Rc<std::cell::RefCell<Option<String>>> {
-        self.selected_profile.clone()
-    }
-
     pub(crate) fn sync(
         &mut self,
         client: &Client,
@@ -219,13 +184,6 @@ impl PaletteWire {
         window_handle: AnyWindowHandle,
         cx: &mut App,
     ) {
-        let selected = client.selected().map(str::to_owned);
-        *self.selected_profile.borrow_mut() = selected.clone();
-        let chats = selected
-            .as_deref()
-            .map(|profile| client.chats(profile))
-            .unwrap_or_default();
-        let selected_chat = client.selected_chat().map(str::to_owned);
         let version = client.server_version().map(str::to_owned);
         let badge = badge_count(bots);
 
@@ -235,7 +193,6 @@ impl PaletteWire {
 
         let _ = cx.update_window(window_handle, |_, window, cx| {
             view.update(cx, |view, cx| {
-                view.set_chats(&chats, selected_chat, cx);
                 view.set_server_version(version.as_deref(), cx);
             });
             let prefs = view.read(cx).user_prefs();
@@ -452,7 +409,7 @@ mod tests {
         });
         let handle: AnyWindowHandle = vcx.window_handle();
         let client = Client::new(1);
-        let mut wire = PaletteWire::new(Some("alpha".to_owned()));
+        let mut wire = PaletteWire::default();
 
         vcx.update(|window, _| window.activate_window());
         cx.update(|cx| wire.sync(&client, &bots_running, &view, handle, cx));

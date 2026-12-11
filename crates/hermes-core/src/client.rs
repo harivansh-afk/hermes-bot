@@ -160,6 +160,11 @@ pub enum Input {
     },
     ListMcpServers,
     ListCommands,
+    MarkBotUnread {
+        profile: String,
+        unread: bool,
+    },
+    RefreshProfiles,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -599,6 +604,8 @@ impl Client {
             Input::DetachAttachment { path } => self.detach_attachment(&path),
             Input::ListMcpServers => self.list_mcp_servers(),
             Input::ListCommands => self.list_commands(),
+            Input::MarkBotUnread { profile, unread } => self.mark_bot_unread(&profile, unread),
+            Input::RefreshProfiles => self.refresh_profiles(),
             _ => {}
         }
     }
@@ -1033,6 +1040,9 @@ impl Client {
                     rebuilt.draft_attachments = std::mem::take(&mut existing.draft_attachments);
                     rebuilt.pinned = existing.pinned;
                     rebuilt.unread = existing.unread;
+                    if rebuilt.source.is_empty() {
+                        rebuilt.source = std::mem::take(&mut existing.source);
+                    }
                     *existing = rebuilt;
                 } else {
                     if is_canonical {
@@ -1512,6 +1522,22 @@ impl Client {
         let Some(bot) = self.bot_mut(profile) else {
             return;
         };
+        if !bot.chats.iter().any(|chat| chat.id == session_id) {
+            let is_bot_chat = bot.bot_chat_id.as_deref() == Some(session_id);
+            let title = if is_bot_chat {
+                CHAT_TITLE.to_owned()
+            } else {
+                String::new()
+            };
+            bot.chats.push(BotChat::from_id(
+                session_id.to_owned(),
+                title,
+                is_bot_chat,
+                bot.model.clone(),
+                String::new(),
+                None,
+            ));
+        }
         let Some(chat) = bot.chats.iter_mut().find(|chat| chat.id == session_id) else {
             return;
         };
@@ -1584,6 +1610,30 @@ impl Client {
                 false,
                 false,
             );
+        }
+    }
+
+    fn mark_bot_unread(&mut self, profile: &str, unread: bool) {
+        let bot_chat_id = {
+            let Some(bot) = self.bot_mut(profile) else {
+                return;
+            };
+            bot.unread = unread;
+            if !unread {
+                for chat in &mut bot.chats {
+                    chat.unread = false;
+                }
+            }
+            bot.bot_chat_id.clone()
+        };
+        if let Some(sid) = bot_chat_id {
+            self.mark_chat_unread(profile, &sid, unread);
+        }
+    }
+
+    fn refresh_profiles(&mut self) {
+        if self.link == Link::Online {
+            self.call(Purpose::Profiles, Call::ProfilesList);
         }
     }
 

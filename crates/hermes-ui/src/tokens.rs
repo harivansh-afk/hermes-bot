@@ -925,3 +925,41 @@ pub const SHIMMER_PERIOD_S: f32 = 1.6;
 pub const SHIMMER_MIN_OPACITY: f32 = 0.55;
 pub const CARD_TOGGLE_PAD_X: f32 = 6.0;
 pub const CARD_TOGGLE_PAD_Y: f32 = 4.0;
+
+pub const CHAT_SUBROW_INDENT: f32 = 24.0;
+pub const CHAT_SUBROW_HEIGHT: f32 = 30.0;
+pub const CHAT_SUBROW_PAD_X: f32 = 8.0;
+pub const CHAT_SUBROW_GAP: f32 = 6.0;
+pub const CHAT_DOT_SIZE: f32 = 7.0;
+pub const CHAT_PIN_ICON_SIZE: f32 = 12.0;
+
+pub const MENU_MIN_WIDTH: f32 = 200.0;
+pub const MENU_SUBMENU_MIN_WIDTH: f32 = 180.0;
+pub const MENU_ROW_PAD_X: f32 = 10.0;
+pub const MENU_ROW_GAP: f32 = 8.0;
+pub const MENU_ICON_SIZE: f32 = 15.0;
+pub const MENU_SEPARATOR_MARGIN_Y: f32 = 4.0;
+pub const MENU_VIEWPORT_MARGIN: f32 = 8.0;
+
+pub const RAIL_POPOVER_WIDTH: f32 = 224.0;
+pub const RAIL_POPOVER_OFFSET_X: f32 = 8.0;
+pub const RAIL_POPOVER_PAD: f32 = 8.0;
+
+pub const DROP_INDICATOR_HEIGHT: f32 = 2.0;
+pub const PIN_DROP_ZONE_HEIGHT: f32 = 52.0;
+pub const SECTION_CHEVRON_SIZE: f32 = 12.0;
+pub const SECTION_HEADER_GAP: f32 = 4.0;
+
+pub const NEW_BOT_PREVIEW_SIZE: f32 = 88.0;
+pub const AVATAR_EDITOR_PREVIEW_SIZE: f32 = 108.0;
+pub const PICKER_SHAPE_CELL: f32 = 40.0;
+pub const PICKER_SHAPE_AVATAR: f32 = 28.0;
+pub const PICKER_SHAPE_GAP: f32 = 6.0;
+pub const PICKER_COLOR_SWATCH: f32 = 28.0;
+pub const PICKER_COLOR_INNER: f32 = 22.0;
+pub const PICKER_COLOR_GAP: f32 = 8.0;
+pub const PICKER_RING_WIDTH: f32 = 1.5;
+pub const DIALOG_HEADER_HEIGHT: f32 = 44.0;
+pub const DIALOG_PAD_X: f32 = 20.0;
+pub const DIALOG_PAD_Y: f32 = 14.0;
+pub const DIALOG_CLOSE_SIZE: f32 = 28.0;
