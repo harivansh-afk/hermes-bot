@@ -2773,6 +2773,7 @@ impl Bot {
             look_shape: self.meta.shape.clone(),
             look_color: self.meta.color.clone(),
             hidden: self.meta.hidden,
+            bot_chat_id: self.bot_chat_id.clone(),
         }
     }
 

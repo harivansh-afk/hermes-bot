@@ -345,6 +345,7 @@ mod tests {
             look_shape: String::new(),
             look_color: String::new(),
             hidden: false,
+            bot_chat_id: None,
         }
     }
 
