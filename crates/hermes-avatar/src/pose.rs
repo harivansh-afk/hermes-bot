@@ -1,10 +1,9 @@
 use std::f32::consts::PI;
 
 use crate::motion::{
-    MotionFrame, PokeDelta, is_idle_between_blinks, next_blink_in, sample_motion, sample_poke,
-    still_motion,
+    BLINK_SECS, MotionFrame, PokeDelta, is_static, next_event_in, sample_motion, sample_poke,
 };
-use crate::shape::base_shape;
+use crate::shape::{ShapeSpec, shape_spec};
 use crate::spring::{CriticallyDampedSpring, GazeTracker, normalize_pointer_offset};
 use crate::types::{Cubic, Eye, EyeExpression, Identity, Outline, Poke, Pose, State, Vec2};
 
@@ -13,13 +12,22 @@ pub const MAX_YAW_DEG: f32 = 26.0;
 pub const MAX_EYE_SHIFT_X: f32 = 0.07;
 pub const MAX_EYE_SHIFT_Y: f32 = 0.055;
 
-const CENTER: f32 = 0.5;
-const EYE_RX: f32 = 0.064;
-const EYE_RY: f32 = 0.104;
-const EYE_HALF_SPACING: f32 = 0.100;
-const PERSPECTIVE_GAIN: f32 = 1.6;
+const CENTER: Vec2 = Vec2::new(0.5, 0.5);
+const REST_YAW_DEG: f32 = 16.0;
+const REST_PITCH_DEG: f32 = 10.0;
+const FACING_EYE_RX: f32 = 1.16;
+const FACING_EYE_RY: f32 = 1.08;
+const EYE_RX: f32 = 0.0545;
+const EYE_RY: f32 = 0.134;
+const EYE_HALF_GAP: f32 = 0.135;
+const EYE_GAP_SPREAD: f32 = 0.18;
+const REST_SLANT: f32 = -0.16;
+const LOOK_LIMIT: f32 = 0.34;
+const ATTEND_GAZE_KEEP: f32 = 0.25;
 const PERSPECTIVE_FOCAL: f32 = 3.15;
+const JACOBIAN_STEP: f32 = 1e-3;
 const SAD_TILT_RAD: f32 = 28.0 * PI / 180.0;
+const SWAP_SECS: f32 = 2.0 * BLINK_SECS;
 
 pub fn pose(identity: Identity, state: State, t: f32) -> Pose {
     pose_with_poke(identity, state, t, None, None)
@@ -40,89 +48,91 @@ pub fn pose_with_poke(
     if let Some((kind, elapsed)) = poke {
         apply_poke(&mut frame, sample_poke(kind, elapsed));
     }
-    let gaze_norm = gaze.map(normalize_pointer_offset).unwrap_or(Vec2::ZERO);
-    build_pose(identity, &frame, gaze_norm)
+    let pointer = gaze.map(normalize_pointer_offset).unwrap_or(Vec2::ZERO);
+    build_pose(identity, &frame, pointer)
 }
 
 pub fn still(identity: Identity) -> Pose {
-    let frame = still_motion();
+    build_pose(identity, &MotionFrame::REST, Vec2::ZERO)
+}
+
+pub fn facing(identity: Identity) -> Pose {
+    let frame = MotionFrame {
+        face: 1.0,
+        eye_rx_scale: FACING_EYE_RX,
+        eye_ry_scale: FACING_EYE_RY,
+        ..MotionFrame::REST
+    };
     build_pose(identity, &frame, Vec2::ZERO)
 }
 
 #[derive(Clone, Copy, Debug)]
-struct BodySprings {
-    sx: CriticallyDampedSpring,
-    sy: CriticallyDampedSpring,
-    tx: CriticallyDampedSpring,
-    ty: CriticallyDampedSpring,
-    roll: CriticallyDampedSpring,
-    pitch_deg: CriticallyDampedSpring,
-    yaw_deg: CriticallyDampedSpring,
-    eye_rx_scale: CriticallyDampedSpring,
-    eye_ry_scale: CriticallyDampedSpring,
-    gaze_x: CriticallyDampedSpring,
-    gaze_y: CriticallyDampedSpring,
-}
+struct BodySprings([CriticallyDampedSpring; 12]);
 
 impl BodySprings {
+    fn channels(frame: &MotionFrame) -> [f32; 12] {
+        [
+            frame.sx,
+            frame.sy,
+            frame.tx,
+            frame.ty,
+            frame.roll,
+            frame.pitch_deg,
+            frame.yaw_deg,
+            frame.eye_rx_scale,
+            frame.eye_ry_scale,
+            frame.gaze_x,
+            frame.gaze_y,
+            frame.face,
+        ]
+    }
+
     fn from_frame(frame: &MotionFrame) -> Self {
-        Self {
-            sx: CriticallyDampedSpring::new(frame.sx),
-            sy: CriticallyDampedSpring::new(frame.sy),
-            tx: CriticallyDampedSpring::new(frame.tx),
-            ty: CriticallyDampedSpring::new(frame.ty),
-            roll: CriticallyDampedSpring::new(frame.roll),
-            pitch_deg: CriticallyDampedSpring::new(frame.pitch_deg),
-            yaw_deg: CriticallyDampedSpring::new(frame.yaw_deg),
-            eye_rx_scale: CriticallyDampedSpring::new(frame.eye_rx_scale),
-            eye_ry_scale: CriticallyDampedSpring::new(frame.eye_ry_scale),
-            gaze_x: CriticallyDampedSpring::new(frame.gaze_x),
-            gaze_y: CriticallyDampedSpring::new(frame.gaze_y),
-        }
+        Self(Self::channels(frame).map(CriticallyDampedSpring::new))
     }
 
     fn step(&mut self, target: &MotionFrame, dt: f32) {
-        self.sx.step(target.sx, dt);
-        self.sy.step(target.sy, dt);
-        self.tx.step(target.tx, dt);
-        self.ty.step(target.ty, dt);
-        self.roll.step(target.roll, dt);
-        self.pitch_deg.step(target.pitch_deg, dt);
-        self.yaw_deg.step(target.yaw_deg, dt);
-        self.eye_rx_scale.step(target.eye_rx_scale, dt);
-        self.eye_ry_scale.step(target.eye_ry_scale, dt);
-        self.gaze_x.step(target.gaze_x, dt);
-        self.gaze_y.step(target.gaze_y, dt);
+        for (spring, goal) in self.0.iter_mut().zip(Self::channels(target)) {
+            spring.step(goal, dt);
+        }
     }
 
     fn is_settled(&self, target: &MotionFrame) -> bool {
-        self.sx.is_settled(target.sx)
-            && self.sy.is_settled(target.sy)
-            && self.tx.is_settled(target.tx)
-            && self.ty.is_settled(target.ty)
-            && self.roll.is_settled(target.roll)
-            && self.pitch_deg.is_settled(target.pitch_deg)
-            && self.yaw_deg.is_settled(target.yaw_deg)
-            && self.eye_rx_scale.is_settled(target.eye_rx_scale)
-            && self.eye_ry_scale.is_settled(target.eye_ry_scale)
-            && self.gaze_x.is_settled(target.gaze_x)
-            && self.gaze_y.is_settled(target.gaze_y)
+        self.0
+            .iter()
+            .zip(Self::channels(target))
+            .all(|(spring, goal)| spring.is_settled(goal))
     }
 
     fn frame(&self, lid: f32, expression: EyeExpression) -> MotionFrame {
+        let [
+            sx,
+            sy,
+            tx,
+            ty,
+            roll,
+            pitch_deg,
+            yaw_deg,
+            rx,
+            ry,
+            gaze_x,
+            gaze_y,
+            face,
+        ] = self.0.map(CriticallyDampedSpring::value);
         MotionFrame {
-            sx: self.sx.value(),
-            sy: self.sy.value(),
-            tx: self.tx.value(),
-            ty: self.ty.value(),
-            roll: self.roll.value(),
-            pitch_deg: self.pitch_deg.value(),
-            yaw_deg: self.yaw_deg.value(),
-            gaze_x: self.gaze_x.value(),
-            gaze_y: self.gaze_y.value(),
-            eye_rx_scale: self.eye_rx_scale.value(),
-            eye_ry_scale: self.eye_ry_scale.value(),
+            sx,
+            sy,
+            tx,
+            ty,
+            roll,
+            pitch_deg,
+            yaw_deg,
+            gaze_x,
+            gaze_y,
+            eye_rx_scale: rx,
+            eye_ry_scale: ry,
             lid,
+            face,
             expression,
         }
     }
@@ -133,10 +143,14 @@ pub struct AvatarRig {
     identity: Identity,
     state: State,
     clock: f32,
+    state_clock: f32,
+    attending: bool,
     gaze: GazeTracker,
     poke: Option<(Poke, f32)>,
     springs: BodySprings,
     lid: f32,
+    shown: EyeExpression,
+    swap: Option<f32>,
 }
 
 impl AvatarRig {
@@ -146,10 +160,14 @@ impl AvatarRig {
             identity,
             state: State::Idle,
             clock: 0.0,
+            state_clock: 0.0,
+            attending: false,
             gaze: GazeTracker::new(),
             poke: None,
             springs: BodySprings::from_frame(&initial),
             lid: initial.lid,
+            shown: initial.expression,
+            swap: None,
         }
     }
 
@@ -165,12 +183,23 @@ impl AvatarRig {
         self.clock
     }
 
+    pub const fn attending(&self) -> bool {
+        self.attending
+    }
+
     pub fn set_identity(&mut self, identity: Identity) {
         self.identity = identity;
     }
 
     pub fn set_state(&mut self, state: State) {
-        self.state = state;
+        if state != self.state {
+            self.state = state;
+            self.state_clock = 0.0;
+        }
+    }
+
+    pub fn set_attending(&mut self, attending: bool) {
+        self.attending = attending;
     }
 
     pub fn set_gaze(&mut self, offset: Option<Vec2>) {
@@ -186,6 +215,7 @@ impl AvatarRig {
             return;
         }
         self.clock += dt;
+        self.state_clock += dt;
         self.gaze.advance(dt);
         if let Some((kind, elapsed)) = &mut self.poke {
             *elapsed += dt;
@@ -193,13 +223,15 @@ impl AvatarRig {
                 self.poke = None;
             }
         }
-        let target = sample_motion(self.state, self.identity.seed, self.clock);
+        let target = self.target();
         self.springs.step(&target, dt);
         self.lid = target.lid;
+        self.advance_swap(target.expression, dt);
     }
 
     pub fn pose(&self) -> Pose {
-        let mut frame = self.springs.frame(self.lid, self.current_expression());
+        let lid = self.lid.max(self.swap.map_or(0.0, |t| bell(t / SWAP_SECS)));
+        let mut frame = self.springs.frame(lid, self.shown);
         if let Some((kind, elapsed)) = self.poke {
             apply_poke(&mut frame, sample_poke(kind, elapsed));
         }
@@ -207,26 +239,56 @@ impl AvatarRig {
     }
 
     pub fn is_animating(&self) -> bool {
-        if self.poke.is_some() || self.gaze.is_animating() {
+        if self.poke.is_some() || self.swap.is_some() || self.gaze.is_animating() {
             return true;
         }
-        let target = sample_motion(self.state, self.identity.seed, self.clock);
-        if !self.springs.is_settled(&target) {
+        if !self.springs.is_settled(&self.target()) {
             return true;
         }
-        !is_idle_between_blinks(self.state, self.identity.seed, self.clock)
+        !is_static(self.state, self.identity.seed, self.state_clock)
     }
 
     pub fn next_wakeup_secs(&self) -> Option<f32> {
         if self.is_animating() {
             return Some(0.0);
         }
-        next_blink_in(self.state, self.identity.seed, self.clock)
+        next_event_in(self.state, self.identity.seed, self.state_clock)
     }
 
-    fn current_expression(&self) -> EyeExpression {
-        sample_motion(self.state, self.identity.seed, self.clock).expression
+    fn target(&self) -> MotionFrame {
+        let frame = sample_motion(self.state, self.identity.seed, self.state_clock);
+        if !self.attending {
+            return frame;
+        }
+        MotionFrame {
+            face: 1.0,
+            gaze_x: frame.gaze_x * ATTEND_GAZE_KEEP,
+            gaze_y: frame.gaze_y * ATTEND_GAZE_KEEP,
+            yaw_deg: frame.yaw_deg * ATTEND_GAZE_KEEP,
+            pitch_deg: frame.pitch_deg * ATTEND_GAZE_KEEP,
+            eye_rx_scale: frame.eye_rx_scale * FACING_EYE_RX,
+            eye_ry_scale: frame.eye_ry_scale * FACING_EYE_RY,
+            ..frame
+        }
     }
+
+    fn advance_swap(&mut self, target: EyeExpression, dt: f32) {
+        let Some(elapsed) = self.swap else {
+            if target != self.shown {
+                self.swap = Some(0.0);
+            }
+            return;
+        };
+        let elapsed = elapsed + dt;
+        if elapsed >= 0.5 * SWAP_SECS {
+            self.shown = target;
+        }
+        self.swap = (elapsed < SWAP_SECS).then_some(elapsed);
+    }
+}
+
+fn bell(x: f32) -> f32 {
+    (PI * x.clamp(0.0, 1.0)).sin()
 }
 
 fn apply_poke(frame: &mut MotionFrame, delta: PokeDelta) {
@@ -238,47 +300,52 @@ fn apply_poke(frame: &mut MotionFrame, delta: PokeDelta) {
     frame.gaze_y += delta.dgaze_y;
 }
 
-fn build_pose(identity: Identity, frame: &MotionFrame, gaze_norm: Vec2) -> Pose {
-    let spec = base_shape(identity.shape);
-    let mut posed = *frame;
-    posed.pitch_deg = (posed.pitch_deg - gaze_norm.y * MAX_PITCH_DEG * spec.tilt_scale)
-        .clamp(-MAX_PITCH_DEG, MAX_PITCH_DEG);
-    posed.yaw_deg = (posed.yaw_deg + gaze_norm.x * MAX_YAW_DEG * spec.tilt_scale)
-        .clamp(-MAX_YAW_DEG, MAX_YAW_DEG);
-    posed.gaze_x = (posed.gaze_x + gaze_norm.x * MAX_EYE_SHIFT_X).clamp(-0.085, 0.085);
-    posed.gaze_y = (posed.gaze_y + gaze_norm.y * MAX_EYE_SHIFT_Y).clamp(-0.068, 0.068);
-
-    let body = transform_outline(&spec.outline, &posed);
-    let eyes = build_eyes(spec.eye_anchor, spec.eye_scale, &posed);
+fn build_pose(identity: Identity, frame: &MotionFrame, pointer: Vec2) -> Pose {
+    let spec = shape_spec(identity.shape);
+    let character = spec.character;
+    let rest = 1.0 - frame.face.clamp(0.0, 1.0);
+    let posed = MotionFrame {
+        roll: frame.roll - character.rest_roll_deg.to_radians() * rest,
+        yaw_deg: (frame.yaw_deg + REST_YAW_DEG * rest + pointer.x * MAX_YAW_DEG)
+            .clamp(-MAX_YAW_DEG, MAX_YAW_DEG),
+        pitch_deg: (frame.pitch_deg + REST_PITCH_DEG * rest - pointer.y * MAX_PITCH_DEG)
+            .clamp(-MAX_PITCH_DEG, MAX_PITCH_DEG),
+        ..*frame
+    };
+    let look = Vec2::new(
+        (character.rest_look.x * rest + frame.gaze_x + pointer.x * MAX_EYE_SHIFT_X / spec.size)
+            .clamp(-LOOK_LIMIT, LOOK_LIMIT),
+        (character.rest_look.y * rest + frame.gaze_y + pointer.y * MAX_EYE_SHIFT_Y / spec.size)
+            .clamp(-LOOK_LIMIT, LOOK_LIMIT),
+    );
     Pose {
-        body,
-        eyes,
+        body: transform_outline(&spec.outline, &posed),
+        eyes: build_eyes(spec, &posed, look, rest),
         color: identity.color,
         pitch_deg: posed.pitch_deg,
         yaw_deg: posed.yaw_deg,
     }
 }
 
-fn transform_point(p: Vec2, frame: &MotionFrame) -> Vec2 {
-    let dx = (p.x - CENTER) * frame.sx;
-    let dy = (p.y - CENTER) * frame.sy;
-    let cos_r = frame.roll.cos();
-    let sin_r = frame.roll.sin();
-    let x1 = dx * cos_r - dy * sin_r;
-    let y1 = dx * sin_r + dy * cos_r;
-
+fn project(p: Vec2, frame: &MotionFrame) -> Vec2 {
+    let local =
+        Vec2::new((p.x - CENTER.x) * frame.sx, (p.y - CENTER.y) * frame.sy).rotate(frame.roll);
     let yaw = frame.yaw_deg.to_radians();
     let pitch = frame.pitch_deg.to_radians();
-    let x2 = x1 * yaw.cos();
-    let z2 = -x1 * yaw.sin();
-    let y3 = y1 * pitch.cos() - z2 * pitch.sin();
-    let z3 = y1 * pitch.sin() + z2 * pitch.cos();
+    let x2 = local.x * yaw.cos();
+    let z2 = -local.x * yaw.sin();
+    let y3 = local.y * pitch.cos() - z2 * pitch.sin();
+    let z3 = local.y * pitch.sin() + z2 * pitch.cos();
     let persp = PERSPECTIVE_FOCAL / (PERSPECTIVE_FOCAL - z3);
-
     Vec2::new(
-        (CENTER + x2 * persp + frame.tx).clamp(0.0, 1.0),
-        (CENTER + y3 * persp + frame.ty).clamp(0.0, 1.0),
+        CENTER.x + x2 * persp + frame.tx,
+        CENTER.y + y3 * persp + frame.ty,
     )
+}
+
+fn transform_point(p: Vec2, frame: &MotionFrame) -> Vec2 {
+    let q = project(p, frame);
+    Vec2::new(q.x.clamp(0.0, 1.0), q.y.clamp(0.0, 1.0))
 }
 
 fn transform_outline(outline: &Outline, frame: &MotionFrame) -> Outline {
@@ -288,17 +355,14 @@ fn transform_outline(outline: &Outline, frame: &MotionFrame) -> Outline {
         .segments
         .iter()
         .enumerate()
-        .map(|(idx, seg)| {
-            let to = if idx == last_idx {
+        .map(|(idx, seg)| Cubic {
+            c1: transform_point(seg.c1, frame),
+            c2: transform_point(seg.c2, frame),
+            to: if idx == last_idx {
                 start
             } else {
                 transform_point(seg.to, frame)
-            };
-            Cubic {
-                c1: transform_point(seg.c1, frame),
-                c2: transform_point(seg.c2, frame),
-                to,
-            }
+            },
         })
         .collect();
     Outline { start, segments }
@@ -307,53 +371,74 @@ fn transform_outline(outline: &Outline, frame: &MotionFrame) -> Outline {
 fn expression_tuning(expression: EyeExpression) -> ([f32; 2], [f32; 2], [f32; 2]) {
     match expression {
         EyeExpression::Neutral => ([1.0, 1.0], [1.0, 1.0], [0.0, 0.0]),
-        EyeExpression::Happy => ([1.14, 1.14], [0.88, 0.88], [0.0, 0.0]),
+        EyeExpression::Happy => ([1.6, 1.6], [0.62, 0.62], [0.0, 0.0]),
         EyeExpression::Surprised => ([1.10, 1.10], [1.18, 1.18], [0.0, 0.0]),
         EyeExpression::Inspecting => ([1.14, 0.82], [1.10, 0.80], [0.0, 0.0]),
         EyeExpression::Sad => ([1.04, 1.04], [0.96, 0.96], [SAD_TILT_RAD, -SAD_TILT_RAD]),
-        EyeExpression::Sleepy => ([1.06, 1.06], [0.88, 0.88], [0.0, 0.0]),
-        EyeExpression::Squinted => ([1.18, 1.18], [0.46, 0.46], [0.0, 0.0]),
-        EyeExpression::Calm => ([0.96, 0.96], [0.78, 0.78], [0.0, 0.0]),
+        EyeExpression::Sleepy => ([1.3, 1.3], [0.7, 0.7], [0.0, 0.0]),
+        EyeExpression::Squinted => ([1.6, 1.6], [0.36, 0.36], [0.0, 0.0]),
+        EyeExpression::Calm => ([1.0, 1.0], [0.82, 0.82], [0.0, 0.0]),
     }
 }
 
-fn build_eyes(anchor: Vec2, shape_scale: f32, frame: &MotionFrame) -> [Eye; 2] {
-    let spacing = EYE_HALF_SPACING * shape_scale;
-    let base_rx = EYE_RX * shape_scale * frame.eye_rx_scale;
-    let base_ry = EYE_RY * shape_scale * frame.eye_ry_scale;
+fn build_eyes(spec: &ShapeSpec, frame: &MotionFrame, look: Vec2, rest: f32) -> [Eye; 2] {
+    let size = spec.size;
+    let character = spec.character;
+    let twist = (character.rest_roll_deg - character.eye_roll_deg).to_radians() * rest;
+    let slant = REST_SLANT * rest + twist;
     let (rx_mult, ry_mult, tilts) = expression_tuning(frame.expression);
-    let gaze_shift = (frame.gaze_x * PERSPECTIVE_GAIN).clamp(-0.14, 0.14);
-    let left_local = Vec2::new(
-        anchor.x - spacing + frame.gaze_x * shape_scale,
-        anchor.y + frame.gaze_y * shape_scale,
-    );
-    let right_local = Vec2::new(
-        anchor.x + spacing + frame.gaze_x * shape_scale,
-        anchor.y + frame.gaze_y * shape_scale,
-    );
-    [
+    let spread = 1.0 + EYE_GAP_SPREAD * (frame.eye_rx_scale - 1.0).max(0.0);
+    let half_gap = EYE_HALF_GAP * character.eye_size * spread * size;
+    let mid = CENTER + ((character.eye_center + look) * size).rotate(twist);
+    let base_rx = EYE_RX * character.eye_size * size * frame.eye_rx_scale;
+    let base_ry = EYE_RY * character.eye_size * size * frame.eye_ry_scale;
+    [0, 1].map(|i| {
+        let side = if i == 0 { -1.0 } else { 1.0 };
+        let local = mid + Vec2::new(side * half_gap, 0.0).rotate(twist);
+        let (center, rx, ry, tilt) = project_eye(
+            local,
+            base_rx * rx_mult[i],
+            base_ry * ry_mult[i],
+            slant,
+            frame,
+        );
         Eye {
-            center: transform_point(left_local, frame),
-            rx: base_rx * rx_mult[0] * (1.0 + gaze_shift * 0.5),
-            ry: base_ry * ry_mult[0],
-            lid: frame.lid,
+            center,
+            rx,
+            ry,
+            lid: frame.lid.clamp(0.0, 1.0),
             expression: frame.expression,
-            tilt: tilts[0] + frame.roll,
-        },
-        Eye {
-            center: transform_point(right_local, frame),
-            rx: base_rx * rx_mult[1] * (1.0 - gaze_shift * 0.5),
-            ry: base_ry * ry_mult[1],
-            lid: frame.lid,
-            expression: frame.expression,
-            tilt: tilts[1] + frame.roll,
-        },
-    ]
+            tilt: tilt + tilts[i],
+        }
+    })
+}
+
+fn project_eye(
+    local: Vec2,
+    rx: f32,
+    ry: f32,
+    slant: f32,
+    frame: &MotionFrame,
+) -> (Vec2, f32, f32, f32) {
+    let axis = |dir: Vec2| {
+        let d = dir.rotate(slant) * JACOBIAN_STEP;
+        (project(local + d, frame) - project(local - d, frame)) * (0.5 / JACOBIAN_STEP)
+    };
+    let ex = axis(Vec2::new(1.0, 0.0)) * rx;
+    let ey = axis(Vec2::new(0.0, 1.0)) * ry;
+    let height = ey.length().max(1e-6);
+    (
+        project(local, frame),
+        ex.cross(ey).abs() / height,
+        height,
+        (-ey.x).atan2(ey.y),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::motion::{IDLE_CYCLE_MIN, IDLE_CYCLE_SPAN};
     use crate::shape::signed_area;
     use crate::spring::{CriticallyDampedSpring, GAZE_EASE_SECS};
     use crate::types::{Color, Look, Shape, Theme};
@@ -405,6 +490,78 @@ mod tests {
             j = i;
         }
         inside
+    }
+
+    fn area_and_centroid(poly: &[Vec2]) -> (f32, Vec2) {
+        let n = poly.len();
+        let (twice, weighted) = (0..n).fold((0.0, Vec2::ZERO), |(a, c), i| {
+            let (p, q) = (poly[i], poly[(i + 1) % n]);
+            let w = p.cross(q);
+            (a + w, c + (p + q) * w)
+        });
+        (twice * 0.5, weighted * (1.0 / (3.0 * twice)))
+    }
+
+    fn convex_hull_area(poly: &[Vec2]) -> f32 {
+        let mut pts = poly.to_vec();
+        pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+        let mut hull: Vec<Vec2> = Vec::new();
+        for pass in [pts.clone(), pts.into_iter().rev().collect()] {
+            let floor = hull.len();
+            for p in pass {
+                while hull.len() >= floor + 2
+                    && (hull[hull.len() - 1] - hull[hull.len() - 2]).cross(p - hull[hull.len() - 2])
+                        <= 0.0
+                {
+                    hull.pop();
+                }
+                hull.push(p);
+            }
+            hull.pop();
+        }
+        signed_area(&hull).abs()
+    }
+
+    fn overlap(a: &[Vec2], b: &[Vec2]) -> f32 {
+        const GRID: usize = 120;
+        let cells = (0..GRID * GRID).map(|i| {
+            let p = Vec2::new(
+                ((i % GRID) as f32 + 0.5) / GRID as f32,
+                ((i / GRID) as f32 + 0.5) / GRID as f32,
+            );
+            (point_in_polygon(p, a), point_in_polygon(p, b))
+        });
+        let (both, either) = cells.fold((0, 0), |(both, either), (x, y)| {
+            (both + usize::from(x && y), either + usize::from(x || y))
+        });
+        both as f32 / either as f32
+    }
+
+    fn pill_area(eye: &Eye) -> f32 {
+        let r = eye.rx.min(eye.ry);
+        4.0 * eye.rx * eye.ry - (4.0 - PI) * r * r
+    }
+
+    struct Face {
+        eye_frac: f32,
+        eye_aspect: f32,
+        eye_dist: f32,
+        line_deg: f32,
+        offset: Vec2,
+    }
+
+    fn face(pose: &Pose) -> Face {
+        let (area, center) = area_and_centroid(&sample_outline_polygon(&pose.body, 8));
+        let size = area.sqrt();
+        let [left, right] = pose.eyes;
+        let span = right.center - left.center;
+        Face {
+            eye_frac: (pill_area(&left) + pill_area(&right)) / area,
+            eye_aspect: (left.ry / left.rx + right.ry / right.rx) * 0.5,
+            eye_dist: span.length() / size,
+            line_deg: (-span.y).atan2(span.x).to_degrees(),
+            offset: ((left.center + right.center) * 0.5 - center) * (1.0 / size),
+        }
     }
 
     fn inside_unit_box(p: Vec2) -> bool {
@@ -502,113 +659,72 @@ mod tests {
     }
 
     #[test]
-    fn color_palettes_match_reference_tokens() {
-        let cases = [
-            (
-                Color::Black,
-                Theme::Light,
-                [0x58, 0x58, 0x58],
-                [0x00, 0x00, 0x00],
-                [0x00, 0x00, 0x00],
-                [0x1C, 0x1C, 0x1C, 0xFF],
-            ),
-            (
-                Color::Black,
-                Theme::Dark,
-                [0xFF, 0xFF, 0xFF],
-                [0xC2, 0xC2, 0xC2],
-                [0xFF, 0xFF, 0xFF],
-                [0xF5, 0xF5, 0xF5, 0x2E],
-            ),
-            (
-                Color::Brown,
-                Theme::Light,
-                [0xAE, 0x89, 0x68],
-                [0x85, 0x5C, 0x36],
-                [0xA2, 0x79, 0x52],
-                [0x86, 0x59, 0x2E, 0xFF],
-            ),
-            (
-                Color::Red,
-                Theme::Dark,
-                [0xFF, 0x3E, 0x51],
-                [0xA2, 0x18, 0x26],
-                [0xE0, 0x21, 0x35],
-                [0xCF, 0x2B, 0x35, 0xFF],
-            ),
-            (
-                Color::Orange,
-                Theme::Light,
-                [0xFF, 0x88, 0x38],
-                [0xE0, 0x5B, 0x00],
-                [0xFF, 0x78, 0x1C],
-                [0xD2, 0x55, 0x0A, 0xFF],
-            ),
-            (
-                Color::Lemon,
-                Theme::Light,
-                [0xFF, 0xDD, 0x38],
-                [0xE0, 0xBB, 0x00],
-                [0xFF, 0xD4, 0x00],
-                [0xC2, 0x73, 0x0B, 0xFF],
-            ),
-            (
-                Color::Blue,
-                Theme::Light,
-                [0x45, 0x9F, 0xFE],
-                [0x0E, 0x74, 0xE0],
-                [0x2A, 0x92, 0xFE],
-                [0x12, 0x6F, 0xD4, 0xFF],
-            ),
-            (
-                Color::Violet,
-                Theme::Dark,
-                [0x91, 0x59, 0xFE],
-                [0x5C, 0x39, 0xA1],
-                [0x80, 0x4E, 0xE0],
-                [0x78, 0x45, 0xD7, 0xFF],
-            ),
-            (
-                Color::Gray,
-                Theme::Dark,
-                [0xB7, 0xB7, 0xB7],
-                [0x77, 0x77, 0x77],
-                [0x77, 0x77, 0x77],
-                [0xF5, 0xF5, 0xF5, 0x2E],
-            ),
+    fn colors_are_flat_fills_sampled_from_the_reference() {
+        let dark = [
+            (Color::Black, [0xFF, 0xFF, 0xFF]),
+            (Color::Brown, [0xA1, 0x6C, 0x39]),
+            (Color::Red, [0xFC, 0x2D, 0x3E]),
+            (Color::Orange, [0xFA, 0x67, 0x10]),
+            (Color::Yellow, [0xF7, 0x94, 0x10]),
+            (Color::Lemon, [0xFF, 0xD4, 0x00]),
+            (Color::Green, [0x14, 0xC3, 0x70]),
+            (Color::Cyan, [0x15, 0xB8, 0xA4]),
+            (Color::Blue, [0x17, 0x84, 0xFC]),
+            (Color::Violet, [0x91, 0x5B, 0xFC]),
+            (Color::Magenta, [0xFB, 0x33, 0x99]),
+            (Color::Gray, [0x77, 0x77, 0x77]),
         ];
-        for (color, theme, start, end, ink, bubble) in cases {
-            let palette = color.palette(theme);
-            assert_eq!(
-                (
+        for (color, fill) in dark {
+            assert_eq!(color.fill(Theme::Dark), fill, "{color:?}");
+            let expected_light = if color == Color::Black {
+                [0x14, 0x14, 0x14]
+            } else {
+                fill
+            };
+            assert_eq!(color.fill(Theme::Light), expected_light, "{color:?}");
+            assert_eq!(color.rgb(), expected_light, "{color:?}");
+            for theme in [Theme::Light, Theme::Dark] {
+                let palette = color.palette(theme);
+                assert_eq!(
+                    palette.gradient_start, palette.gradient_end,
+                    "{color:?} {theme:?}"
+                );
+                assert_eq!(
                     palette.gradient_start,
-                    palette.gradient_end,
-                    palette.ink,
-                    palette.user_bubble
-                ),
-                (start, end, ink, bubble),
-                "{color:?} {theme:?}"
-            );
+                    color.fill(theme),
+                    "{color:?} {theme:?}"
+                );
+            }
         }
     }
 
     #[test]
-    fn rig_state_transition_springs_body_smoothly_without_overshoot() {
+    fn attending_turns_upright_on_a_spring_without_overshoot() {
         let id = Identity {
-            shape: Shape::Squircle,
+            shape: Shape::Square,
             color: Color::Blue,
             seed: 5,
         };
         let mut rig = AvatarRig::new(id);
-        rig.set_state(State::Reading);
-        let mut prev_pitch = rig.pose().pitch_deg;
-        for _ in 0..90 {
+        let rest_tilt = rig.pose().eyes[0].tilt;
+        assert!(
+            rest_tilt < -0.2,
+            "rest pose leans counter-clockwise: {rest_tilt}"
+        );
+        rig.set_attending(true);
+        let mut prev = rest_tilt;
+        for _ in 0..48 {
             rig.advance(1.0 / 120.0);
-            let pitch = rig.pose().pitch_deg;
-            assert!(pitch <= prev_pitch + 1e-4 && pitch >= -6.01);
-            prev_pitch = pitch;
+            let tilt = rig.pose().eyes[0].tilt;
+            assert!(tilt >= prev - 1e-4 && tilt <= 1e-3, "{prev} -> {tilt}");
+            prev = tilt;
         }
-        assert!((prev_pitch + 6.0).abs() < 0.05);
+        assert!(prev.abs() < 0.03, "upright after 0.4 s, got {prev}");
+        rig.set_attending(false);
+        for _ in 0..120 {
+            rig.advance(1.0 / 120.0);
+        }
+        assert!((rig.pose().eyes[0].tilt - rest_tilt).abs() < 1e-3);
     }
 
     #[test]
@@ -636,15 +752,14 @@ mod tests {
             let second = Look::from_id(&id);
             assert_eq!(first, second);
             assert!(Shape::PICKER.contains(&first.shape));
-            assert!(Color::DEFAULT_POOL.contains(&first.color));
+            assert!(Color::ROSTER.contains(&first.color));
             assert_ne!(first.color, Color::Black);
-            assert_ne!(first.color, Color::Lemon);
             assert!(valid_desktop.contains(&first.nearest_desktop_shape()));
             seen_shapes.insert(first.shape);
             seen_colors.insert(first.color);
         }
         assert_eq!(seen_shapes.len(), Shape::PICKER.len());
-        assert_eq!(seen_colors.len(), Color::DEFAULT_POOL.len());
+        assert_eq!(seen_colors.len(), Color::ROSTER.len());
 
         let pinned = Look::from_id("hermes-default-bot");
         assert_eq!(pinned, Look::from_id("hermes-default-bot"));
@@ -655,16 +770,17 @@ mod tests {
     }
 
     #[test]
-    fn identity_from_name_is_deterministic_and_never_black_or_lemon() {
+    fn identity_from_name_follows_look_from_id_and_keeps_black_for_the_main_bot() {
         for i in 0..1000 {
             let name = format!("bot-profile-{i}");
-            let first = Identity::from_name(&name);
-            let second = Identity::from_name(&name);
-            assert_eq!(first, second);
-            assert_ne!(first.color, Color::Black);
-            assert_ne!(first.color, Color::Lemon);
-            assert!(Shape::DEFAULT_POOL.contains(&first.shape));
+            let identity = Identity::from_name(&name);
+            assert_eq!(identity, Identity::from_name(&name));
+            assert_eq!(identity.look(), Look::from_id(&name));
+            assert_ne!(identity.color, Color::Black);
         }
+        let main = Identity::from_name("default");
+        assert_eq!((main.shape, main.color), (Shape::Blob, Color::Black));
+        assert_eq!(Look::from_id("default"), main.look());
     }
 
     #[test]
@@ -775,6 +891,11 @@ mod tests {
         }
 
         let mut rig = AvatarRig::new(id);
+        rig.set_attending(true);
+        for _ in 0..120 {
+            rig.advance(1.0 / 60.0);
+        }
+        assert!(rig.pose().yaw_deg.abs() < 0.05);
         rig.set_gaze(Some(Vec2::new(2.0, 0.0)));
         assert!(rig.is_animating());
         rig.advance(GAZE_EASE_SECS * 0.5);
@@ -806,7 +927,7 @@ mod tests {
         assert_pose_valid(&bounce_air, id.shape, State::Idle, 0.28);
 
         let nod_mid = pose_with_poke(id, State::Idle, 0.0, None, Some((Poke::Nod, 0.25)));
-        assert!((nod_mid.pitch_deg + 16.0).abs() < 0.05);
+        assert!((nod_mid.pitch_deg - rest.pitch_deg + 16.0).abs() < 0.05);
         assert_pose_valid(&nod_mid, id.shape, State::Idle, 0.25);
 
         for poke in [Poke::Spin, Poke::Bounce, Poke::Nod] {
@@ -835,7 +956,7 @@ mod tests {
         }
         assert!(!rig.is_animating());
         let wait = rig.next_wakeup_secs().unwrap();
-        assert!(wait > 0.1 && wait <= 3.8);
+        assert!(wait > 0.1 && wait <= IDLE_CYCLE_MIN + IDLE_CYCLE_SPAN + 2.0);
         let pose_a = rig.pose();
         rig.advance(wait * 0.5);
         assert!(!rig.is_animating());
@@ -843,5 +964,140 @@ mod tests {
         rig.advance(wait * 0.5 + 0.05);
         assert!(rig.is_animating());
         assert!(rig.pose().eyes[0].lid > 0.0);
+    }
+
+    #[test]
+    fn picker_shapes_rest_leaning_with_eyes_up_and_to_the_right() {
+        for &shape in &Shape::PICKER {
+            let id = Identity {
+                shape,
+                color: Color::Lemon,
+                seed: 0,
+            };
+            let rest = still(id);
+            let look = face(&rest);
+            assert!(
+                (10.0..=30.0).contains(&look.line_deg),
+                "{shape:?} eye line {}",
+                look.line_deg
+            );
+            assert!(
+                look.offset.x >= 0.06 && look.offset.y <= 0.03,
+                "{shape:?} face {:?}",
+                look.offset
+            );
+            for eye in rest.eyes {
+                assert!(
+                    (-0.7..=-0.25).contains(&eye.tilt),
+                    "{shape:?} pill tilt {}",
+                    eye.tilt
+                );
+            }
+            if shape == Shape::Blob {
+                continue;
+            }
+            let roll = shape_spec(shape).character.rest_roll_deg.to_radians();
+            let upright = build_pose(
+                id,
+                &MotionFrame {
+                    roll,
+                    ..MotionFrame::REST
+                },
+                Vec2::ZERO,
+            );
+            let shared = overlap(
+                &sample_outline_polygon(&rest.body, 8),
+                &sample_outline_polygon(&upright.body, 8),
+            );
+            assert!(
+                shared <= 0.97,
+                "{shape:?} rest body must lean, overlap with upright {shared}"
+            );
+        }
+    }
+
+    #[test]
+    fn picker_eyes_stay_in_the_measured_band() {
+        for &shape in &Shape::PICKER {
+            let id = Identity {
+                shape,
+                color: Color::Lemon,
+                seed: 0,
+            };
+            let rest = face(&still(id));
+            assert!(
+                (0.04..=0.09).contains(&rest.eye_frac),
+                "{shape:?} eye area {}",
+                rest.eye_frac
+            );
+            assert!(
+                (2.2..=3.0).contains(&rest.eye_aspect),
+                "{shape:?} eye aspect {}",
+                rest.eye_aspect
+            );
+            assert!(
+                (0.2..=0.36).contains(&rest.eye_dist),
+                "{shape:?} eye spacing {}",
+                rest.eye_dist
+            );
+            let front = face(&facing(id));
+            assert!(
+                front.line_deg.abs() < 0.5,
+                "{shape:?} facing eye line {}",
+                front.line_deg
+            );
+            assert!(
+                (0.055..=0.11).contains(&front.eye_frac),
+                "{shape:?} facing eye area {}",
+                front.eye_frac
+            );
+        }
+    }
+
+    #[test]
+    fn picker_shapes_keep_a_solidity_floor() {
+        for &shape in &Shape::PICKER {
+            let id = Identity {
+                shape,
+                color: Color::Lemon,
+                seed: 0,
+            };
+            let poly = sample_outline_polygon(&facing(id).body, 8);
+            let solidity = signed_area(&poly) / convex_hull_area(&poly);
+            assert!(solidity >= 0.82, "{shape:?} solidity {solidity}");
+        }
+    }
+
+    #[test]
+    fn working_rocks_side_to_side_with_tall_open_eyes() {
+        let id = Identity {
+            shape: Shape::Star,
+            color: Color::Lemon,
+            seed: 3,
+        };
+        let rest = face(&still(id)).eye_frac;
+        let mut rig = AvatarRig::new(id);
+        rig.set_state(State::Working);
+        let (mut low, mut high) = (f32::MAX, f32::MIN);
+        for step in 0..480 {
+            rig.advance(1.0 / 60.0);
+            assert!(rig.is_animating());
+            let pose = rig.pose();
+            if step < 30 || pose.eyes[0].lid > 0.0 {
+                continue;
+            }
+            let look = face(&pose);
+            low = low.min(look.line_deg);
+            high = high.max(look.line_deg);
+            assert!(
+                look.eye_frac >= 2.0 * rest,
+                "eyes {} vs rest {rest}",
+                look.eye_frac
+            );
+        }
+        assert!(
+            high - low >= 20.0,
+            "working rock spans {low}..{high} degrees"
+        );
     }
 }

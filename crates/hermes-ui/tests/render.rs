@@ -366,8 +366,9 @@ fn render_avatars(cx: &mut HeadlessAppContext) {
     };
     let hero_pose = still(hero_id);
     for eye in hero_pose.eyes {
-        let px_x = ((PAD + eye.center.x * LARGE_SIZE) * SCALE_2X).round() as u32;
-        let px_y = ((hero_y + eye.center.y * LARGE_SIZE) * SCALE_2X).round() as u32;
+        let painted = |v: f32| (0.5 + (v - 0.5) * Avatar::BLEED) * LARGE_SIZE;
+        let px_x = ((PAD + painted(eye.center.x)) * SCALE_2X).round() as u32;
+        let px_y = ((hero_y + painted(eye.center.y)) * SCALE_2X).round() as u32;
         let sampled = shot.get_pixel(px_x, px_y).0;
         assert_eq!(
             sampled, BG_RGBA,

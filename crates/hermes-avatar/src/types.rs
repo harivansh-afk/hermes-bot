@@ -3,6 +3,7 @@ const FNV32_PRIME: u32 = 16_777_619;
 const FNV64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV64_PRIME: u64 = 0x0000_0100_0000_01b3;
 const COLOR_MIX_SALT: u32 = 0x9e37_79b9;
+const MAIN_BOT_ID: &str = "default";
 
 pub const GRADIENT_ANGLE_DEG: f32 = 135.0;
 
@@ -137,7 +138,6 @@ pub struct ColorPalette {
 #[derive(Clone, Copy)]
 struct ColorSpec {
     name: &'static str,
-    base: [u8; 3],
     light: ColorPalette,
     dark: ColorPalette,
 }
@@ -145,191 +145,179 @@ struct ColorSpec {
 const COLOR_SPECS: [ColorSpec; 12] = [
     ColorSpec {
         name: "black",
-        base: [0x00, 0x00, 0x00],
         light: ColorPalette {
-            gradient_start: [0x58, 0x58, 0x58],
-            gradient_end: [0x00, 0x00, 0x00],
+            gradient_start: [0x14, 0x14, 0x14],
+            gradient_end: [0x14, 0x14, 0x14],
             ink: [0x00, 0x00, 0x00],
             user_bubble: [0x1C, 0x1C, 0x1C, 0xFF],
         },
         dark: ColorPalette {
             gradient_start: [0xFF, 0xFF, 0xFF],
-            gradient_end: [0xC2, 0xC2, 0xC2],
+            gradient_end: [0xFF, 0xFF, 0xFF],
             ink: [0xFF, 0xFF, 0xFF],
             user_bubble: [0xF5, 0xF5, 0xF5, 0x2E],
         },
     },
     ColorSpec {
         name: "brown",
-        base: [0x93, 0x64, 0x39],
         light: ColorPalette {
-            gradient_start: [0xAE, 0x89, 0x68],
-            gradient_end: [0x85, 0x5C, 0x36],
+            gradient_start: [0xA1, 0x6C, 0x39],
+            gradient_end: [0xA1, 0x6C, 0x39],
             ink: [0xA2, 0x79, 0x52],
             user_bubble: [0x86, 0x59, 0x2E, 0xFF],
         },
         dark: ColorPalette {
-            gradient_start: [0xA2, 0x79, 0x52],
-            gradient_end: [0x60, 0x42, 0x27],
+            gradient_start: [0xA1, 0x6C, 0x39],
+            gradient_end: [0xA1, 0x6C, 0x39],
             ink: [0x85, 0x5C, 0x36],
             user_bubble: [0x8C, 0x5D, 0x31, 0xFF],
         },
     },
     ColorSpec {
         name: "red",
-        base: [0xFF, 0x26, 0x3C],
         light: ColorPalette {
-            gradient_start: [0xFF, 0x56, 0x67],
-            gradient_end: [0xE0, 0x21, 0x35],
+            gradient_start: [0xFC, 0x2D, 0x3E],
+            gradient_end: [0xFC, 0x2D, 0x3E],
             ink: [0xFF, 0x3E, 0x51],
             user_bubble: [0xC8, 0x25, 0x32, 0xFF],
         },
         dark: ColorPalette {
-            gradient_start: [0xFF, 0x3E, 0x51],
-            gradient_end: [0xA2, 0x18, 0x26],
+            gradient_start: [0xFC, 0x2D, 0x3E],
+            gradient_end: [0xFC, 0x2D, 0x3E],
             ink: [0xE0, 0x21, 0x35],
             user_bubble: [0xCF, 0x2B, 0x35, 0xFF],
         },
     },
     ColorSpec {
         name: "orange",
-        base: [0xFF, 0x67, 0x00],
         light: ColorPalette {
-            gradient_start: [0xFF, 0x88, 0x38],
-            gradient_end: [0xE0, 0x5B, 0x00],
+            gradient_start: [0xFA, 0x67, 0x10],
+            gradient_end: [0xFA, 0x67, 0x10],
             ink: [0xFF, 0x78, 0x1C],
             user_bubble: [0xD2, 0x55, 0x0A, 0xFF],
         },
         dark: ColorPalette {
-            gradient_start: [0xFF, 0x78, 0x1C],
-            gradient_end: [0xC2, 0x4E, 0x00],
+            gradient_start: [0xFA, 0x67, 0x10],
+            gradient_end: [0xFA, 0x67, 0x10],
             ink: [0xFF, 0x67, 0x00],
             user_bubble: [0xCD, 0x53, 0x09, 0xFF],
         },
     },
     ColorSpec {
         name: "yellow",
-        base: [0xFF, 0x98, 0x00],
         light: ColorPalette {
-            gradient_start: [0xFF, 0xAF, 0x38],
-            gradient_end: [0xE0, 0x86, 0x00],
+            gradient_start: [0xF7, 0x94, 0x10],
+            gradient_end: [0xF7, 0x94, 0x10],
             ink: [0xFF, 0xAF, 0x38],
             user_bubble: [0xC2, 0x73, 0x0B, 0xFF],
         },
         dark: ColorPalette {
-            gradient_start: [0xFF, 0xA3, 0x1C],
-            gradient_end: [0xC2, 0x74, 0x00],
+            gradient_start: [0xF7, 0x94, 0x10],
+            gradient_end: [0xF7, 0x94, 0x10],
             ink: [0xFF, 0x98, 0x00],
             user_bubble: [0xC8, 0x77, 0x0C, 0xFF],
         },
     },
     ColorSpec {
         name: "lemon",
-        base: [0xFF, 0xD4, 0x00],
         light: ColorPalette {
-            gradient_start: [0xFF, 0xDD, 0x38],
-            gradient_end: [0xE0, 0xBB, 0x00],
+            gradient_start: [0xFF, 0xD4, 0x00],
+            gradient_end: [0xFF, 0xD4, 0x00],
             ink: [0xFF, 0xD4, 0x00],
             user_bubble: [0xC2, 0x73, 0x0B, 0xFF],
         },
         dark: ColorPalette {
-            gradient_start: [0xFF, 0xD9, 0x1C],
-            gradient_end: [0xC2, 0xA1, 0x00],
+            gradient_start: [0xFF, 0xD4, 0x00],
+            gradient_end: [0xFF, 0xD4, 0x00],
             ink: [0xFF, 0xD4, 0x00],
             user_bubble: [0xC8, 0x77, 0x0C, 0xFF],
         },
     },
     ColorSpec {
         name: "green",
-        base: [0x00, 0xC9, 0x72],
         light: ColorPalette {
-            gradient_start: [0x1C, 0xCF, 0x82],
-            gradient_end: [0x00, 0x99, 0x57],
+            gradient_start: [0x14, 0xC3, 0x70],
+            gradient_end: [0x14, 0xC3, 0x70],
             ink: [0x00, 0xC9, 0x72],
             user_bubble: [0x0D, 0x96, 0x55, 0xFF],
         },
         dark: ColorPalette {
-            gradient_start: [0x00, 0xC9, 0x72],
-            gradient_end: [0x00, 0x80, 0x48],
+            gradient_start: [0x14, 0xC3, 0x70],
+            gradient_end: [0x14, 0xC3, 0x70],
             ink: [0x00, 0x99, 0x57],
             user_bubble: [0x0E, 0x9F, 0x5A, 0xFF],
         },
     },
     ColorSpec {
         name: "cyan",
-        base: [0x00, 0xBC, 0xA6],
         light: ColorPalette {
-            gradient_start: [0x58, 0xD3, 0xC5],
-            gradient_end: [0x00, 0xA5, 0x92],
+            gradient_start: [0x15, 0xB8, 0xA4],
+            gradient_end: [0x15, 0xB8, 0xA4],
             ink: [0x1C, 0xC3, 0xB0],
             user_bubble: [0x0D, 0x93, 0x81, 0xFF],
         },
         dark: ColorPalette {
-            gradient_start: [0x1C, 0xC3, 0xB0],
-            gradient_end: [0x00, 0x77, 0x69],
+            gradient_start: [0x15, 0xB8, 0xA4],
+            gradient_end: [0x15, 0xB8, 0xA4],
             ink: [0x00, 0xA5, 0x92],
             user_bubble: [0x0E, 0x98, 0x86, 0xFF],
         },
     },
     ColorSpec {
         name: "blue",
-        base: [0x10, 0x84, 0xFE],
         light: ColorPalette {
-            gradient_start: [0x45, 0x9F, 0xFE],
-            gradient_end: [0x0E, 0x74, 0xE0],
+            gradient_start: [0x17, 0x84, 0xFC],
+            gradient_end: [0x17, 0x84, 0xFC],
             ink: [0x2A, 0x92, 0xFE],
             user_bubble: [0x12, 0x6F, 0xD4, 0xFF],
         },
         dark: ColorPalette {
-            gradient_start: [0x2A, 0x92, 0xFE],
-            gradient_end: [0x0C, 0x64, 0xC1],
+            gradient_start: [0x17, 0x84, 0xFC],
+            gradient_end: [0x17, 0x84, 0xFC],
             ink: [0x0E, 0x74, 0xE0],
             user_bubble: [0x11, 0x6D, 0xD2, 0xFF],
         },
     },
     ColorSpec {
         name: "violet",
-        base: [0x91, 0x59, 0xFE],
         light: ColorPalette {
-            gradient_start: [0xB7, 0x92, 0xFE],
-            gradient_end: [0x80, 0x4E, 0xE0],
+            gradient_start: [0x91, 0x5B, 0xFC],
+            gradient_end: [0x91, 0x5B, 0xFC],
             ink: [0xA9, 0x7E, 0xFE],
             user_bubble: [0x74, 0x42, 0xD1, 0xFF],
         },
         dark: ColorPalette {
-            gradient_start: [0x91, 0x59, 0xFE],
-            gradient_end: [0x5C, 0x39, 0xA1],
+            gradient_start: [0x91, 0x5B, 0xFC],
+            gradient_end: [0x91, 0x5B, 0xFC],
             ink: [0x80, 0x4E, 0xE0],
             user_bubble: [0x78, 0x45, 0xD7, 0xFF],
         },
     },
     ColorSpec {
         name: "magenta",
-        base: [0xFF, 0x30, 0x9B],
         light: ColorPalette {
-            gradient_start: [0xFF, 0x77, 0xBE],
-            gradient_end: [0xE0, 0x2A, 0x88],
+            gradient_start: [0xFB, 0x33, 0x99],
+            gradient_end: [0xFB, 0x33, 0x99],
             ink: [0xFF, 0x5E, 0xB1],
             user_bubble: [0xC8, 0x27, 0x79, 0xFF],
         },
         dark: ColorPalette {
-            gradient_start: [0xFF, 0x47, 0xA6],
-            gradient_end: [0xA2, 0x1E, 0x62],
+            gradient_start: [0xFB, 0x33, 0x99],
+            gradient_end: [0xFB, 0x33, 0x99],
             ink: [0xE0, 0x2A, 0x88],
             user_bubble: [0xCF, 0x29, 0x7E, 0xFF],
         },
     },
     ColorSpec {
         name: "gray",
-        base: [0x77, 0x77, 0x77],
         light: ColorPalette {
-            gradient_start: [0xA6, 0xA6, 0xA6],
-            gradient_end: [0x69, 0x69, 0x69],
+            gradient_start: [0x77, 0x77, 0x77],
+            gradient_end: [0x77, 0x77, 0x77],
             ink: [0x95, 0x95, 0x95],
             user_bubble: [0x1C, 0x1C, 0x1C, 0xFF],
         },
         dark: ColorPalette {
-            gradient_start: [0xB7, 0xB7, 0xB7],
+            gradient_start: [0x77, 0x77, 0x77],
             gradient_end: [0x77, 0x77, 0x77],
             ink: [0x77, 0x77, 0x77],
             user_bubble: [0xF5, 0xF5, 0xF5, 0x2E],
@@ -383,6 +371,20 @@ impl Color {
         Self::Gray,
     ];
 
+    pub const ROSTER: [Self; 11] = [
+        Self::Brown,
+        Self::Red,
+        Self::Orange,
+        Self::Yellow,
+        Self::Lemon,
+        Self::Green,
+        Self::Cyan,
+        Self::Blue,
+        Self::Violet,
+        Self::Magenta,
+        Self::Gray,
+    ];
+
     pub const fn as_str(self) -> &'static str {
         COLOR_SPECS[self as usize].name
     }
@@ -395,7 +397,11 @@ impl Color {
     }
 
     pub const fn rgb(self) -> [u8; 3] {
-        COLOR_SPECS[self as usize].base
+        COLOR_SPECS[self as usize].light.gradient_start
+    }
+
+    pub const fn fill(self, theme: Theme) -> [u8; 3] {
+        self.palette(theme).gradient_start
     }
 
     pub const fn palette(self, theme: Theme) -> ColorPalette {
@@ -415,12 +421,18 @@ pub struct Look {
 
 impl Look {
     pub fn from_id(id: &str) -> Self {
+        if id == MAIN_BOT_ID {
+            return Self {
+                shape: Shape::Blob,
+                color: Color::Black,
+            };
+        }
         let hash = fnv1a_32(id.as_bytes());
         let shape_idx = (avalanche_32(hash) as usize) % Shape::PICKER.len();
-        let color_idx = (avalanche_32(hash ^ COLOR_MIX_SALT) as usize) % Color::DEFAULT_POOL.len();
+        let color_idx = (avalanche_32(hash ^ COLOR_MIX_SALT) as usize) % Color::ROSTER.len();
         Self {
             shape: Shape::PICKER[shape_idx],
-            color: Color::DEFAULT_POOL[color_idx],
+            color: Color::ROSTER[color_idx],
         }
     }
 
@@ -577,14 +589,7 @@ pub struct Identity {
 
 impl Identity {
     pub fn from_name(name: &str) -> Self {
-        let hash = fnv1a_64(name.as_bytes());
-        let shape = Shape::DEFAULT_POOL[(hash as usize) % Shape::DEFAULT_POOL.len()];
-        let color = Color::DEFAULT_POOL[((hash >> 8) as usize) % Color::DEFAULT_POOL.len()];
-        Self {
-            shape,
-            color,
-            seed: hash,
-        }
+        Look::from_id(name).into_identity(name)
     }
 
     pub const fn from_look(look: Look, seed: u64) -> Self {
@@ -614,6 +619,51 @@ impl Vec2 {
 
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
+    }
+
+    pub fn length(self) -> f32 {
+        self.x.hypot(self.y)
+    }
+
+    pub fn dot(self, other: Self) -> f32 {
+        self.x * other.x + self.y * other.y
+    }
+
+    pub fn cross(self, other: Self) -> f32 {
+        self.x * other.y - self.y * other.x
+    }
+
+    pub fn rotate(self, angle: f32) -> Self {
+        let (s, c) = angle.sin_cos();
+        Self::new(self.x * c - self.y * s, self.x * s + self.y * c)
+    }
+
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        self + (other - self) * t
+    }
+}
+
+impl std::ops::Add for Vec2 {
+    type Output = Self;
+
+    fn add(self, rhs: Self) -> Self {
+        Self::new(self.x + rhs.x, self.y + rhs.y)
+    }
+}
+
+impl std::ops::Sub for Vec2 {
+    type Output = Self;
+
+    fn sub(self, rhs: Self) -> Self {
+        Self::new(self.x - rhs.x, self.y - rhs.y)
+    }
+}
+
+impl std::ops::Mul<f32> for Vec2 {
+    type Output = Self;
+
+    fn mul(self, rhs: f32) -> Self {
+        Self::new(self.x * rhs, self.y * rhs)
     }
 }
 
