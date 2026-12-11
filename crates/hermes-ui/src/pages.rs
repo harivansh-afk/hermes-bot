@@ -24,10 +24,10 @@ fn group(palette: Palette) -> Div {
     div()
         .w_full()
         .max_w(px(tokens::PAGE_MAX_WIDTH))
-        .rounded(px(tokens::PAGE_GROUP_RADIUS))
-        .bg(rgb(palette.sidebar))
-        .border(px(tokens::SUBTLE_BORDER))
-        .border_color(rgba(palette.ink_10))
+        .rounded(px(tokens::RADIUS_ROW))
+        .bg(rgb(palette.bg_sidebar))
+        .border(px(tokens::BORDER_HAIRLINE))
+        .border_color(rgba(palette.border_tertiary))
         .flex()
         .flex_col()
 }
@@ -42,11 +42,11 @@ fn group_row(first: bool, palette: Palette) -> Div {
         .items_center()
         .justify_between()
         .gap(px(tokens::PAGE_ROW_GAP))
-        .text_size(px(tokens::FONT_SIZE_BODY))
-        .line_height(px(tokens::LINE_HEIGHT_BODY))
+        .text_size(px(tokens::FONT_SIZE_BASE))
+        .line_height(px(tokens::LINE_HEIGHT_BASE))
         .when(!first, |d| {
-            d.border_t(px(tokens::HAIRLINE))
-                .border_color(rgba(palette.ink_10))
+            d.border_t(px(tokens::BORDER_HAIRLINE))
+                .border_color(rgba(palette.border_tertiary))
         })
 }
 
@@ -58,7 +58,7 @@ fn value(id: &'static str, text: String, palette: Palette) -> impl IntoElement {
         .aria_label(text.clone())
         .min_w_0()
         .truncate()
-        .text_color(rgba(palette.ink_60))
+        .text_color(rgba(palette.text_secondary))
         .child(text)
 }
 
@@ -97,7 +97,7 @@ pub(crate) fn settings_page(
                             .aria_label("Sign out")
                             .cursor_pointer()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(palette.danger))
+                            .text_color(rgb(palette.danger_text))
                             .on_click(move |_, window, cx| sign_out(window, cx))
                             .child("Sign out"),
                     ),
@@ -114,9 +114,9 @@ fn note(id: &'static str, text: &'static str, palette: Palette) -> impl IntoElem
         .aria_label(text)
         .w_full()
         .max_w(px(tokens::PAGE_MAX_WIDTH))
-        .text_size(px(tokens::FONT_SIZE_SUB))
-        .line_height(px(tokens::LINE_HEIGHT_SUB))
-        .text_color(rgba(palette.ink_60))
+        .text_size(px(tokens::FONT_SIZE_SM))
+        .line_height(px(tokens::LINE_HEIGHT_SM))
+        .text_color(rgba(palette.text_secondary))
         .child(text)
 }
 
@@ -166,9 +166,9 @@ fn plugin_row(index: usize, plugin: &Plugin, palette: Palette) -> impl IntoEleme
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(tokens::FONT_SIZE_META))
-                        .line_height(px(tokens::LINE_HEIGHT_META))
-                        .text_color(rgba(palette.ink_40))
+                        .text_size(px(tokens::FONT_SIZE_XS))
+                        .line_height(px(tokens::LINE_HEIGHT_XS))
+                        .text_color(rgba(palette.text_tertiary))
                         .child(plugin.version.clone()),
                 ),
         )
@@ -176,9 +176,9 @@ fn plugin_row(index: usize, plugin: &Plugin, palette: Palette) -> impl IntoEleme
             div()
                 .flex_shrink_0()
                 .text_color(rgba(if plugin.enabled {
-                    palette.ink_60
+                    palette.text_secondary
                 } else {
-                    palette.ink_40
+                    palette.text_tertiary
                 }))
                 .child(state),
         )

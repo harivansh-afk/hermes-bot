@@ -1,18 +1,23 @@
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::{
-    base::input::{InputAccessibility, InputEvent, InputState},
+    base::{
+        input::{InputAccessibility, InputEvent, InputState},
+        motion::{Transition, TransitionState},
+    },
     prelude::FluentBuilder as _,
     *,
 };
-use hermes_avatar::{Identity, pose};
+use hermes_avatar::{Color, Identity, pose};
 use hermes_core::{Activity, BotSummary, Creation, Link, Plugin, Routine, Row};
 
 use crate::avatar::Avatar;
 use crate::composer::{Composer, InterruptHandler};
 use crate::form::field_editor_style;
-use crate::header::{chat_header, page_header, panel_header};
-use crate::inspector::inspector;
+use crate::header::{ChatHeader, chat_header, page_header, panel_header};
+use crate::inspector::{DetailsPanel, inspector};
+use crate::motion::WindowPrefs;
 use crate::new_bot::{CreateBotHandler, NewBot};
 use crate::pages::{plugins_page, settings_page};
 use crate::sidebar::{
@@ -21,10 +26,20 @@ use crate::sidebar::{
 use crate::tokens::{self, Appearance, Palette};
 use crate::transcript::{AnswerHandler, Transcript};
 
+actions!(hermes_ui, [ToggleSidebar]);
+
+pub type PrefsHandler = Rc<dyn Fn(WindowPrefs, &mut Window, &mut App)>;
+
 const EMPTY_SUBTITLE: &str = "Send a message to start chatting.";
 const SEARCH_PLACEHOLDER: &str = "Search";
 const REFUSED: &str = "The session token is missing or was refused.";
 const REFUSED_ADVICE: &str = "Sign out in Settings and sign in again.";
+const RAIL_TRANSITION_THRESHOLD: f32 = 130.0;
+
+#[derive(Default)]
+struct KeysBound(bool);
+
+impl Global for KeysBound {}
 
 pub struct WindowState {
     pub bots: Vec<BotSummary>,
@@ -35,6 +50,7 @@ pub struct WindowState {
     pub now_unix: i64,
     pub utc_offset: i64,
     pub avatar_t: f32,
+    pub prefs: WindowPrefs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +58,12 @@ enum Pane {
     Chat,
     Plugins,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResizeDrag {
+    Sidebar,
+    Details,
 }
 
 pub struct BotWindow {
@@ -55,6 +77,10 @@ pub struct BotWindow {
     utc_offset: i64,
     avatar_t: f32,
     pane: Pane,
+    prefs: WindowPrefs,
+    drag: Option<ResizeDrag>,
+    sidebar_motion: TransitionState<f32>,
+    details_motion: TransitionState<f32>,
     inspector_open: bool,
     routines: Option<Vec<Routine>>,
     plugins: Option<Vec<Plugin>>,
@@ -63,12 +89,14 @@ pub struct BotWindow {
     transcript: Entity<Transcript>,
     composer: Entity<Composer>,
     search: Entity<InputState>,
+    focus_handle: FocusHandle,
     on_select: Option<SelectBotHandler>,
     on_create: Option<CreateBotHandler>,
     on_inspect: Option<ClickHandler>,
     on_plugins: Option<ClickHandler>,
     on_sign_out: Option<ClickHandler>,
-    _subscriptions: [Subscription; 2],
+    on_prefs: Option<PrefsHandler>,
+    _subscriptions: [Subscription; 3],
 }
 
 impl BotWindow {
@@ -78,12 +106,16 @@ impl BotWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        bind_keys_once(cx);
         let appearance = Appearance::from(window.appearance());
+        let prefs = state.prefs.clamped();
         let placeholder = composer_placeholder(&state.bots, state.selected.as_deref());
         let active_activity = active_activity(&state.bots, state.selected.as_deref());
+        let bot_color = active_bot_color(&state.bots, state.selected.as_deref());
+        let bot_model = active_bot_model(&state.bots, state.selected.as_deref());
         let running = active_activity != Activity::Idle;
         let transcript = cx.new(|cx| {
-            let mut transcript = Transcript::new(&state.rows, appearance);
+            let mut transcript = Transcript::new(&state.rows, appearance, bot_color, cx);
             transcript.set_activity(&active_activity, cx);
             transcript.set_avatar_t(state.avatar_t, cx);
             transcript
@@ -91,6 +123,8 @@ impl BotWindow {
         let composer = cx.new(|cx| {
             let mut composer = Composer::new(placeholder, appearance, on_send, window, cx);
             composer.set_running(running, cx);
+            composer.set_bot_color(bot_color, cx);
+            composer.set_model(bot_model, cx);
             composer
         });
         let search = cx.new(|cx| {
@@ -106,6 +140,8 @@ impl BotWindow {
             );
             input
         });
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
         let search_changed = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -114,6 +150,12 @@ impl BotWindow {
         let appearance_changed = cx.observe_window_appearance(window, |this, window, cx| {
             this.set_appearance(window.appearance().into(), cx);
         });
+        let bounds_changed = cx.observe_window_bounds(window, |_, _, cx| {
+            cx.notify();
+        });
+        let details_motion = TransitionState::default();
+        let _ = details_motion.sample(0.0, Transition::new(Duration::ZERO), window, cx);
+
         Self {
             bots: state.bots,
             shown: state.selected.clone(),
@@ -125,6 +167,10 @@ impl BotWindow {
             utc_offset: state.utc_offset,
             avatar_t: state.avatar_t,
             pane: Pane::Chat,
+            prefs,
+            drag: None,
+            sidebar_motion: TransitionState::default(),
+            details_motion,
             inspector_open: false,
             routines: None,
             plugins: None,
@@ -133,12 +179,14 @@ impl BotWindow {
             transcript,
             composer,
             search,
+            focus_handle,
             on_select: None,
             on_create: None,
             on_inspect: None,
             on_plugins: None,
             on_sign_out: None,
-            _subscriptions: [search_changed, appearance_changed],
+            on_prefs: None,
+            _subscriptions: [search_changed, appearance_changed, bounds_changed],
         }
     }
 
@@ -172,9 +220,23 @@ impl BotWindow {
         self.on_sign_out = Some(handler);
     }
 
+    pub fn set_on_prefs_change(&mut self, handler: PrefsHandler) {
+        self.on_prefs = Some(handler);
+    }
+
+    pub fn prefs(&self) -> WindowPrefs {
+        self.prefs
+    }
+
+    pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.sidebar_compact = !self.prefs.sidebar_compact;
+        self.emit_prefs(window, cx);
+        cx.notify();
+    }
+
     pub fn set_bots(&mut self, bots: &[BotSummary], cx: &mut Context<Self>) {
         self.bots = bots.to_vec();
-        self.sync_active_activity(cx);
+        self.sync_active_bot(cx);
         cx.notify();
     }
 
@@ -263,9 +325,13 @@ impl BotWindow {
         };
         let pending = matches!(self.creation, Creation::Pending { .. });
         let on_close = Self::handler(cx, |this, window, cx| this.close_new_bot(window, cx));
+        let on_exited = Self::handler(cx, |this, window, cx| this.finish_close_new_bot(window, cx));
         let appearance = self.appearance;
-        self.new_bot =
-            Some(cx.new(|cx| NewBot::new(pending, appearance, on_create, on_close, window, cx)));
+        self.new_bot = Some(cx.new(|cx| {
+            NewBot::new(
+                pending, appearance, on_create, on_close, on_exited, window, cx,
+            )
+        }));
         cx.notify();
     }
 
@@ -289,7 +355,7 @@ impl BotWindow {
             composer.set_placeholder(placeholder, window, cx);
         });
         self.routines = None;
-        self.sync_active_activity(cx);
+        self.sync_active_bot(cx);
         self.refresh_details(window, cx);
         cx.notify();
     }
@@ -324,13 +390,26 @@ impl BotWindow {
         self.bots.iter().find(|bot| bot.profile == profile)
     }
 
-    fn sync_active_activity(&mut self, cx: &mut Context<Self>) {
+    fn sync_active_bot(&mut self, cx: &mut Context<Self>) {
         let activity = active_activity(&self.bots, self.selected.as_deref());
+        let color = active_bot_color(&self.bots, self.selected.as_deref());
+        let model = active_bot_model(&self.bots, self.selected.as_deref());
         let running = activity != Activity::Idle;
-        self.composer
-            .update(cx, |composer, cx| composer.set_running(running, cx));
-        self.transcript
-            .update(cx, |transcript, cx| transcript.set_activity(&activity, cx));
+        self.composer.update(cx, |composer, cx| {
+            composer.set_running(running, cx);
+            composer.set_bot_color(color, cx);
+            composer.set_model(model, cx);
+        });
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.set_activity(&activity, cx);
+            transcript.set_bot_color(color, cx);
+        });
+    }
+
+    fn emit_prefs(&self, window: &mut Window, cx: &mut App) {
+        if let Some(handler) = self.on_prefs.clone() {
+            handler(self.prefs, window, cx);
+        }
     }
 
     fn select(&mut self, profile: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -348,6 +427,83 @@ impl BotWindow {
         cx.notify();
     }
 
+    fn close_inspector(&mut self, cx: &mut Context<Self>) {
+        if !self.inspector_open {
+            return;
+        }
+        self.inspector_open = false;
+        cx.notify();
+    }
+
+    fn reset_details_width(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.details_width = tokens::DETAILS_DEFAULT_WIDTH;
+        self.emit_prefs(window, cx);
+        cx.notify();
+    }
+
+    fn handle_drag_move(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(kind) = self.drag else {
+            return;
+        };
+        let window_width: f32 = window.viewport_size().width.into();
+        let x: f32 = position.x.into();
+        match kind {
+            ResizeDrag::Sidebar => {
+                let can_expand = window_width >= tokens::SIDEBAR_MIN_WIDTH + tokens::CHAT_MIN_WIDTH;
+                if self.prefs.sidebar_compact {
+                    if x >= tokens::SIDEBAR_SNAP_EXPAND && can_expand {
+                        self.prefs.sidebar_compact = false;
+                        self.prefs.sidebar_width =
+                            x.clamp(tokens::SIDEBAR_MIN_WIDTH, tokens::SIDEBAR_MAX_WIDTH);
+                    }
+                } else if x < tokens::SIDEBAR_SNAP_COLLAPSE {
+                    self.prefs.sidebar_compact = true;
+                } else {
+                    self.prefs.sidebar_width =
+                        x.clamp(tokens::SIDEBAR_MIN_WIDTH, tokens::SIDEBAR_MAX_WIDTH);
+                }
+            }
+            ResizeDrag::Details => {
+                let effective_sidebar_w = self.effective_sidebar_width(window_width);
+                let docked = can_dock_details(window_width, effective_sidebar_w);
+                let desired = if docked {
+                    window_width - x
+                } else {
+                    window_width - tokens::DETAILS_OVERLAY_INSET - x
+                };
+                if desired < tokens::DETAILS_DRAG_CLOSE_WIDTH {
+                    self.inspector_open = false;
+                    self.drag = None;
+                } else {
+                    let max_w = max_details_width(window_width, effective_sidebar_w, docked);
+                    self.prefs.details_width = desired.clamp(tokens::DETAILS_MIN_WIDTH, max_w);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn finish_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.take().is_some() {
+            self.emit_prefs(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn effective_sidebar_width(&self, window_width: f32) -> f32 {
+        let auto_rail = window_width < self.prefs.sidebar_width + tokens::CHAT_MIN_WIDTH;
+        if self.prefs.sidebar_compact || auto_rail {
+            tokens::SIDEBAR_RAIL_WIDTH
+        } else {
+            self.prefs.sidebar_width
+        }
+    }
+
     fn refresh_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.inspector_open
             && let Some(inspect) = self.on_inspect.clone()
@@ -362,6 +518,18 @@ impl BotWindow {
     }
 
     fn close_new_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = &self.new_bot else {
+            return;
+        };
+        if cx.reduce_motion() {
+            self.finish_close_new_bot(window, cx);
+            return;
+        }
+        dialog.update(cx, |dialog, cx| dialog.begin_close(cx));
+        cx.notify();
+    }
+
+    fn finish_close_new_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.new_bot.take().is_none() {
             return;
         }
@@ -384,9 +552,49 @@ impl BotWindow {
         Rc::new(move |window, cx| entity.update(cx, |this, cx| act(this, window, cx)))
     }
 
-    fn chat_pane(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let active_bot = self.active_bot();
-        let body = match active_bot {
+    fn chat_pane(
+        &mut self,
+        window_width: f32,
+        animated_sidebar_w: f32,
+        effective_sidebar_w: f32,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active_bot = self.active_bot().cloned();
+        let details_policy = if self.drag == Some(ResizeDrag::Details) {
+            Transition::new(Duration::ZERO)
+        } else {
+            Transition::new(tokens::DURATION_DETAILS).easing(tokens::EASE_SLIDE)
+        };
+        let target_details = if self.inspector_open && active_bot.is_some() {
+            1.0
+        } else {
+            0.0
+        };
+        let details_progress = self
+            .details_motion
+            .sample(target_details, details_policy, window, cx)
+            .value
+            .clamp(0.0, 1.0);
+        let details_visible =
+            active_bot.is_some() && (self.inspector_open || details_progress > 0.001);
+        let details_docked = can_dock_details(window_width, effective_sidebar_w);
+        let max_w = max_details_width(window_width, effective_sidebar_w, details_docked);
+        let details_w = self
+            .prefs
+            .details_width
+            .clamp(tokens::DETAILS_MIN_WIDTH, max_w);
+        let docked_take = if details_visible && details_docked {
+            details_w * details_progress
+        } else {
+            0.0
+        };
+        let chat_col_w = (window_width - animated_sidebar_w - docked_take).max(0.0);
+        self.transcript
+            .update(cx, |transcript, _| transcript.set_pane_width(chat_col_w));
+
+        let body = match active_bot.as_ref() {
             Some(bot) if self.transcript.read(cx).is_empty() => {
                 chat_empty(bot, self.avatar_t, palette).into_any_element()
             }
@@ -394,43 +602,76 @@ impl BotWindow {
             None => no_bot(self.link, &self.server, palette).into_any_element(),
         };
         let toggle = Self::handler(cx, |this, window, cx| this.toggle_inspector(window, cx));
+        let close_details = Self::handler(cx, |this, _, cx| this.close_inspector(cx));
+        let reset_details =
+            Self::handler(cx, |this, window, cx| this.reset_details_width(window, cx));
+        let entity = cx.entity();
+        let start_details_resize =
+            Rc::new(move |_: Point<Pixels>, _: &mut Window, cx: &mut App| {
+                entity.update(cx, |this, cx| {
+                    this.drag = Some(ResizeDrag::Details);
+                    cx.notify();
+                });
+            });
+
+        let header = chat_header(
+            ChatHeader {
+                bot: active_bot.as_ref(),
+                avatar_t: self.avatar_t,
+                inspector_open: self.inspector_open,
+                header_width: chat_col_w,
+                palette,
+                on_toggle_inspector: toggle.clone(),
+            },
+            window,
+            cx,
+        );
+        let details_panel = active_bot.as_ref().filter(|_| details_visible).map(|bot| {
+            let panel_hdr = panel_header(palette, close_details.clone(), window, cx);
+            inspector(
+                DetailsPanel {
+                    bot,
+                    routines: self.routines.as_deref(),
+                    avatar_t: self.avatar_t,
+                    width: details_w,
+                    open: self.inspector_open,
+                    docked: details_docked,
+                    progress: details_progress,
+                    palette,
+                    on_close: close_details,
+                    on_resize_start: start_details_resize,
+                    on_resize_reset: reset_details,
+                },
+                panel_hdr,
+            )
+        });
+
+        let chat_column = div()
+            .id("chat-column")
+            .test_support()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .when_some(link_banner(self.link, palette), |d, banner| d.child(banner))
+            .child(body)
+            .when(active_bot.is_some(), |d| d.child(self.composer.clone()))
+            .child(header);
 
         div()
             .id("chat-pane")
             .test_support()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .flex_row()
-            .bg(rgb(palette.panel))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .child(chat_header(
-                        active_bot,
-                        self.avatar_t,
-                        self.inspector_open,
-                        palette,
-                        toggle.clone(),
-                    ))
-                    .when_some(link_banner(self.link, palette), |d, banner| d.child(banner))
-                    .child(body)
-                    .when(active_bot.is_some(), |d| d.child(self.composer.clone())),
-            )
-            .when_some(active_bot.filter(|_| self.inspector_open), |d, bot| {
-                d.child(inspector(
-                    bot,
-                    self.routines.as_deref(),
-                    self.avatar_t,
-                    palette,
-                    panel_header(palette, toggle),
-                ))
-            })
+            .bg(rgb(palette.bg_pane))
+            .child(chat_column)
+            .children(details_panel)
             .into_any_element()
     }
 
@@ -454,7 +695,7 @@ impl BotWindow {
             .h_full()
             .flex()
             .flex_col()
-            .bg(rgb(palette.panel))
+            .bg(rgb(palette.bg_pane))
             .child(page_header(name, palette))
             .child(body)
             .into_any_element()
@@ -464,9 +705,29 @@ impl BotWindow {
 impl Render for BotWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = tokens::palette(self.appearance);
+        let window_width: f32 = window.viewport_size().width.into();
+        let effective_sidebar_w = self.effective_sidebar_width(window_width);
+        let sidebar_policy = if self.drag == Some(ResizeDrag::Sidebar) {
+            Transition::new(Duration::ZERO)
+        } else {
+            Transition::new(tokens::DURATION_SIDEBAR).easing(tokens::EASE_DECEL)
+        };
+        let animated_sidebar_w = self
+            .sidebar_motion
+            .sample(effective_sidebar_w, sidebar_policy, window, cx)
+            .value;
+        let rail = animated_sidebar_w <= RAIL_TRANSITION_THRESHOLD;
+
         let entity = cx.entity();
         let on_select: SelectBotHandler = Rc::new(move |profile, window, cx| {
             entity.update(cx, |this, cx| this.select(profile, window, cx));
+        });
+        let resize_entity = cx.entity();
+        let on_sidebar_resize = Rc::new(move |_: Point<Pixels>, _: &mut Window, cx: &mut App| {
+            resize_entity.update(cx, |this, cx| {
+                this.drag = Some(ResizeDrag::Sidebar);
+                cx.notify();
+            });
         });
         let active_footer = match self.pane {
             Pane::Chat => None,
@@ -481,35 +742,87 @@ impl Render for BotWindow {
                 search: &self.search,
                 account: &self.server,
                 appearance: self.appearance,
+                width: animated_sidebar_w,
+                rail,
                 now_unix: self.now_unix,
                 utc_offset: self.utc_offset,
                 avatar_t: self.avatar_t,
                 on_select,
                 on_new_bot: Self::handler(cx, |this, window, cx| this.new_bot(window, cx)),
+                on_toggle_compact: Self::handler(cx, |this, window, cx| {
+                    this.toggle_sidebar(window, cx)
+                }),
                 on_plugins: Self::handler(cx, |this, window, cx| this.show_plugins(window, cx)),
                 on_account: Self::handler(cx, |this, _, cx| this.show_settings(cx)),
+                on_resize_start: on_sidebar_resize,
             },
             window,
             cx,
         )
         .into_any_element();
         let main = match self.pane {
-            Pane::Chat => self.chat_pane(palette, cx),
+            Pane::Chat => self.chat_pane(
+                window_width,
+                animated_sidebar_w,
+                effective_sidebar_w,
+                palette,
+                window,
+                cx,
+            ),
             Pane::Plugins | Pane::Settings => self.page(palette),
         };
 
         div()
             .id("app-window")
             .test_support()
+            .key_context("BotWindow")
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                this.toggle_sidebar(window, cx);
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    this.handle_drag_move(event.position, window, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.finish_drag(window, cx)),
+            )
             .relative()
             .size_full()
             .flex()
             .flex_row()
-            .bg(rgb(palette.panel))
-            .text_color(rgb(palette.ink))
+            .bg(rgb(palette.bg_pane))
+            .text_color(rgb(palette.text_primary))
             .child(side)
             .child(main)
             .children(self.new_bot.clone())
+    }
+}
+
+fn bind_keys_once(cx: &mut App) {
+    let bound = cx.default_global::<KeysBound>();
+    if bound.0 {
+        return;
+    }
+    bound.0 = true;
+    cx.bind_keys([KeyBinding::new("cmd-b", ToggleSidebar, Some("BotWindow"))]);
+}
+
+fn can_dock_details(window_width: f32, sidebar_width: f32) -> bool {
+    window_width >= sidebar_width + tokens::CHAT_MIN_WIDTH + tokens::DETAILS_MIN_WIDTH
+}
+
+fn max_details_width(window_width: f32, sidebar_width: f32, docked: bool) -> f32 {
+    let available = (window_width - sidebar_width).max(0.0);
+    if docked {
+        (available / 2.0)
+            .floor()
+            .min(available - tokens::CHAT_MIN_WIDTH)
+            .max(tokens::DETAILS_MIN_WIDTH)
+    } else {
+        (available - tokens::DETAILS_OVERLAY_INSET * 2.0).max(tokens::DETAILS_MIN_WIDTH)
     }
 }
 
@@ -517,6 +830,18 @@ fn active_activity(bots: &[BotSummary], selected: Option<&str>) -> Activity {
     selected
         .and_then(|profile| bots.iter().find(|bot| bot.profile == profile))
         .map_or(Activity::Idle, |bot| bot.activity.clone())
+}
+
+fn active_bot_color(bots: &[BotSummary], selected: Option<&str>) -> Color {
+    selected
+        .and_then(|profile| bots.iter().find(|bot| bot.profile == profile))
+        .map_or(Color::Blue, |bot| Identity::from_name(&bot.profile).color)
+}
+
+fn active_bot_model(bots: &[BotSummary], selected: Option<&str>) -> String {
+    selected
+        .and_then(|profile| bots.iter().find(|bot| bot.profile == profile))
+        .map_or_else(String::new, |bot| bot.model.clone())
 }
 
 fn composer_placeholder(bots: &[BotSummary], selected: Option<&str>) -> String {
@@ -567,19 +892,19 @@ fn chat_empty(bot: &BotSummary, avatar_t: f32, palette: Palette) -> impl IntoEle
                     div()
                         .id("chat-empty-name")
                         .test_support()
-                        .text_size(px(tokens::FONT_SIZE_TITLE))
-                        .line_height(px(tokens::LINE_HEIGHT_TITLE))
+                        .text_size(px(tokens::FONT_SIZE_XXL))
+                        .line_height(px(tokens::LINE_HEIGHT_XXL))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(palette.ink))
+                        .text_color(rgb(palette.text_primary))
                         .child(bot.name.clone()),
                 )
                 .child(
                     div()
                         .id("chat-empty-subtitle")
                         .test_support()
-                        .text_size(px(tokens::FONT_SIZE_BODY))
-                        .line_height(px(tokens::LINE_HEIGHT_BODY))
-                        .text_color(rgba(palette.ink_60))
+                        .text_size(px(tokens::FONT_SIZE_BASE))
+                        .line_height(px(tokens::LINE_HEIGHT_BASE))
+                        .text_color(rgba(palette.text_secondary))
                         .child(EMPTY_SUBTITLE),
                 ),
         )
@@ -613,17 +938,17 @@ fn no_bot(link: Link, server: &str, palette: Palette) -> impl IntoElement {
         .gap(px(tokens::EMPTY_TEXT_GAP))
         .child(
             div()
-                .text_size(px(tokens::FONT_SIZE_BODY))
-                .line_height(px(tokens::LINE_HEIGHT_BODY))
+                .text_size(px(tokens::FONT_SIZE_BASE))
+                .line_height(px(tokens::LINE_HEIGHT_BASE))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(palette.ink))
+                .text_color(rgb(palette.text_primary))
                 .child(headline),
         )
         .child(
             div()
-                .text_size(px(tokens::FONT_SIZE_SUB))
-                .line_height(px(tokens::LINE_HEIGHT_SUB))
-                .text_color(rgba(palette.ink_60))
+                .text_size(px(tokens::FONT_SIZE_SM))
+                .line_height(px(tokens::LINE_HEIGHT_SM))
+                .text_color(rgba(palette.text_secondary))
                 .child(detail),
         )
 }
@@ -632,18 +957,18 @@ fn link_banner(link: Link, palette: Palette) -> Option<impl IntoElement> {
     let (bg, fg, label) = match link {
         Link::Online => return None,
         Link::Connecting => (
-            palette.banner_connecting_bg,
-            palette.banner_connecting_ink,
+            palette.warn_secondary,
+            palette.warn_text,
             "Connecting to Hermes...".to_owned(),
         ),
         Link::Offline => (
-            palette.banner_offline_bg,
-            palette.banner_offline_ink,
+            palette.danger_secondary,
+            palette.danger_text,
             "Offline. Showing saved messages.".to_owned(),
         ),
         Link::Refused => (
-            palette.banner_offline_bg,
-            palette.banner_offline_ink,
+            palette.danger_secondary,
+            palette.danger_text,
             format!("Sign-in needed. {REFUSED_ADVICE}"),
         ),
     };
@@ -654,6 +979,7 @@ fn link_banner(link: Link, palette: Palette) -> Option<impl IntoElement> {
             .test_support()
             .role(Role::Status)
             .aria_label(label.clone())
+            .mt(px(tokens::TRANSCRIPT_PAD_TOP))
             .h(px(tokens::BANNER_HEIGHT))
             .w_full()
             .px(px(tokens::BANNER_PAD_X))
@@ -662,9 +988,9 @@ fn link_banner(link: Link, palette: Palette) -> Option<impl IntoElement> {
             .flex_row()
             .items_center()
             .gap(px(tokens::BANNER_GAP))
-            .bg(rgb(bg))
-            .border_b(px(tokens::SUBTLE_BORDER))
-            .border_color(rgba(palette.ink_10))
+            .bg(rgba(bg))
+            .border_y(px(tokens::BORDER_HAIRLINE))
+            .border_color(rgba(palette.border_tertiary))
             .child(
                 div()
                     .w(px(tokens::BANNER_DOT_SIZE))
@@ -677,8 +1003,8 @@ fn link_banner(link: Link, palette: Palette) -> Option<impl IntoElement> {
                 div()
                     .id("link-banner-label")
                     .test_support()
-                    .text_size(px(tokens::FONT_SIZE_META))
-                    .line_height(px(tokens::LINE_HEIGHT_META))
+                    .text_size(px(tokens::FONT_SIZE_XS))
+                    .line_height(px(tokens::LINE_HEIGHT_XS))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(fg))
                     .child(label),

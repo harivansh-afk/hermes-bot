@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use hermes_cache::Cache;
+use hermes_cache::{Cache, SavedPrefs};
 use hermes_core::{Client, SavedBot, SavedRoster};
 
 fn scratch(name: &str) -> PathBuf {
@@ -72,4 +72,18 @@ fn a_roster_written_before_bots_had_descriptions_still_loads() {
     let roster = Cache::open(&dir).expect("reopens").roster().expect("loads");
     assert_eq!(roster.bots[0].profile, "default");
     assert_eq!(roster.bots[0].description, "");
+}
+
+#[test]
+fn window_prefs_roundtrip() {
+    let dir = scratch("prefs");
+    let cache = Cache::open(&dir).expect("cache opens");
+    assert_eq!(cache.prefs(), None);
+    let prefs = SavedPrefs {
+        sidebar_width: 340.0,
+        sidebar_compact: true,
+        details_width: 360.0,
+    };
+    cache.store_prefs(prefs).expect("prefs store");
+    assert_eq!(Cache::open(&dir).expect("reopens").prefs(), Some(prefs));
 }

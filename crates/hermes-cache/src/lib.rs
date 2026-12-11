@@ -3,11 +3,20 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use hermes_core::{Row, SavedRoster};
+use serde_json::{Value, json};
 
 const SCHEMA_VERSION: &str = "2";
 const VERSION_FILE: &str = "schema_version";
 const ROSTER_FILE: &str = "roster.json";
+const PREFS_FILE: &str = "prefs.json";
 const BOTS_DIR: &str = "bots";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SavedPrefs {
+    pub sidebar_width: f32,
+    pub sidebar_compact: bool,
+    pub details_width: f32,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum CacheError {
@@ -48,12 +57,31 @@ impl Cache {
         serde_json::from_slice(&bytes).ok()
     }
 
+    pub fn prefs(&self) -> Option<SavedPrefs> {
+        let bytes = fs::read(self.dir.join(PREFS_FILE)).ok()?;
+        let value: Value = serde_json::from_slice(&bytes).ok()?;
+        Some(SavedPrefs {
+            sidebar_width: value.get("sidebar_width")?.as_f64()? as f32,
+            sidebar_compact: value.get("sidebar_compact")?.as_bool()?,
+            details_width: value.get("details_width")?.as_f64()? as f32,
+        })
+    }
+
     pub fn store_roster(&self, roster: &SavedRoster) -> Result<(), CacheError> {
         self.replace(&self.dir.join(ROSTER_FILE), &serde_json::to_vec(roster)?)
     }
 
     pub fn store_chat(&self, profile: &str, rows: &[Row]) -> Result<(), CacheError> {
         self.replace(&self.chat_path(profile), &serde_json::to_vec(rows)?)
+    }
+
+    pub fn store_prefs(&self, prefs: SavedPrefs) -> Result<(), CacheError> {
+        let payload = json!({
+            "sidebar_width": prefs.sidebar_width,
+            "sidebar_compact": prefs.sidebar_compact,
+            "details_width": prefs.details_width,
+        });
+        self.replace(&self.dir.join(PREFS_FILE), &serde_json::to_vec(&payload)?)
     }
 
     pub fn clear(self) -> Result<(), CacheError> {

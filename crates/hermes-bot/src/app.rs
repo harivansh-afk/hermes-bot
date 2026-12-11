@@ -6,11 +6,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_channel::{Receiver, Sender, bounded, unbounded};
 use gpui_kit::*;
-use hermes_cache::Cache;
+use hermes_cache::{Cache, SavedPrefs};
 use hermes_core::{Activity, Client, Effect, Input, Row, SavedRoster, Tag};
 use hermes_net::{Command, Endpoint};
 use hermes_proto::{CallId, ConnState, Output, Reply, RpcError};
-use hermes_ui::{BotWindow, ConnectView, WindowState, tokens};
+use hermes_ui::{BotWindow, ConnectView, WindowPrefs, WindowState, tokens};
 
 const COMMAND_CAPACITY: usize = 256;
 const OUTPUT_CAPACITY: usize = 1024;
@@ -36,7 +36,10 @@ pub struct Setup {
     pub account: Account,
 }
 
-type Save = (SavedRoster, Vec<(String, Vec<Row>)>);
+enum Save {
+    State(SavedRoster, Vec<(String, Vec<Row>)>),
+    Prefs(SavedPrefs),
+}
 
 #[derive(Default)]
 struct OpenWindows(Vec<(AnyWindowHandle, WeakEntity<BotWindow>)>);
@@ -144,6 +147,14 @@ fn show(
         })
         .detach();
 
+    let prefs = cache
+        .as_ref()
+        .and_then(Cache::prefs)
+        .map_or_else(WindowPrefs::default, |saved| WindowPrefs {
+            sidebar_width: saved.sidebar_width,
+            sidebar_compact: saved.sidebar_compact,
+            details_width: saved.details_width,
+        });
     let state = WindowState {
         bots: client.bots(),
         selected: client.selected().map(str::to_owned),
@@ -153,6 +164,7 @@ fn show(
         now_unix: now_unix(),
         utc_offset: utc_offset(),
         avatar_t: 0.0,
+        prefs,
     };
     let (saves, pending) = unbounded::<Save>();
     let writer = cx
@@ -162,6 +174,7 @@ fn show(
     let (ask, asked) = bounded::<Input>(COMMAND_CAPACITY);
     let opening = gpui_kit::open_window(window_options(), cx, {
         let ask = ask.clone();
+        let pref_saves = saves.clone();
         move |window, cx| {
             cx.new(|cx| {
                 let send = ask.clone();
@@ -173,7 +186,7 @@ fn show(
                     window,
                     cx,
                 );
-                wire(&mut view, &ask, sign_out, cx);
+                wire(&mut view, &ask, sign_out, pref_saves, cx);
                 view
             })
         }
@@ -209,13 +222,20 @@ fn show(
 }
 
 async fn write(cache: Option<Cache>, pending: Receiver<Save>) {
-    while let Ok((roster, chats)) = pending.recv().await {
+    while let Ok(item) = pending.recv().await {
         let Some(cache) = &cache else {
             continue;
         };
-        let _ = cache.store_roster(&roster);
-        for (profile, rows) in chats {
-            let _ = cache.store_chat(&profile, &rows);
+        match item {
+            Save::State(roster, chats) => {
+                let _ = cache.store_roster(&roster);
+                for (profile, rows) in chats {
+                    let _ = cache.store_chat(&profile, &rows);
+                }
+            }
+            Save::Prefs(prefs) => {
+                let _ = cache.store_prefs(prefs);
+            }
         }
     }
 }
@@ -224,8 +244,16 @@ fn wire(
     view: &mut BotWindow,
     ask: &Sender<Input>,
     sign_out: Sender<()>,
+    saves: Sender<Save>,
     cx: &mut Context<BotWindow>,
 ) {
+    view.set_on_prefs_change(Rc::new(move |prefs, _, _| {
+        let _ = saves.try_send(Save::Prefs(SavedPrefs {
+            sidebar_width: prefs.sidebar_width,
+            sidebar_compact: prefs.sidebar_compact,
+            details_width: prefs.details_width,
+        }));
+    }));
     let select = ask.clone();
     view.set_on_select(Rc::new(move |profile, _, _| {
         let _ = select.try_send(Input::Select(profile.to_owned()));
@@ -418,7 +446,7 @@ impl Shell {
             .iter()
             .filter_map(|bot| Some((bot.profile.clone(), self.client.saved_chat(&bot.profile)?)))
             .collect();
-        let _ = self.saves.try_send((roster, chats));
+        let _ = self.saves.try_send(Save::State(roster, chats));
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) -> Option<Duration> {

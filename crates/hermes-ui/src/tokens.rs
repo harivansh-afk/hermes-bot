@@ -1,4 +1,10 @@
-use gpui_kit::*;
+use std::time::Duration;
+
+use gpui_kit::{
+    base::motion::{Easing, LinearStop},
+    *,
+};
+use hermes_avatar::Color;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Appearance {
@@ -18,221 +24,450 @@ impl From<WindowAppearance> for Appearance {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
-    pub panel: u32,
-    pub sidebar: u32,
-    pub board: u32,
-    pub card: u32,
-    pub ink: u32,
-    pub ink_60: u32,
-    pub ink_40: u32,
-    pub ink_30: u32,
-    pub ink_15: u32,
-    pub ink_10: u32,
-    pub ink_solid: u32,
-    pub on_ink: u32,
-    pub primary: u32,
-    pub on_primary: u32,
-    pub working_pill_bg: u32,
+    pub bg_pane: u32,
+    pub bg_chrome: u32,
+    pub bg_sidebar: u32,
+    pub bg_elevated: u32,
+    pub bg_elevated_hover: u32,
+    pub bg_scrim: u32,
+    pub bg_hover: u32,
+    pub bg_active: u32,
+    pub bg_primary: u32,
+    pub bg_primary_hover: u32,
+    pub bg_secondary: u32,
+    pub bg_secondary_hover: u32,
+    pub fill_bubble_agent: u32,
+    pub fill_bubble_user: u32,
+    pub text_primary: u32,
+    pub text_secondary: u32,
+    pub text_tertiary: u32,
+    pub text_quaternary: u32,
+    pub text_on_primary: u32,
+    pub text_inverted: u32,
+    pub icon_primary: u32,
+    pub icon_secondary: u32,
+    pub icon_tertiary: u32,
+    pub icon_quaternary: u32,
+    pub border_primary: u32,
+    pub border_secondary: u32,
+    pub border_tertiary: u32,
+    pub border_quaternary: u32,
+    pub shadow_control: u32,
+    pub shadow_card: u32,
+    pub shadow_inline_ambient: u32,
+    pub shadow_inline_key: u32,
+    pub shadow_popover_ambient: u32,
+    pub shadow_popover_key: u32,
+    pub shadow_modal_ambient: u32,
+    pub shadow_modal_key: u32,
+    pub shadow_ring: u32,
+    pub accent_primary: u32,
+    pub accent_selection: u32,
+    pub danger_primary: u32,
+    pub danger_primary_hover: u32,
+    pub danger_secondary: u32,
+    pub danger_text: u32,
+    pub success_primary: u32,
+    pub warn_primary: u32,
+    pub warn_secondary: u32,
+    pub warn_text: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BotAccent {
     pub bubble_user: u32,
-    pub bubble_bot: u32,
-    pub on_bubble: u32,
-    pub selected: u32,
-    pub hover: u32,
-    pub control_fill: u32,
-    pub composer_bg: u32,
-    pub scrollbar_thumb: u32,
-    pub brand: u32,
-    pub success: u32,
-    pub danger: u32,
-    pub warning: u32,
-    pub selection_bg: u32,
-    pub banner_connecting_bg: u32,
-    pub banner_connecting_ink: u32,
-    pub banner_offline_bg: u32,
-    pub banner_offline_ink: u32,
+    pub cta_bg: u32,
+    pub cta_bg_hover: u32,
+    pub cta_bg_disabled: u32,
+    pub link_text: u32,
 }
 
 pub const LIGHT: Palette = Palette {
-    panel: 0xfefefc,
-    sidebar: 0xf9f8f7,
-    board: 0xf2f0ee,
-    card: 0xe7e5e3,
-    ink: 0x2c2c2b,
-    ink_60: 0x2c2c2b99,
-    ink_40: 0x2c2c2b66,
-    ink_30: 0x2c2c2b4c,
-    ink_15: 0x2c2c2b26,
-    ink_10: 0x2c2c2b1a,
-    ink_solid: 0x0a0a0a,
-    on_ink: 0xfefefc,
-    primary: 0x0a0a0a,
-    on_primary: 0xfefefc,
-    working_pill_bg: 0x0a0a0a12,
-    bubble_user: 0x0a0a0a,
-    bubble_bot: 0xe7e5e3,
-    on_bubble: 0xfefefc,
-    selected: 0x2b1c0012,
-    hover: 0x3b14000d,
-    control_fill: 0x3b14000d,
-    composer_bg: 0xfefefc,
-    scrollbar_thumb: 0x7777772b,
-    brand: 0x1084fe,
-    success: 0x05a95f,
-    danger: 0xff263c,
-    warning: 0xff6700,
-    selection_bg: 0x1084fe33,
-    banner_connecting_bg: 0xfff6e8,
-    banner_connecting_ink: 0xc27400,
-    banner_offline_bg: 0xffebed,
-    banner_offline_ink: 0xc21d2e,
+    bg_pane: 0xffffff,
+    bg_chrome: 0xfcfcfc,
+    bg_sidebar: 0xf5f5f5,
+    bg_elevated: 0xffffff,
+    bg_elevated_hover: 0xf1f1f1,
+    bg_scrim: 0x00000080,
+    bg_hover: 0x1c1c1c0f,
+    bg_active: 0x1c1c1c14,
+    bg_primary: 0x1c1c1c,
+    bg_primary_hover: 0x363636,
+    bg_secondary: 0x1c1c1c0f,
+    bg_secondary_hover: 0x1c1c1c1a,
+    fill_bubble_agent: 0x1c1c1c0f,
+    fill_bubble_user: 0x1c1c1cff,
+    text_primary: 0x1c1c1c,
+    text_secondary: 0x1c1c1cad,
+    text_tertiary: 0x1c1c1c8f,
+    text_quaternary: 0x1c1c1c66,
+    text_on_primary: 0xffffff,
+    text_inverted: 0xfcfcfc,
+    icon_primary: 0x1c1c1ceb,
+    icon_secondary: 0x1c1c1ca8,
+    icon_tertiary: 0x1c1c1c85,
+    icon_quaternary: 0x1c1c1c52,
+    border_primary: 0x1c1c1c3d,
+    border_secondary: 0x1c1c1c1f,
+    border_tertiary: 0x1c1c1c14,
+    border_quaternary: 0x1c1c1c0f,
+    shadow_control: 0x1c1c1c1f,
+    shadow_card: 0x1c1c1c09,
+    shadow_inline_ambient: 0x1c1c1c14,
+    shadow_inline_key: 0x1c1c1c0f,
+    shadow_popover_ambient: 0x1c1c1c1a,
+    shadow_popover_key: 0x1c1c1c1a,
+    shadow_modal_ambient: 0x1c1c1c1a,
+    shadow_modal_key: 0x1c1c1c1a,
+    shadow_ring: 0x1c1c1c01,
+    accent_primary: 0x1680f3,
+    accent_selection: 0x1680f347,
+    danger_primary: 0xe72e3b,
+    danger_primary_hover: 0xc82532,
+    danger_secondary: 0xfb2b3e17,
+    danger_text: 0xcd2834,
+    success_primary: 0x10ab61,
+    warn_primary: 0xda830e,
+    warn_secondary: 0xf5931217,
+    warn_text: 0xaa6300,
 };
 
 pub const DARK: Palette = Palette {
-    panel: 0x181716,
-    sidebar: 0x181716,
-    board: 0x181716,
-    card: 0x2b2a29,
-    ink: 0xfcfcfc,
-    ink_60: 0xfcfcfc99,
-    ink_40: 0xfcfcfc66,
-    ink_30: 0xfcfcfc4c,
-    ink_15: 0xfcfcfc26,
-    ink_10: 0xfcfcfc1a,
-    ink_solid: 0x2b2927,
-    on_ink: 0xfcfcfc,
-    primary: 0xffffff,
-    on_primary: 0x201f1d,
-    working_pill_bg: 0xffffff12,
-    bubble_user: 0x5a5958,
-    bubble_bot: 0x2b2a29,
-    on_bubble: 0xfcfcfc,
-    selected: 0xffffff1a,
-    hover: 0xffffff0e,
-    control_fill: 0xffffff0e,
-    composer_bg: 0x201f1d,
-    scrollbar_thumb: 0x7777772b,
-    brand: 0x1084fe,
-    success: 0x00c972,
-    danger: 0xff263c,
-    warning: 0xff6700,
-    selection_bg: 0x1084fe4d,
-    banner_connecting_bg: 0x433321,
-    banner_connecting_ink: 0xe0b388,
-    banner_offline_bg: 0x452623,
-    banner_offline_ink: 0xe78f8a,
+    bg_pane: 0x161616,
+    bg_chrome: 0x121212,
+    bg_sidebar: 0x0e0e0e,
+    bg_elevated: 0x1f1f1f,
+    bg_elevated_hover: 0x2c2c2c,
+    bg_scrim: 0x000000b2,
+    bg_hover: 0xf5f5f50f,
+    bg_active: 0xf5f5f514,
+    bg_primary: 0xf5f5f5,
+    bg_primary_hover: 0xdbdbdb,
+    bg_secondary: 0xf5f5f50a,
+    bg_secondary_hover: 0xf5f5f514,
+    fill_bubble_agent: 0xf5f5f50a,
+    fill_bubble_user: 0xf5f5f52e,
+    text_primary: 0xf5f5f5,
+    text_secondary: 0xf5f5f5a8,
+    text_tertiary: 0xf5f5f58a,
+    text_quaternary: 0xf5f5f561,
+    text_on_primary: 0xf5f5f5,
+    text_inverted: 0x121212,
+    icon_primary: 0xf5f5f5e6,
+    icon_secondary: 0xf5f5f5a3,
+    icon_tertiary: 0xf5f5f580,
+    icon_quaternary: 0xf5f5f54d,
+    border_primary: 0xf5f5f538,
+    border_secondary: 0xf5f5f51a,
+    border_tertiary: 0xf5f5f50f,
+    border_quaternary: 0xf5f5f50a,
+    shadow_control: 0x00000052,
+    shadow_card: 0x0000003d,
+    shadow_inline_ambient: 0x0000005c,
+    shadow_inline_key: 0x0000003d,
+    shadow_popover_ambient: 0x0000007a,
+    shadow_popover_key: 0x00000052,
+    shadow_modal_ambient: 0x0000008f,
+    shadow_modal_key: 0x0000005c,
+    shadow_ring: 0xf5f5f51f,
+    accent_primary: 0x116dd2,
+    accent_selection: 0x116dd247,
+    danger_primary: 0xcf2b35,
+    danger_primary_hover: 0xf73643,
+    danger_secondary: 0xfc2c3e12,
+    danger_text: 0xff6463,
+    success_primary: 0x0e9f5a,
+    warn_primary: 0xc8770c,
+    warn_secondary: 0xf6941212,
+    warn_text: 0xe28600,
 };
 
-pub const SHADOW_RING: u32 = 0xe4e4e40a;
-pub const SHADOW_COMPOSER_NEAR: u32 = 0x0000000f;
-pub const SHADOW_COMPOSER_FAR: u32 = 0x0000000d;
+pub const fn palette(appearance: Appearance) -> Palette {
+    match appearance {
+        Appearance::Light => LIGHT,
+        Appearance::Dark => DARK,
+    }
+}
 
-pub const WINDOW_WIDTH: f32 = 1024.0;
-pub const WINDOW_HEIGHT: f32 = 768.0;
-pub const WINDOW_MIN_WIDTH: f32 = 704.0;
-pub const WINDOW_MIN_HEIGHT: f32 = 480.0;
-pub const WINDOW_RADIUS: f32 = 16.0;
+pub const fn bot_accent(color: Color, appearance: Appearance) -> BotAccent {
+    match (color, appearance) {
+        (Color::Black | Color::Gray, Appearance::Light) => BotAccent {
+            bubble_user: 0x1c1c1cff,
+            cta_bg: 0x1680f3,
+            cta_bg_hover: 0x126fd4,
+            cta_bg_disabled: 0x1680f32b,
+            link_text: 0x0b6dd3,
+        },
+        (Color::Black | Color::Gray, Appearance::Dark) => BotAccent {
+            bubble_user: 0xf5f5f52e,
+            cta_bg: 0x116dd2,
+            cta_bg_hover: 0x1784fb,
+            cta_bg_disabled: 0x116dd226,
+            link_text: 0x4d9bff,
+        },
+        (Color::Brown, Appearance::Light) => BotAccent {
+            bubble_user: 0x86592eff,
+            cta_bg: 0x9d6937,
+            cta_bg_hover: 0x86592e,
+            cta_bg_disabled: 0x9d69372b,
+            link_text: 0x996b42,
+        },
+        (Color::Brown, Appearance::Dark) => BotAccent {
+            bubble_user: 0x8c5d31ff,
+            cta_bg: 0x8c5d31,
+            cta_bg_hover: 0xaa723d,
+            cta_bg_disabled: 0x8c5d3126,
+            link_text: 0xc59e7d,
+        },
+        (Color::Red, Appearance::Light) => BotAccent {
+            bubble_user: 0xc82532ff,
+            cta_bg: 0xe72e3b,
+            cta_bg_hover: 0xc82532,
+            cta_bg_disabled: 0xe72e3b2b,
+            link_text: 0xcd2834,
+        },
+        (Color::Red, Appearance::Dark) => BotAccent {
+            bubble_user: 0xcf2b35ff,
+            cta_bg: 0xcf2b35,
+            cta_bg_hover: 0xf73643,
+            cta_bg_disabled: 0xcf2b3526,
+            link_text: 0xff6463,
+        },
+        (Color::Orange, Appearance::Light) => BotAccent {
+            bubble_user: 0xd2550aff,
+            cta_bg: 0xee620d,
+            cta_bg_hover: 0xd2550a,
+            cta_bg_disabled: 0xee620d2b,
+            link_text: 0xc14c00,
+        },
+        (Color::Orange, Appearance::Dark) => BotAccent {
+            bubble_user: 0xcd5309ff,
+            cta_bg: 0xcd5309,
+            cta_bg_hover: 0xf4650e,
+            cta_bg_disabled: 0xcd530926,
+            link_text: 0xfe6600,
+        },
+        (Color::Yellow, Appearance::Light) => BotAccent {
+            bubble_user: 0xc2730bff,
+            cta_bg: 0xda830e,
+            cta_bg_hover: 0xc2730b,
+            cta_bg_disabled: 0xda830e2b,
+            link_text: 0xaa6300,
+        },
+        (Color::Yellow, Appearance::Dark) => BotAccent {
+            bubble_user: 0xc8770cff,
+            cta_bg: 0xc8770c,
+            cta_bg_hover: 0xea8c10,
+            cta_bg_disabled: 0xc8770c26,
+            link_text: 0xe28600,
+        },
+        (Color::Green, Appearance::Light) => BotAccent {
+            bubble_user: 0x0d9655ff,
+            cta_bg: 0x10ab61,
+            cta_bg_hover: 0x0d9655,
+            cta_bg_disabled: 0x10ab612b,
+            link_text: 0x00854a,
+        },
+        (Color::Green, Appearance::Dark) => BotAccent {
+            bubble_user: 0x0e9f5aff,
+            cta_bg: 0x0e9f5a,
+            cta_bg_hover: 0x13bb6b,
+            cta_bg_disabled: 0x0e9f5a26,
+            link_text: 0x00ba69,
+        },
+        (Color::Cyan, Appearance::Light) => BotAccent {
+            bubble_user: 0x0d9381ff,
+            cta_bg: 0x10a693,
+            cta_bg_hover: 0x0d9381,
+            cta_bg_disabled: 0x10a6932b,
+            link_text: 0x008273,
+        },
+        (Color::Cyan, Appearance::Dark) => BotAccent {
+            bubble_user: 0x0e9886ff,
+            cta_bg: 0x0e9886,
+            cta_bg_hover: 0x12b39f,
+            cta_bg_disabled: 0x0e988626,
+            link_text: 0x00b7a2,
+        },
+        (Color::Blue, Appearance::Light) => BotAccent {
+            bubble_user: 0x126fd4ff,
+            cta_bg: 0x1680f3,
+            cta_bg_hover: 0x126fd4,
+            cta_bg_disabled: 0x1680f32b,
+            link_text: 0x0b6dd3,
+        },
+        (Color::Blue, Appearance::Dark) => BotAccent {
+            bubble_user: 0x116dd2ff,
+            cta_bg: 0x116dd2,
+            cta_bg_hover: 0x1784fb,
+            cta_bg_disabled: 0x116dd226,
+            link_text: 0x4d9bff,
+        },
+        (Color::Violet, Appearance::Light) => BotAccent {
+            bubble_user: 0x7442d1ff,
+            cta_bg: 0x8351e4,
+            cta_bg_hover: 0x7442d1,
+            cta_bg_disabled: 0x8351e42b,
+            link_text: 0x7547d0,
+        },
+        (Color::Violet, Appearance::Dark) => BotAccent {
+            bubble_user: 0x7845d7ff,
+            cta_bg: 0x7845d7,
+            cta_bg_hover: 0x8e59f8,
+            cta_bg_disabled: 0x7845d726,
+            link_text: 0xa582ff,
+        },
+        (Color::Magenta, Appearance::Light) => BotAccent {
+            bubble_user: 0xc82779ff,
+            cta_bg: 0xe52f8b,
+            cta_bg_hover: 0xc82779,
+            cta_bg_disabled: 0xe52f8b2b,
+            link_text: 0xc62378,
+        },
+        (Color::Magenta, Appearance::Dark) => BotAccent {
+            bubble_user: 0xcf297eff,
+            cta_bg: 0xcf297e,
+            cta_bg_hover: 0xf63397,
+            cta_bg_disabled: 0xcf297e26,
+            link_text: 0xff55a4,
+        },
+    }
+}
 
-pub const SIDEBAR_WIDTH: f32 = 280.0;
-pub const TITLE_BAR_HEIGHT: f32 = 44.0;
-pub const TITLE_BAR_PAD_X: f32 = 12.0;
-pub const TRAFFIC_LIGHT_X: f32 = 14.0;
+pub const WINDOW_WIDTH: f32 = 1040.0;
+pub const WINDOW_HEIGHT: f32 = 760.0;
+pub const WINDOW_MIN_WIDTH: f32 = 512.0;
+pub const WINDOW_MIN_HEIGHT: f32 = 520.0;
+pub const TRAFFIC_LIGHT_X: f32 = 16.0;
 pub const TRAFFIC_LIGHT_Y: f32 = 15.0;
-pub const ICON_BUTTON_SIZE: f32 = 28.0;
-pub const ICON_BUTTON_RADIUS: f32 = 8.0;
-pub const PLUS_ICON_SIZE: f32 = 12.0;
-pub const MONITOR_ICON_WIDTH: f32 = 13.0;
-pub const MONITOR_ICON_HEIGHT: f32 = 12.0;
-pub const CLOSE_ICON_SIZE: f32 = 10.0;
 
-pub const SEARCH_OUTER_PAD_X: f32 = 12.0;
+pub const CHAT_MIN_WIDTH: f32 = 424.0;
+pub const SIDEBAR_DEFAULT_WIDTH: f32 = 280.0;
+pub const SIDEBAR_MIN_WIDTH: f32 = 240.0;
+pub const SIDEBAR_MAX_WIDTH: f32 = 400.0;
+pub const SIDEBAR_RAIL_WIDTH: f32 = 88.0;
+pub const SIDEBAR_SNAP_COLLAPSE: f32 = 210.0;
+pub const SIDEBAR_SNAP_EXPAND: f32 = 220.0;
+pub const SIDEBAR_RESIZER_WIDTH: f32 = 6.0;
+pub const SIDEBAR_CHROME_HEIGHT: f32 = 44.0;
+pub const SIDEBAR_PAD_X: f32 = 12.0;
+pub const SIDEBAR_HEADER_BUTTON_SIZE: f32 = 36.0;
+pub const SIDEBAR_HEADER_BUTTON_GAP: f32 = 6.0;
+pub const SIDEBAR_HEADER_ICON_SIZE: f32 = 16.0;
+
 pub const SEARCH_OUTER_PAD_TOP: f32 = 4.0;
 pub const SEARCH_HEIGHT: f32 = 32.0;
-pub const SEARCH_RADIUS: f32 = 8.0;
 pub const SEARCH_PAD_LEFT: f32 = 8.0;
 pub const SEARCH_PAD_RIGHT: f32 = 4.0;
 pub const SEARCH_GAP: f32 = 4.0;
-pub const SEARCH_ICON_SIZE: f32 = 13.0;
+pub const SEARCH_ICON_SIZE: f32 = 14.0;
 
 pub const ROSTER_TOP_MARGIN: f32 = 8.0;
-pub const ROSTER_PAD_X: f32 = 12.0;
-pub const ROSTER_ROW_GAP: f32 = 4.0;
-pub const ROSTER_ROW_HEIGHT: f32 = 54.0;
+pub const ROSTER_ROW_HEIGHT: f32 = 49.0;
+pub const ROSTER_ROW_GAP: f32 = 2.0;
 pub const ROSTER_ROW_PAD: f32 = 8.0;
-pub const ROSTER_ROW_RADIUS: f32 = 10.0;
 pub const ROSTER_AVATAR_SIZE: f32 = 36.0;
+pub const ROSTER_RAIL_ITEM_SIZE: f32 = 54.0;
 pub const ROSTER_SECTION_PAD_X: f32 = 8.0;
 pub const ROSTER_SECTION_PAD_TOP: f32 = 8.0;
 pub const ROSTER_SECTION_PAD_BOTTOM: f32 = 6.0;
-pub const UNREAD_MARK_SIZE: f32 = 8.0;
+pub const UNREAD_DOT_ROW: f32 = 8.0;
+pub const UNREAD_DOT_PINNED: f32 = 10.0;
+pub const STAR_BADGE_ROW: f32 = 12.0;
+pub const STAR_BADGE_PINNED: f32 = 16.0;
+pub const STAR_GLYPH_ROW: f32 = 7.0;
+pub const STAR_GLYPH_PINNED: f32 = 10.0;
+
+pub const PINNED_COLS: u16 = 3;
+pub const PINNED_AVATAR_SIZE: f32 = 60.0;
+pub const PINNED_COL_GAP: f32 = 4.0;
+pub const PINNED_ROW_GAP: f32 = 12.0;
+pub const PINNED_BOTTOM_PAD: f32 = 12.0;
+pub const PINNED_TILE_PAD_TOP: f32 = 6.0;
+pub const PINNED_TILE_PAD_X: f32 = 4.0;
+pub const PINNED_TILE_PAD_BOTTOM: f32 = 4.0;
+pub const PINNED_TILE_GAP: f32 = 6.0;
 
 pub const FOOTER_PAD: f32 = 12.0;
-pub const FOOTER_GAP: f32 = 2.0;
+pub const FOOTER_GAP: f32 = 6.0;
 pub const FOOTER_ROW_PAD: f32 = 6.0;
 pub const FOOTER_ROW_GAP: f32 = 8.0;
 pub const FOOTER_ICON_SIZE: f32 = 28.0;
-pub const PLUG_ICON_WIDTH: f32 = 9.0;
+pub const PLUG_ICON_WIDTH: f32 = 10.0;
 pub const PLUG_ICON_HEIGHT: f32 = 14.0;
 pub const PERSON_ICON_SIZE: f32 = 14.0;
 
-pub const INSPECTOR_WIDTH: f32 = 320.0;
-pub const INSPECTOR_PAD_X: f32 = 12.0;
-pub const INSPECTOR_AVATAR_SIZE: f32 = 64.0;
-pub const INSPECTOR_IDENTITY_GAP: f32 = 8.0;
-pub const INSPECTOR_IDENTITY_PAD_Y: f32 = 16.0;
+pub const HEADER_BLOCK_PAD: f32 = 10.0;
+pub const HEADER_INLINE_PAD: f32 = 12.0;
+pub const HEADER_INLINE_PAD_NARROW: f32 = 10.0;
+pub const HEADER_NARROW_BREAKPOINT: f32 = 560.0;
+pub const HEADER_PILL_HEIGHT: f32 = 40.0;
+pub const HEADER_PILL_PAD_Y: f32 = 8.0;
+pub const HEADER_PILL_PAD_LEFT: f32 = 8.0;
+pub const HEADER_PILL_PAD_RIGHT: f32 = 14.0;
+pub const HEADER_PILL_GAP: f32 = 8.0;
+pub const HEADER_AVATAR_SIZE: f32 = 24.0;
+pub const HEADER_CHEVRON_SIZE: f32 = 14.0;
+pub const HEADER_BUTTON_SIZE: f32 = 36.0;
+pub const HEADER_BUTTON_PAD_X: f32 = 14.0;
+pub const HEADER_BUTTON_GAP: f32 = 6.0;
+pub const HEADER_NAME_LINE_HEIGHT: f32 = 18.0;
+
+pub const DETAILS_DEFAULT_WIDTH: f32 = 320.0;
+pub const DETAILS_MIN_WIDTH: f32 = 300.0;
+pub const DETAILS_DRAG_CLOSE_WIDTH: f32 = 244.0;
+pub const DETAILS_OVERLAY_INSET: f32 = 16.0;
+pub const DETAILS_PAD_X: f32 = 12.0;
+pub const DETAILS_AVATAR_SIZE: f32 = 64.0;
+pub const DETAILS_IDENTITY_GAP: f32 = 8.0;
+pub const DETAILS_IDENTITY_PAD_Y: f32 = 16.0;
+pub const DETAILS_HEADER_HEIGHT: f32 = 48.0;
+pub const CLOSE_ICON_SIZE: f32 = 12.0;
 pub const ROUTINE_ROW_PAD_X: f32 = 8.0;
 pub const ROUTINE_ROW_PAD_Y: f32 = 6.0;
 pub const ROUTINE_ROW_GAP: f32 = 8.0;
-pub const ROUTINE_ROW_RADIUS: f32 = 8.0;
 pub const ROUTINE_ICON_SIZE: f32 = 14.0;
 pub const ROUTINE_HEADING_PAD_TOP: f32 = 8.0;
 pub const ROUTINE_HEADING_PAD_BOTTOM: f32 = 6.0;
 pub const ROUTINE_LIST_GAP: f32 = 2.0;
 
+pub const PAGE_HEADER_HEIGHT: f32 = 52.0;
 pub const PAGE_PAD_X: f32 = 20.0;
 pub const PAGE_PAD_Y: f32 = 16.0;
-pub const PAGE_MAX_WIDTH: f32 = 560.0;
+pub const PAGE_MAX_WIDTH: f32 = 640.0;
 pub const PAGE_ROW_HEIGHT: f32 = 44.0;
 pub const PAGE_ROW_PAD_X: f32 = 12.0;
 pub const PAGE_ROW_GAP: f32 = 12.0;
-pub const PAGE_GROUP_RADIUS: f32 = 10.0;
-pub const PILL_PAD_X: f32 = 8.0;
-pub const PILL_PAD_Y: f32 = 2.0;
-
-pub const DIALOG_SCRIM: u32 = 0x00000033;
-pub const DIALOG_BUTTON_GAP: f32 = 8.0;
-
-pub const CHAT_HEADER_HEIGHT: f32 = 44.0;
-pub const CHAT_HEADER_PAD_X: f32 = 8.0;
-pub const CHAT_HEADER_PILL_PAD_X: f32 = 6.0;
-pub const CHAT_HEADER_PILL_PAD_Y: f32 = 4.0;
-pub const CHAT_HEADER_PILL_GAP: f32 = 4.0;
-pub const CHAT_HEADER_AVATAR_SIZE: f32 = 20.0;
 
 pub const BANNER_HEIGHT: f32 = 32.0;
 pub const BANNER_PAD_X: f32 = 12.0;
 pub const BANNER_GAP: f32 = 6.0;
 pub const BANNER_DOT_SIZE: f32 = 6.0;
 
-pub const TRANSCRIPT_PAD_X: f32 = 20.0;
-pub const TRANSCRIPT_PAD_TOP: f32 = 20.0;
-pub const TRANSCRIPT_PAD_BOTTOM: f32 = 24.0;
-pub const TRANSCRIPT_ROW_GAP: f32 = 16.0;
-pub const TRANSCRIPT_STACK_GAP: f32 = 4.0;
-pub const MARKDOWN_HEADINGS: [(f32, f32); 3] = [(18.0, 24.0), (16.0, 22.0), (14.0, 20.0)];
-pub const MARKDOWN_PARAGRAPH_GAP_REMS: f32 = 0.5;
+pub const TRANSCRIPT_MAX_CONTENT_WIDTH: f32 = 768.0;
+pub const TRANSCRIPT_MIN_PAD_X: f32 = 16.0;
+pub const TRANSCRIPT_PAD_TOP: f32 = 64.0;
+pub const TRANSCRIPT_PAD_BOTTOM: f32 = 20.0;
+pub const TRANSCRIPT_SAME_SENDER_GAP: f32 = 4.0;
+pub const TRANSCRIPT_SENDER_CHANGE_EXTRA: f32 = 12.0;
 pub const TRANSCRIPT_OVERDRAW: f32 = 200.0;
+pub const MARKDOWN_HEADINGS: [(f32, f32); 3] = [(17.0, 24.0), (15.0, 22.0), (14.0, 20.0)];
+pub const MARKDOWN_PARAGRAPH_GAP_REMS: f32 = 0.625;
 
+pub const BUBBLE_MAX_FRACTION: f32 = 0.80;
+pub const BUBBLE_MAX_WIDTH: f32 = 560.0;
+pub const BUBBLE_TRAY_RESERVE: f32 = 82.0;
 pub const BUBBLE_PAD_X: f32 = 12.0;
-pub const BUBBLE_PAD_Y: f32 = 8.0;
-pub const BUBBLE_RADIUS: f32 = 16.0;
-pub const BUBBLE_RADIUS_SINGLE: f32 = 18.0;
-pub const BUBBLE_RADIUS_STACKED: f32 = 6.0;
-pub const BUBBLE_MAX_FRACTION: f32 = 0.78;
-pub const BUBBLE_MAX_WIDTH: f32 = 680.0;
+pub const BUBBLE_PAD_Y: f32 = 7.0;
 pub const DELIVERED_CAPTION_PAD_X: f32 = 4.0;
 pub const DELIVERED_CAPTION_GAP: f32 = 4.0;
 
-pub const FOLD_ROW_RADIUS: f32 = 8.0;
+pub const SCROLL_BTN_SIZE: f32 = 32.0;
+pub const SCROLL_BTN_ICON_SIZE: f32 = 16.0;
+pub const SCROLL_BTN_THRESHOLD: f32 = 80.0;
+pub const SCROLL_BTN_BOTTOM_INSET: f32 = 8.0;
+pub const SCROLL_BTN_RISE: f32 = 6.0;
+
 pub const FOLD_ROW_PAD_X: f32 = 10.0;
 pub const FOLD_ROW_PAD_Y: f32 = 6.0;
 pub const FOLD_ROW_GAP: f32 = 6.0;
@@ -246,21 +481,23 @@ pub const ASK_CHOICE_GAP: f32 = 6.0;
 pub const ASK_CHOICE_PAD_X: f32 = 12.0;
 pub const ASK_CHOICE_PAD_Y: f32 = 5.0;
 
-pub const COMPOSER_INSET_X: f32 = 20.0;
-pub const COMPOSER_TOP_OFFSET: f32 = 4.0;
-pub const COMPOSER_BOTTOM_OFFSET: f32 = 12.0;
-pub const COMPOSER_MIN_HEIGHT: f32 = 44.0;
-pub const COMPOSER_RADIUS: f32 = 22.0;
+pub const COMPOSER_MAX_WIDTH: f32 = 640.0;
+pub const COMPOSER_GUTTER: f32 = 16.0;
+pub const COMPOSER_BOTTOM_INSET: f32 = 16.0;
+pub const COMPOSER_COLLAPSED_HEIGHT: f32 = 44.0;
 pub const COMPOSER_PAD_X: f32 = 8.0;
-pub const COMPOSER_PAD_Y: f32 = 8.0;
 pub const COMPOSER_GAP: f32 = 8.0;
+pub const COMPOSER_TEXT_TOP_PAD: f32 = 10.0;
+pub const COMPOSER_TEXT_PAD_X: f32 = 14.0;
+pub const COMPOSER_CONTROLS_HEIGHT: f32 = 46.0;
 pub const COMPOSER_BUTTON_SIZE: f32 = 28.0;
 pub const COMPOSER_PLUS_SIZE: f32 = 14.0;
-pub const COMPOSER_SEND_ICON_SIZE: f32 = 14.0;
+pub const COMPOSER_SEND_ICON_SIZE: f32 = 16.0;
 pub const COMPOSER_STOP_ICON_SIZE: f32 = 10.0;
 pub const COMPOSER_STOP_ICON_RADIUS: f32 = 2.0;
 pub const COMPOSER_MIN_ROWS: usize = 1;
 pub const COMPOSER_MAX_ROWS: usize = 6;
+pub const COMPOSER_MAX_TEXT_HEIGHT: f32 = 120.0;
 
 pub const WORKING_PILL_PAD_X: f32 = 12.0;
 pub const WORKING_PILL_PAD_Y: f32 = 8.0;
@@ -268,18 +505,16 @@ pub const WORKING_DOTS_ROW_HEIGHT: f32 = 20.0;
 pub const WORKING_DOT_SIZE: f32 = 6.0;
 pub const WORKING_DOT_GAP: f32 = 4.0;
 pub const WORKING_DOT_COUNT: usize = 3;
-pub const WORKING_DOT_PERIOD_S: f32 = 1.3;
-pub const WORKING_DOT_STAGGER_S: f32 = 0.18;
-pub const WORKING_DOT_PEAK_FRAC: f32 = 0.25;
-pub const WORKING_DOT_REST_FRAC: f32 = 0.55;
+pub const WORKING_DOT_PERIOD_S: f32 = 1.4;
+pub const WORKING_DOT_STAGGER_S: f32 = 0.16;
+pub const WORKING_DOT_PEAK_FRAC: f32 = 0.30;
+pub const WORKING_DOT_REST_FRAC: f32 = 0.60;
 pub const WORKING_DOT_MIN_OPACITY: f32 = 0.35;
-pub const WORKING_DOT_LIFT: f32 = 1.5;
+pub const WORKING_DOT_LIFT: f32 = 2.0;
 
 pub const EMPTY_AVATAR_SIZE: f32 = 128.0;
 pub const EMPTY_CHAT_GAP: f32 = 12.0;
 pub const EMPTY_TEXT_GAP: f32 = 4.0;
-pub const FONT_SIZE_TITLE: f32 = 20.0;
-pub const LINE_HEIGHT_TITLE: f32 = 26.0;
 
 pub const CONNECT_CARD_WIDTH: f32 = 360.0;
 pub const CONNECT_CARD_PAD: f32 = 24.0;
@@ -290,53 +525,248 @@ pub const CONNECT_FIELD_GAP: f32 = 6.0;
 pub const CONNECT_FIELD_HEIGHT: f32 = 36.0;
 pub const CONNECT_FIELD_PAD_X: f32 = 10.0;
 pub const CONNECT_BUTTON_HEIGHT: f32 = 36.0;
+pub const DIALOG_BUTTON_GAP: f32 = 8.0;
 pub const DISABLED_OPACITY: f32 = 0.4;
 
-pub const SCROLLBAR_TRACK_WIDTH: f32 = 16.0;
+pub const SCROLLBAR_TRACK_WIDTH: f32 = 14.0;
 pub const SCROLLBAR_THUMB_WIDTH: f32 = 6.0;
 pub const SCROLLBAR_THUMB_RADIUS: f32 = 3.0;
-pub const SCROLLBAR_THUMB_INSET: f32 = 5.0;
+pub const SCROLLBAR_THUMB_INSET: f32 = 4.0;
 
-pub const FONT_SIZE_BODY: f32 = 14.0;
-pub const LINE_HEIGHT_BODY: f32 = 20.0;
-pub const FONT_SIZE_SUB: f32 = 13.0;
-pub const LINE_HEIGHT_SUB: f32 = 18.0;
-pub const FONT_SIZE_META: f32 = 12.0;
-pub const LINE_HEIGHT_META: f32 = 16.0;
+pub const TOOLTIP_PAD_X: f32 = 8.0;
+pub const TOOLTIP_PAD_Y: f32 = 4.0;
+pub const TOOLTIP_OFFSET_X: f32 = 8.0;
 
-pub const HAIRLINE: f32 = 1.0;
-pub const SUBTLE_BORDER: f32 = 0.5;
-pub const ICON_STROKE: f32 = 1.5;
+pub const FONT_SIZE_XS: f32 = 12.0;
+pub const LINE_HEIGHT_XS: f32 = 16.0;
+pub const FONT_SIZE_SM: f32 = 13.0;
+pub const LINE_HEIGHT_SM: f32 = 18.0;
+pub const FONT_SIZE_BASE: f32 = 14.0;
+pub const LINE_HEIGHT_BASE: f32 = 20.0;
+pub const FONT_SIZE_LG: f32 = 15.0;
+pub const LINE_HEIGHT_LG: f32 = 22.0;
+pub const FONT_SIZE_XXL: f32 = 22.0;
+pub const LINE_HEIGHT_XXL: f32 = 28.0;
+pub const FONT_SIZE_EMOJI: f32 = 32.0;
+pub const LINE_HEIGHT_EMOJI: f32 = 38.0;
 
-pub const fn palette(appearance: Appearance) -> Palette {
-    match appearance {
-        Appearance::Light => LIGHT,
-        Appearance::Dark => DARK,
-    }
+pub const RADIUS_SM: f32 = 6.0;
+pub const RADIUS_MD: f32 = 8.0;
+pub const RADIUS_ROW: f32 = 10.0;
+pub const RADIUS_OVERLAY: f32 = 16.0;
+pub const RADIUS_BUBBLE: f32 = 18.0;
+pub const RADIUS_COMPOSER_COLLAPSED: f32 = 22.0;
+
+pub const BORDER_HAIRLINE: f32 = 0.5;
+pub const BORDER_CONTROL: f32 = 1.0;
+
+pub const DURATION_BUTTON_COLOR: Duration = Duration::from_millis(120);
+pub const DURATION_SCROLL_BTN: Duration = Duration::from_millis(150);
+pub const DURATION_DIALOG_OUT: Duration = Duration::from_millis(160);
+pub const DURATION_DIALOG_IN: Duration = Duration::from_millis(200);
+pub const DURATION_SIDEBAR: Duration = Duration::from_millis(200);
+pub const DURATION_ROW_ENTER: Duration = Duration::from_millis(240);
+pub const DURATION_DETAILS: Duration = Duration::from_millis(300);
+pub const DURATION_COMPOSER: Duration = Duration::from_millis(300);
+
+pub const BUTTON_PRESS_SCALE: f32 = 0.98;
+pub const DIALOG_CLOSED_SCALE: f32 = 0.97;
+pub const ROW_ENTER_RISE: f32 = 12.0;
+
+pub const EASE_DECEL: Easing = Easing::CubicBezier {
+    x1: 0.22,
+    y1: 1.0,
+    x2: 0.36,
+    y2: 1.0,
+};
+
+pub const EASE_SLIDE: Easing = Easing::CubicBezier {
+    x1: 0.2,
+    y1: 0.0,
+    x2: 0.0,
+    y2: 1.0,
+};
+
+pub const EASE_ROW_ENTER: Easing = Easing::CubicBezier {
+    x1: 0.23,
+    y1: 1.0,
+    x2: 0.32,
+    y2: 1.0,
+};
+
+pub const EASE_EXIT: Easing = Easing::CubicBezier {
+    x1: 0.4,
+    y1: 0.0,
+    x2: 1.0,
+    y2: 1.0,
+};
+
+pub const COMPOSER_SPRING_STOPS: [(f32, f32); 31] = [
+    (0.0, 0.0),
+    (0.02, 0.01588),
+    (0.04, 0.05618),
+    (0.06, 0.11201),
+    (0.08, 0.1768),
+    (0.10, 0.2458),
+    (0.12, 0.31562),
+    (0.14, 0.38392),
+    (0.16, 0.44914),
+    (0.18, 0.51029),
+    (0.20, 0.56683),
+    (0.22, 0.61852),
+    (0.24, 0.66534),
+    (0.26, 0.70743),
+    (0.28, 0.74501),
+    (0.30, 0.77838),
+    (0.32, 0.80788),
+    (0.34, 0.83383),
+    (0.36, 0.85658),
+    (0.38, 0.87645),
+    (0.40, 0.89376),
+    (0.44, 0.92183),
+    (0.48, 0.94282),
+    (0.52, 0.95838),
+    (0.56, 0.96984),
+    (0.60, 0.97823),
+    (0.64, 0.98435),
+    (0.68, 0.98878),
+    (0.72, 0.99198),
+    (0.80, 0.99594),
+    (1.0, 1.0),
+];
+
+pub fn composer_spring_easing() -> Easing {
+    let stops = COMPOSER_SPRING_STOPS
+        .into_iter()
+        .map(|(input, output)| LinearStop::at(output, input));
+    Easing::linear_stops(stops).unwrap_or(Easing::EaseOut)
 }
 
-pub fn composer_shadows() -> Vec<BoxShadow> {
+pub fn control_shadows(palette: Palette) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: rgba(palette.shadow_control).into(),
+        offset: point(px(0.0), px(1.0)),
+        blur_radius: px(3.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
+}
+
+pub fn inline_shadows(palette: Palette) -> Vec<BoxShadow> {
     vec![
         BoxShadow {
-            color: rgba(SHADOW_RING).into(),
+            color: rgba(palette.shadow_ring).into(),
             offset: point(px(0.0), px(0.0)),
             blur_radius: px(0.0),
             spread_radius: px(1.0),
             inset: false,
         },
         BoxShadow {
-            color: rgba(SHADOW_COMPOSER_NEAR).into(),
+            color: rgba(palette.shadow_inline_key).into(),
             offset: point(px(0.0), px(2.0)),
             blur_radius: px(4.0),
             spread_radius: px(-2.0),
             inset: false,
         },
         BoxShadow {
-            color: rgba(SHADOW_COMPOSER_FAR).into(),
+            color: rgba(palette.shadow_inline_ambient).into(),
             offset: point(px(0.0), px(4.0)),
             blur_radius: px(12.0),
             spread_radius: px(-1.0),
             inset: false,
         },
     ]
+}
+
+pub fn header_pill_shadows(palette: Palette) -> Vec<BoxShadow> {
+    let mut shadows = vec![BoxShadow {
+        color: rgba(palette.border_secondary).into(),
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(BORDER_HAIRLINE),
+        inset: true,
+    }];
+    shadows.extend(inline_shadows(palette));
+    shadows
+}
+
+pub fn composer_shadows(palette: Palette) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: rgba(palette.shadow_card).into(),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: rgba(palette.shadow_inline_key).into(),
+            offset: point(px(0.0), px(2.0)),
+            blur_radius: px(8.0),
+            spread_radius: px(-1.0),
+            inset: false,
+        },
+    ]
+}
+
+pub fn popover_shadows(palette: Palette) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: rgba(palette.shadow_ring).into(),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(1.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: rgba(palette.shadow_popover_key).into(),
+            offset: point(px(0.0), px(4.0)),
+            blur_radius: px(6.0),
+            spread_radius: px(-4.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: rgba(palette.shadow_popover_ambient).into(),
+            offset: point(px(0.0), px(10.0)),
+            blur_radius: px(20.0),
+            spread_radius: px(-3.0),
+            inset: false,
+        },
+    ]
+}
+
+pub fn modal_shadows(palette: Palette) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: rgba(palette.shadow_ring).into(),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(1.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: rgba(palette.shadow_modal_key).into(),
+            offset: point(px(0.0), px(8.0)),
+            blur_radius: px(12.0),
+            spread_radius: px(-6.0),
+            inset: false,
+        },
+        BoxShadow {
+            color: rgba(palette.shadow_modal_ambient).into(),
+            offset: point(px(0.0), px(20.0)),
+            blur_radius: px(32.0),
+            spread_radius: px(-5.0),
+            inset: false,
+        },
+    ]
+}
+
+pub fn bubble_shadows(palette: Palette) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: rgba(palette.border_quaternary).into(),
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(BORDER_HAIRLINE),
+        inset: true,
+    }]
 }

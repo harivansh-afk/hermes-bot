@@ -5,6 +5,7 @@ mod form;
 mod header;
 mod icon;
 mod inspector;
+mod motion;
 mod new_bot;
 mod pages;
 mod sidebar;
@@ -18,11 +19,12 @@ pub use avatar::Avatar;
 pub use composer::{Composer, InterruptHandler, SendHandler};
 pub use connect::{ConnectHandler, ConnectView};
 pub use icon::Assets;
+pub use motion::WindowPrefs;
 pub use new_bot::CreateBotHandler;
 pub use sidebar::{ClickHandler, SelectBotHandler};
 pub use tokens::{Appearance, Palette};
 pub use transcript::{AnswerHandler, Transcript};
-pub use window::{BotWindow, WindowState};
+pub use window::{BotWindow, PrefsHandler, ToggleSidebar, WindowState};
 
 pub struct Shell;
 
@@ -34,8 +36,8 @@ impl Render for Shell {
             .size_full()
             .items_center()
             .justify_center()
-            .bg(rgb(palette.panel))
-            .text_color(rgb(palette.ink))
+            .bg(rgb(palette.bg_pane))
+            .text_color(rgb(palette.text_primary))
             .child("hermes-bot")
     }
 }
