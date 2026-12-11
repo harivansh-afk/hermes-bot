@@ -4915,7 +4915,9 @@ fn assert_composer_states_picker_attachments_reply_drafts_slash(cx: &mut Headles
     });
     advance(cx, handle, 350);
     drive(cx, handle, |window, cx| {
-        assert_eq!(window.find("composer-reply").bounds().size.height, px(36.0));        assert_eq!(
+        assert_eq!(window.find("composer-reply").bounds().size.height, px(36.0));
+        assert_eq!(window.find("composer").bounds().size.height, px(156.0));
+        assert_eq!(
             window
                 .find(("composer-attachment-thumb", 0usize))
                 .bounds()

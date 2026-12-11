@@ -93,6 +93,7 @@ fn verify_send_and_stop(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
         window.try_find("composer-stop").is_none()
             && window.try_find("composer-send").is_some()
             && window.try_find("composer-state-send-disabled").is_some()
+            && window.try_find("transcript-working").is_none()
     });
     cx.update_window(handle, |_, window, _| {
         assert!(!shows(window, STOPPED));
@@ -207,7 +208,7 @@ fn verify_image_attachment(cx: &mut HeadlessAppContext, handle: AnyWindowHandle)
     wait_until(cx, handle, "staged image attachment chip", |window| {
         window.try_find(("composer-attachment", 0usize)).is_some()
             && window.try_find("composer-state-send-ready").is_some()
-            && window.find("composer").bounds().size.height >= px(115.0)
+            && window.find("composer").bounds().size.height == px(120.0)
     });
 
     cx.update_window(handle, |_, window, cx| {
