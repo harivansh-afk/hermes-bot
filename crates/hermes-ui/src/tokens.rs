@@ -356,6 +356,9 @@ pub const fn bot_accent(color: Color, appearance: Appearance) -> BotAccent {
     }
 }
 
+pub const ICON_STROKE: f32 = 1.25;
+pub const ICON_STROKE_BOLD: f32 = 2.0;
+
 pub const WINDOW_WIDTH: f32 = 1040.0;
 pub const WINDOW_HEIGHT: f32 = 760.0;
 pub const WINDOW_MIN_WIDTH: f32 = 512.0;

@@ -2,7 +2,10 @@ use std::borrow::Cow;
 
 use gpui_kit::*;
 
-use crate::tokens::px;
+use crate::tokens::{self, px};
+
+const VIEWBOX: f32 = 24.0;
+const NATIVE_STROKE: &str = "stroke-width=\"2\"";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Icon {
@@ -13,7 +16,6 @@ pub(crate) enum Icon {
     Close,
     ArrowUp,
     ArrowDown,
-    Person,
     Clock,
     Pause,
     Sidebar,
@@ -50,7 +52,7 @@ pub(crate) enum Icon {
     Refresh,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 42] = [
+const ICONS: [(Icon, &str, &[u8]); 41] = [
     (
         Icon::Plus,
         "icons/plus.svg",
@@ -85,11 +87,6 @@ const ICONS: [(Icon, &str, &[u8]); 42] = [
         Icon::ArrowDown,
         "icons/arrow-down.svg",
         include_bytes!("../assets/icons/arrow-down.svg"),
-    ),
-    (
-        Icon::Person,
-        "icons/person.svg",
-        include_bytes!("../assets/icons/person.svg"),
     ),
     (
         Icon::Clock,
@@ -267,10 +264,19 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        Ok(ICONS
-            .iter()
-            .find(|(_, known, _)| *known == path)
-            .map(|(_, _, bytes)| Cow::Borrowed(*bytes)))
+        let (file, stroke) = path.split_once('#').unwrap_or((path, ""));
+        let Some((_, _, bytes)) = ICONS.iter().find(|(_, known, _)| *known == file) else {
+            return Ok(None);
+        };
+        if stroke.is_empty() {
+            return Ok(Some(Cow::Borrowed(*bytes)));
+        }
+        let svg = std::str::from_utf8(bytes)?.replacen(
+            NATIVE_STROKE,
+            &format!("stroke-width=\"{stroke}\""),
+            1,
+        );
+        Ok(Some(Cow::Owned(svg.into_bytes())))
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
@@ -283,12 +289,17 @@ impl AssetSource for Assets {
 }
 
 pub(crate) fn icon(icon: Icon, width: f32, height: f32, color: Rgba) -> Svg {
+    stroked_icon(icon, width, height, tokens::ICON_STROKE, color)
+}
+
+pub(crate) fn stroked_icon(icon: Icon, width: f32, height: f32, stroke: f32, color: Rgba) -> Svg {
     let path = ICONS
         .iter()
         .find(|(known, _, _)| *known == icon)
         .map_or("", |(_, path, _)| *path);
+    let units = stroke * VIEWBOX / width;
     svg()
-        .path(path)
+        .path(format!("{path}#{units}"))
         .w(px(width))
         .h(px(height))
         .flex_shrink_0()
