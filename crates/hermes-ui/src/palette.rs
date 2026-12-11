@@ -849,7 +849,7 @@ mod tests {
         let scattered = fuzzy_match("ken", "aK_e_n_z").expect("scattered matches");
         assert_eq!(scattered.ranges, vec![1..2, 3..4, 5..6]);
         assert!(exact.score > scattered.score);
-        let non_prefix = fuzzy_match("ken", "abKen").expect("non-prefix matches");
+        let non_prefix = fuzzy_match("ken", "a Ken").expect("non-prefix matches");
         assert!(exact.score > non_prefix.score);
         assert!(fuzzy_match("xyz", "Kenny").is_none());
         let empty = fuzzy_match("   ", "Kenny").expect("empty matches");
