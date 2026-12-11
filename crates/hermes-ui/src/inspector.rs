@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -15,7 +16,7 @@ use crate::avatar_editor::bot_identity;
 use crate::icon::{Icon, icon};
 use crate::routine_dialog::RoutineActionHandler;
 use crate::sidebar::{
-    ClickHandler, DragStartHandler, activity_to_avatar_state, elevated_round_button,
+    BoundsHandler, ClickHandler, DragStartHandler, activity_to_avatar_state, elevated_round_button,
 };
 use crate::steps::step_list;
 use crate::tokens::px;
@@ -97,7 +98,7 @@ pub(crate) struct LibraryItems {
 
 pub(crate) struct DetailsCallbacks {
     pub on_close: ClickHandler,
-    pub on_manage: ClickHandler,
+    pub on_manage: BoundsHandler,
     pub on_resize_start: DragStartHandler,
     pub on_resize_reset: ClickHandler,
     pub on_select_tab: TabHandler,
@@ -170,6 +171,15 @@ pub(crate) fn inspector(props: DetailsPanel<'_>, window: &mut Window, cx: &mut A
                     .child(header)
                     .child(body),
             )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(px(tokens::BORDER_CONTROL))
+                    .bg(rgba(palette.border_tertiary)),
+            )
             .child(resizer)
             .into_any_element();
     }
@@ -212,6 +222,9 @@ fn panel_header(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let gear_bounds = Rc::new(Cell::new(Bounds::default()));
+    let measured = gear_bounds.clone();
+    let on_manage = callbacks.on_manage.clone();
     let manage = elevated_round_button(
         "inspector-manage",
         "Manage Bot",
@@ -222,7 +235,7 @@ fn panel_header(
             rgba(palette.icon_primary),
         ),
         palette,
-        callbacks.on_manage.clone(),
+        Rc::new(move |window, cx| on_manage(gear_bounds.get(), window, cx)),
         window,
         cx,
     );
@@ -251,7 +264,16 @@ fn panel_header(
         .flex_row()
         .items_center()
         .justify_between()
-        .child(manage)
+        .child(
+            div()
+                .relative()
+                .child(
+                    canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
+                        .absolute()
+                        .size_full(),
+                )
+                .child(manage),
+        )
         .child(close)
         .into_any_element()
 }
@@ -450,14 +472,19 @@ fn section(
                     )
                 }),
         )
-        .child(content)
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-card")))
+                .test_support()
+                .child(content),
+        )
 }
 
 fn card(palette: Palette) -> Div {
     div()
         .w_full()
         .p(px(tokens::DETAILS_CARD_PAD))
-        .rounded(px(tokens::DETAILS_CARD_RADIUS))
+        .rounded(px(tokens::RADIUS_CARD))
         .bg(rgb(palette.bg_elevated))
         .border(px(tokens::BORDER_CONTROL))
         .border_color(rgba(palette.border_tertiary))

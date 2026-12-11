@@ -48,9 +48,9 @@ use crate::settings::{
 };
 use crate::shortcuts::{
     CloseWindow, DismissOverlay, FocusComposer, NewBotAction, NewChatAction, NextBot, OpenPalette,
-    OpenSettings, OpenShortcuts, PreviousBot, ResetZoom, SearchBots, SelectBot1, SelectBot2,
-    SelectBot3, SelectBot4, SelectBot5, SelectBot6, SelectBot7, SelectBot8, SelectBot9,
-    ShortcutsSheet, ToggleDetails, ZoomIn, ZoomOut,
+    OpenSettings, OpenShortcuts, PageDown, PageUp, PreviousBot, ResetZoom, ScrollToBottom,
+    ScrollToTop, SearchBots, SelectBot1, SelectBot2, SelectBot3, SelectBot4, SelectBot5,
+    SelectBot6, SelectBot7, SelectBot8, SelectBot9, ShortcutsSheet, ToggleDetails, ZoomIn, ZoomOut,
 };
 use crate::sidebar::{
     BoundsHandler, ClickHandler, DraggedBot, DropTarget, InlineRename, InlineRenameTarget,
@@ -505,7 +505,7 @@ impl BotWindow {
         let on_close = Self::handler(cx, |this, window, cx| this.close_palette(window, cx));
         let on_exited = Self::handler(cx, |this, window, cx| this.finish_close_palette(window, cx));
         let spec = PaletteSpec {
-            bots: self.bots.clone(),
+            bots: sidebar_bots(&self.bots),
             chats: self.chats.clone(),
             theme_mode: self.user_prefs.theme,
             appearance: self.appearance,
@@ -612,6 +612,9 @@ impl BotWindow {
         let Some(modal) = &self.settings_modal else {
             return;
         };
+        if modal.update(cx, |modal, cx| modal.dismiss_menu(cx)) {
+            return;
+        }
         if cx.reduce_motion() {
             self.finish_close_settings_modal(window, cx);
             return;
@@ -672,6 +675,10 @@ impl BotWindow {
     }
 
     pub fn select_bot_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(palette) = self.palette.clone() {
+            palette.update(cx, |palette, cx| palette.choose(index, window, cx));
+            return;
+        }
         let ordered = ordered_visible_profiles(&self.bots);
         if let Some(profile) = ordered.get(index).cloned() {
             self.select(&profile, window, cx);
@@ -713,7 +720,10 @@ impl BotWindow {
     }
 
     pub fn dismiss_top_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.context_menu.take().is_some()
+        if cx.stop_active_drag(window) {
+            self.drop_hover = None;
+            cx.notify();
+        } else if self.context_menu.take().is_some()
             || self.confirm.take().is_some()
             || self.name_prompt.take().is_some()
             || self.avatar_editor.take().is_some()
@@ -815,7 +825,7 @@ impl BotWindow {
             });
         }
         if let Some(palette) = &self.palette {
-            let bots = self.bots.clone();
+            let bots = sidebar_bots(&self.bots);
             let chats = self.chats.clone();
             let theme_mode = self.user_prefs.theme;
             palette.update(cx, |palette, cx| {
@@ -838,6 +848,18 @@ impl BotWindow {
 
     pub fn attending_sidebar_avatars(&self) -> Vec<String> {
         self.avatars.attending()
+    }
+
+    pub fn dialog_preview_attending(&self, cx: &App) -> Option<bool> {
+        let new_bot = self
+            .new_bot
+            .as_ref()
+            .map(|d| d.read(cx).preview_attending());
+        new_bot.or_else(|| {
+            self.avatar_editor
+                .as_ref()
+                .map(|d| d.read(cx).preview_attending())
+        })
     }
 
     pub fn prefs(&self) -> WindowPrefs {
@@ -1415,7 +1437,12 @@ impl BotWindow {
         let entity = cx.entity();
         DetailsCallbacks {
             on_close: close_details,
-            on_manage: Self::handler(cx, |this, window, cx| this.open_bot_menu(window, cx)),
+            on_manage: Rc::new({
+                let entity = entity.clone();
+                move |anchor, window, cx| {
+                    entity.update(cx, |this, cx| this.open_bot_menu(anchor, window, cx));
+                }
+            }),
             on_resize_start: start_details_resize,
             on_resize_reset: reset_details,
             on_select_tab: Rc::new({
@@ -1970,10 +1997,17 @@ impl BotWindow {
         cx.notify();
     }
 
-    fn open_bot_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_bot_menu(
+        &mut self,
+        anchor: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(bot) = self.active_bot().cloned() {
-            let anchor = window.mouse_position();
-            self.open_bot_context(bot, anchor, false, window, cx);
+            self.open_bot_context(bot, anchor.origin, false, window, cx);
+            if let Some(menu) = &mut self.context_menu {
+                menu.position = point(anchor.left(), anchor.bottom() + px(tokens::MENU_ANCHOR_GAP));
+            }
         }
     }
 
@@ -2041,6 +2075,11 @@ impl BotWindow {
             }
             BotAction::Rename => {
                 entity.update(cx, |this, cx| this.rename_bot(bot, rail, window, cx))
+            }
+            BotAction::CopyConversationId => {
+                if let Some(id) = &bot.bot_chat_id {
+                    cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+                }
             }
             BotAction::Delete => entity.update(cx, |this, cx| this.confirm_delete_bot(bot, cx)),
         }
@@ -2268,6 +2307,13 @@ impl BotWindow {
         cx: &mut Context<Self>,
     ) {
         self.drop_hover = None;
+        if target == DropTarget::Hide {
+            if let Some(hide) = self.sidebar_actions.on_hide_bot.clone() {
+                hide(&drag.profile, window, cx);
+            }
+            cx.notify();
+            return;
+        }
         let (pinned, _) = roster_order(self.bots.iter().filter(|b| !b.hidden));
         let order: Vec<String> = pinned.into_iter().map(|b| b.profile.clone()).collect();
         let section = self
@@ -2278,7 +2324,7 @@ impl BotWindow {
         let pin_index = match target {
             DropTarget::PinAt(index) => Some(index),
             DropTarget::PinEmpty => Some(0),
-            DropTarget::Section(_) | DropTarget::Uncategorized => None,
+            DropTarget::Section(_) | DropTarget::Uncategorized | DropTarget::Hide => None,
         };
         let to_section = match &target {
             DropTarget::Section(name) => Some(name.as_str()),
@@ -2432,11 +2478,7 @@ impl Render for BotWindow {
             });
         });
         let on_new_bot = Self::handler(cx, |this, window, cx| this.new_bot(window, cx));
-        let on_shortcuts = Self::handler(cx, |this, window, cx| this.open_shortcuts(window, cx));
         let on_search = Self::handler(cx, |this, window, cx| this.open_palette(window, cx));
-        let on_settings = Self::handler(cx, |this, window, cx| {
-            this.open_settings_modal(SettingsTab::General, window, cx)
-        });
         let on_server: BoundsHandler = Rc::new({
             let entity = entity.clone();
             move |anchor, window, cx| {
@@ -2470,8 +2512,6 @@ impl Render for BotWindow {
                 on_create_chat: on_create_chat.clone(),
                 on_new_bot,
                 on_search,
-                on_settings,
-                on_shortcuts,
                 on_server,
                 on_resize_start: on_sidebar_resize,
                 on_bot_context,
@@ -2627,6 +2667,20 @@ impl Render for BotWindow {
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| {
                 window.remove_window();
             }))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| {
+                this.transcript
+                    .update(cx, |transcript, cx| transcript.scroll_pages(-1.0, cx));
+            }))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| {
+                this.transcript
+                    .update(cx, |transcript, cx| transcript.scroll_pages(1.0, cx));
+            }))
+            .on_action(cx.listener(|this, _: &ScrollToTop, _, cx| {
+                this.transcript.update(cx, Transcript::scroll_to_top);
+            }))
+            .on_action(cx.listener(|this, _: &ScrollToBottom, _, cx| {
+                this.transcript.update(cx, Transcript::scroll_to_bottom);
+            }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if event.pressed_button == Some(MouseButton::Left) {
                     this.handle_drag_move(event.position, window, cx);
@@ -2676,12 +2730,15 @@ fn bind_keys_once(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-fn ordered_visible_profiles(bots: &[BotSummary]) -> Vec<String> {
+fn sidebar_bots(bots: &[BotSummary]) -> Vec<BotSummary> {
     let (pinned, unpinned) = roster_order(bots.iter().filter(|bot| !bot.hidden));
-    pinned
+    pinned.into_iter().chain(unpinned).cloned().collect()
+}
+
+fn ordered_visible_profiles(bots: &[BotSummary]) -> Vec<String> {
+    sidebar_bots(bots)
         .into_iter()
-        .chain(unpinned)
-        .map(|bot| bot.profile.clone())
+        .map(|bot| bot.profile)
         .collect()
 }
 

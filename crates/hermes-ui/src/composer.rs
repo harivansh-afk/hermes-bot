@@ -877,6 +877,7 @@ impl Render for Composer {
             .border_color(rgba(palette.border_secondary))
             .shadow(tokens::composer_shadows(palette))
             .occlude()
+            .when(wrapped_rows.is_none(), |d| d.key_context("ComposerOneLine"))
             .capture_key_down(cx.listener(Self::handle_key_down));
 
         let frame = if expanded {

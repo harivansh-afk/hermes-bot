@@ -886,6 +886,36 @@ fn chats_per_bot_merge_live_and_stored_crud_and_protect_bot_chat() {
 }
 
 #[test]
+fn a_mutation_refused_for_revision_conflict_is_resent_at_the_revision_hermes_reports() {
+    let rec = Recording::new(CHATS);
+    let (mut client, side_sid) = open_side_chat(&rec);
+    let delete = one(client.step(
+        Input::DeleteChat {
+            profile: "default".to_owned(),
+            session_id: side_sid,
+        },
+        NOW,
+    ));
+    let retry = one(client.step(
+        Input::Reply {
+            tag: delete.tag,
+            reply: Err(RpcError {
+                code: 4001,
+                message: "revision_conflict".to_owned(),
+                data: Some(json!({
+                    "reason": "revision_conflict",
+                    "revision": 7,
+                    "execution_generation": 1
+                })),
+            }),
+        },
+        NOW,
+    ));
+    assert_eq!(retry.call.params()["operation"], json!("delete"));
+    assert_eq!(retry.call.params()["expected_revision"], json!(7));
+}
+
+#[test]
 fn side_chat_keeps_outbox_and_resumes_across_reconnect() {
     let rec = Recording::new(CHATS);
     let (mut client, side_sid) = open_side_chat(&rec);
@@ -1005,14 +1035,21 @@ fn look_and_sidebar_state_persist_with_cas_mirror_and_conflict_retry() {
             shape: "star".to_owned(),
             desktop_shape: "hexagon".to_owned(),
             color: "blue".to_owned(),
+            extras: vec!["shades".to_owned(), "wings".to_owned()],
         },
         NOW,
     ));
     let sent_meta = &look_call.call.params()["ui_meta"];
     assert_eq!(sent_meta["hermes-bot"]["shape"], json!("star"));
+    assert_eq!(
+        sent_meta["hermes-bot"]["extras"],
+        json!(["shades", "wings"])
+    );
     assert_eq!(sent_meta["hermes-bots"]["shape"], json!("hexagon"));
     assert_eq!(sent_meta["hermes-bots"]["screenAutoOpen"], json!(true));
+    assert!(sent_meta["hermes-bots"].get("extras").is_none());
     ok(&mut client, &look_call, Reply::ProfilesConfigure(ok_cfg));
+    assert_eq!(client.bots()[0].look_extras, ["shades", "wings"]);
 
     let pin_call = one(client.step(
         Input::PinBot {
@@ -1097,7 +1134,10 @@ fn look_and_sidebar_state_persist_with_cas_mirror_and_conflict_retry() {
         NOW,
     );
     let bot = &client.bots()[0];
-    assert_eq!((bot.hidden, bot.pinned, bot.pin_order), (false, true, None));
+    assert_eq!(
+        (bot.hidden, bot.pinned, bot.pin_order),
+        (false, false, None)
+    );
 }
 
 #[test]
@@ -1863,4 +1903,52 @@ fn selecting_a_bot_after_its_chat_failed_twice_attaches_it_again() {
 
     let select = client.step(Input::Select("default".to_owned()), NOW);
     assert_eq!(resumes(&select, &sid), 1);
+}
+
+fn default_bot_pinned_with(stored: Json) -> bool {
+    let mut client = Client::new(SEED);
+    let listing = one(client.step(Input::Conn(ConnState::Ready), NOW));
+    let reply = serde_json::from_value(json!({
+        "profiles": [{
+            "name": "default",
+            "is_default": true,
+            "model": "fake-model",
+            "ui_meta": {"hermes-bot": stored},
+        }]
+    }))
+    .expect("profiles decode");
+    ok(&mut client, &listing, Reply::ProfilesList(reply));
+    client.bots()[0].pinned
+}
+
+#[test]
+fn the_default_bot_is_pinned_unless_a_stored_pin_says_otherwise() {
+    assert!(default_bot_pinned_with(json!({})));
+    assert!(!default_bot_pinned_with(json!({"pinned": false})));
+    assert!(default_bot_pinned_with(json!({"pinned": true})));
+
+    let mut client = Client::new(SEED);
+    let listing = one(client.step(Input::Conn(ConnState::Ready), NOW));
+    ok(&mut client, &listing, profiles_with_bot_chat("sid-main"));
+    client.step(
+        Input::UnpinBot {
+            profile: "default".to_owned(),
+        },
+        NOW,
+    );
+    assert!(!client.bots()[0].pinned);
+    let mut restored = Client::new(SEED);
+    restored.restore(client.saved_roster());
+    assert!(
+        !restored.bots()[0].pinned,
+        "an unpinned default stays a row from the cache"
+    );
+    client.step(
+        Input::PinBot {
+            profile: "default".to_owned(),
+            pin_order: None,
+        },
+        NOW,
+    );
+    assert!(client.bots()[0].pinned);
 }

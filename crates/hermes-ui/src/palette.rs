@@ -18,17 +18,17 @@ use crate::avatar::Avatar;
 use crate::avatar_editor::bot_identity;
 use crate::form::field_editor_style;
 use crate::icon::{Icon, icon};
-use crate::settings::ThemeMode;
-use crate::shortcuts::ShortcutId;
+use crate::settings::{ThemeMode, keycap};
 use crate::sidebar::ClickHandler;
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
-const PLACEHOLDER: &str = "Search Bots, chats, actions...";
+const PLACEHOLDER: &str = "Search Bots, chats, settings...";
 const SCORE_CONSECUTIVE: i32 = 16;
 const SCORE_BOUNDARY: i32 = 12;
 const SCORE_PREFIX: i32 = 24;
 const SCORE_BASE: i32 = 4;
+const DIGIT_SLOTS: usize = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaletteAction {
@@ -77,18 +77,6 @@ impl PaletteAction {
             Self::Shortcuts => "shortcuts",
             Self::SwitchTheme => "switch-theme",
             Self::SignOut => "sign-out",
-        }
-    }
-
-    const fn shortcut(self) -> Option<ShortcutId> {
-        match self {
-            Self::NewBot => Some(ShortcutId::NewBot),
-            Self::NewChat => Some(ShortcutId::NewChat),
-            Self::ToggleSidebar => Some(ShortcutId::ToggleSidebar),
-            Self::ToggleDetails => Some(ShortcutId::ToggleDetails),
-            Self::Settings => Some(ShortcutId::OpenSettings),
-            Self::Shortcuts => Some(ShortcutId::OpenShortcuts),
-            Self::SwitchTheme | Self::SignOut => None,
         }
     }
 
@@ -186,7 +174,6 @@ struct ResolvedEntry {
     id: SharedString,
     label: String,
     subtitle: Option<String>,
-    hint: Option<String>,
     ranges: Vec<Range<usize>>,
     choice: PaletteChoice,
     leading: Leading,
@@ -352,6 +339,13 @@ impl CommandPalette {
         cx.notify();
     }
 
+    pub(crate) fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index < self.resolve(cx).total() {
+            self.selected = index;
+            self.confirm(window, cx);
+        }
+    }
+
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.open {
             return;
@@ -454,7 +448,7 @@ impl Render for CommandPalette {
                     .test_support()
                     .w(px(card_w))
                     .max_h(px(max_h))
-                    .rounded(px(tokens::RADIUS_BUBBLE))
+                    .rounded(px(tokens::RADIUS_PALETTE))
                     .bg(rgb(palette.bg_elevated))
                     .shadow(tokens::modal_shadows(palette))
                     .flex()
@@ -651,8 +645,6 @@ fn render_row(
         Leading::Icon(kind) => div()
             .w(px(tokens::PALETTE_LEADING_SLOT))
             .h(px(tokens::PALETTE_LEADING_SLOT))
-            .rounded_full()
-            .bg(rgba(palette.bg_secondary))
             .flex()
             .items_center()
             .justify_center()
@@ -670,6 +662,22 @@ fn render_row(
         .test_support()
         .flex_shrink_0()
         .child(leading);
+    let title_id = SharedString::from(format!("{}-title", entry.id));
+    let subtitle_id = SharedString::from(format!("{}-subtitle", entry.id));
+    let hint = (flat_idx < DIGIT_SLOTS).then(|| {
+        div()
+            .id(SharedString::from(format!("{}-hint", entry.id)))
+            .test_support()
+            .flex_shrink_0()
+            .flex()
+            .gap(px(tokens::KEYCAP_GAP))
+            .child(keycap(format!("{}-hint-cmd", entry.id), "⌘", palette))
+            .child(keycap(
+                format!("{}-hint-digit", entry.id),
+                (flat_idx + 1).to_string(),
+                palette,
+            ))
+    });
     let highlighted = emphasised_label(&entry.label, &entry.ranges, palette);
     let choice = entry.choice;
     let aria = entry.label.clone();
@@ -683,7 +691,7 @@ fn render_row(
         .w_full()
         .h(px(tokens::PALETTE_ROW_HEIGHT))
         .px(px(tokens::PALETTE_ROW_PAD_X))
-        .rounded(px(tokens::PALETTE_ROW_RADIUS))
+        .rounded(px(tokens::RADIUS_PALETTE_ROW))
         .cursor_pointer()
         .flex()
         .flex_row()
@@ -710,35 +718,30 @@ fn render_row(
                 .flex_col()
                 .child(
                     div()
+                        .id(title_id)
+                        .test_support()
                         .min_w_0()
                         .truncate()
                         .text_size(px(tokens::FONT_SIZE_LG))
-                        .line_height(px(tokens::LINE_HEIGHT_LG))
+                        .line_height(px(tokens::PALETTE_TITLE_LINE_HEIGHT))
                         .text_color(rgb(palette.text_primary))
                         .child(highlighted),
                 )
                 .when_some(entry.subtitle, |d, sub| {
                     d.child(
                         div()
+                            .id(subtitle_id)
+                            .test_support()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(tokens::FONT_SIZE_XS))
-                            .line_height(px(tokens::LINE_HEIGHT_XS))
+                            .text_size(px(tokens::PALETTE_SUBTITLE_FONT_SIZE))
+                            .line_height(px(tokens::PALETTE_SUBTITLE_LINE_HEIGHT))
                             .text_color(rgba(palette.text_tertiary))
                             .child(sub),
                     )
                 }),
         )
-        .when_some(entry.hint, |d, hint| {
-            d.child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(tokens::FONT_SIZE_XS))
-                    .line_height(px(tokens::LINE_HEIGHT_XS))
-                    .text_color(rgba(palette.text_tertiary))
-                    .child(hint),
-            )
-        })
+        .children(hint)
 }
 
 fn emphasised_label(text: &str, ranges: &[Range<usize>], palette: Palette) -> StyledText {
@@ -757,7 +760,6 @@ fn emphasised_label(text: &str, ranges: &[Range<usize>], palette: Palette) -> St
 fn match_bots(bots: &[BotSummary], query: &str) -> Vec<ResolvedEntry> {
     let mut scored: Vec<(i32, usize, ResolvedEntry)> = bots
         .iter()
-        .filter(|bot| !bot.hidden)
         .enumerate()
         .filter_map(|(ord, bot)| {
             let matched = fuzzy_match(query, &bot.name)?;
@@ -768,7 +770,6 @@ fn match_bots(bots: &[BotSummary], query: &str) -> Vec<ResolvedEntry> {
                     id: SharedString::from(format!("palette-item-bot-{}", bot.profile)),
                     label: bot.name.clone(),
                     subtitle: None,
-                    hint: None,
                     ranges: matched.ranges,
                     choice: PaletteChoice::Bot(bot.profile.clone()),
                     leading: Leading::Bot(bot_identity(bot)),
@@ -796,7 +797,6 @@ fn match_chats(chats: &[ChatSummary], query: &str) -> Vec<ResolvedEntry> {
                     id: SharedString::from(format!("palette-item-chat-{}", chat.id)),
                     label: chat.title.clone(),
                     subtitle,
-                    hint: None,
                     ranges: matched.ranges,
                     choice: PaletteChoice::Chat(chat.id.clone()),
                     leading: Leading::Icon(Icon::Chat),
@@ -825,7 +825,6 @@ fn match_actions(query: &str, theme_mode: ThemeMode) -> Vec<ResolvedEntry> {
                     id: SharedString::from(format!("palette-item-action-{}", action.slug())),
                     label: action.label().to_owned(),
                     subtitle,
-                    hint: action.shortcut().map(ShortcutId::display_keys),
                     ranges: matched.ranges,
                     choice: PaletteChoice::Action(action),
                     leading: Leading::Icon(action.icon()),

@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -8,9 +9,12 @@ use gpui_kit::{
 };
 use hermes_core::Link;
 
+use crate::context_menu::{
+    ContextMenuState, MenuEntry, MenuSection, SubmenuEntry, context_menu_overlay,
+};
 use crate::icon::{Icon, icon};
 use crate::motion::{RoundButton, round_button};
-use crate::sidebar::ClickHandler;
+use crate::sidebar::{BoundsHandler, ClickHandler};
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
@@ -95,6 +99,7 @@ impl Default for UserPrefs {
 
 pub type UserPrefsHandler = Rc<dyn Fn(UserPrefs, &mut Window, &mut App)>;
 pub(crate) type SettingsTabHandler = Rc<dyn Fn(SettingsTab, &mut Window, &mut App)>;
+pub(crate) type MenuOpenHandler = Rc<dyn Fn(ContextMenuState, &mut Window, &mut App)>;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -151,6 +156,7 @@ pub(crate) struct SettingsViewProps<'a> {
     pub compact_nav: bool,
     pub on_tab: SettingsTabHandler,
     pub on_prefs: UserPrefsHandler,
+    pub on_menu: MenuOpenHandler,
     pub on_reconnect: Option<ClickHandler>,
     pub on_sign_out: Option<ClickHandler>,
     pub on_close: Option<ClickHandler>,
@@ -177,6 +183,7 @@ pub(crate) struct SettingsModal {
     link: Link,
     server_version: Option<String>,
     appearance: Appearance,
+    menu: Option<ContextMenuState>,
     open: bool,
     motion: TransitionState<f32>,
     focus_handle: FocusHandle,
@@ -204,6 +211,7 @@ impl SettingsModal {
             link: spec.link,
             server_version: spec.server_version,
             appearance: spec.appearance,
+            menu: None,
             open: true,
             motion,
             focus_handle,
@@ -221,6 +229,12 @@ impl SettingsModal {
         }
         self.open = false;
         cx.notify();
+    }
+
+    pub(crate) fn dismiss_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        let had_menu = self.menu.take().is_some();
+        cx.notify();
+        had_menu
     }
 
     pub(crate) fn set_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
@@ -292,6 +306,13 @@ impl Render for SettingsModal {
             });
             emit_prefs(prefs, window, cx);
         });
+        let menu_entity = cx.entity();
+        let on_menu: MenuOpenHandler = Rc::new(move |menu, _, cx| {
+            menu_entity.update(cx, |this, cx| {
+                this.menu = Some(menu);
+                cx.notify();
+            });
+        });
         let body = settings_layout(
             SettingsViewProps {
                 tab: self.tab,
@@ -303,6 +324,7 @@ impl Render for SettingsModal {
                 compact_nav,
                 on_tab,
                 on_prefs,
+                on_menu,
                 on_reconnect: self.on_reconnect.clone(),
                 on_sign_out: self.on_sign_out.clone(),
                 on_close: Some(self.on_close.clone()),
@@ -313,6 +335,30 @@ impl Render for SettingsModal {
 
         let escape = self.on_close.clone();
         let dismiss = self.on_close.clone();
+        let menu_el = self.menu.as_ref().map(|menu| {
+            let entity = cx.entity();
+            let on_dismiss: ClickHandler = Rc::new(move |_, cx| {
+                entity.update(cx, |this, cx| {
+                    this.menu = None;
+                    cx.notify();
+                });
+            });
+            let menu = ContextMenuState {
+                position: tokens::unzoom_point(menu.position),
+                ..menu.clone()
+            };
+            div()
+                .absolute()
+                .inset_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(context_menu_overlay(
+                    &menu,
+                    viewport,
+                    palette,
+                    on_dismiss,
+                    Rc::new(|_, _, _| {}),
+                ))
+        });
 
         div()
             .id("settings-modal")
@@ -341,7 +387,7 @@ impl Render for SettingsModal {
                     .test_support()
                     .w(px(card_w))
                     .h(px(card_h))
-                    .rounded(px(tokens::RADIUS_OVERLAY))
+                    .rounded(px(tokens::RADIUS_SETTINGS))
                     .bg(rgb(palette.bg_pane))
                     .shadow(tokens::modal_shadows(palette))
                     .overflow_hidden()
@@ -349,6 +395,7 @@ impl Render for SettingsModal {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(body),
             )
+            .children(menu_el)
             .into_any_element()
     }
 }
@@ -418,7 +465,7 @@ pub(crate) fn settings_layout(
     });
 
     let panel = match props.tab {
-        SettingsTab::General => general_panel(props.prefs, palette, props.on_prefs),
+        SettingsTab::General => general_panel(props.prefs, palette, props.on_prefs, props.on_menu),
         SettingsTab::Notifications => notifications_panel(props.prefs, palette, props.on_prefs),
         SettingsTab::Connection => connection_panel(
             props.server,
@@ -518,7 +565,7 @@ fn nav_item(
         } else {
             tokens::SETTINGS_NAV_ITEM_PAD_X
         }))
-        .rounded(px(tokens::RADIUS_ROW))
+        .rounded(px(tokens::RADIUS_NAV_ROW))
         .cursor_pointer()
         .flex()
         .flex_row()
@@ -564,13 +611,16 @@ fn section(title: &'static str, palette: Palette, card: Div) -> impl IntoElement
                 .text_color(rgba(palette.text_secondary))
                 .child(title),
         )
-        .child(card)
+        .child(
+            card.id(SharedString::from(format!("settings-card-{title}")))
+                .test_support(),
+        )
 }
 
 fn card_box(palette: Palette) -> Div {
     div()
         .w_full()
-        .rounded(px(tokens::SETTINGS_CARD_RADIUS))
+        .rounded(px(tokens::RADIUS_SETTINGS_CARD))
         .bg(rgb(palette.bg_elevated))
         .border(px(tokens::BORDER_CONTROL))
         .border_color(rgba(palette.border_secondary))
@@ -580,7 +630,7 @@ fn card_box(palette: Palette) -> Div {
 
 fn setting_row(
     first: bool,
-    label: &'static str,
+    label: impl IntoElement,
     palette: Palette,
     control: impl IntoElement,
 ) -> Div {
@@ -607,59 +657,73 @@ fn setting_row(
         .child(control)
 }
 
-fn segment_button(
+fn dropdown_button(
     id: &'static str,
     label: &'static str,
-    selected: bool,
     palette: Palette,
-    on_click: ClickHandler,
+    on_open: BoundsHandler,
 ) -> impl IntoElement {
-    div()
+    let bounds = Rc::new(Cell::new(Bounds::default()));
+    let measured = bounds.clone();
+    let button = div()
         .id(id)
         .test_support()
         .role(Role::Button)
         .aria_label(label)
-        .aria_selected(selected)
-        .h_full()
-        .px(px(tokens::SETTINGS_SEGMENT_PAD_X))
-        .rounded(px(tokens::RADIUS_SM))
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(tokens::FONT_SIZE_SM))
-        .line_height(px(tokens::LINE_HEIGHT_SM))
-        .font_weight(if selected {
-            FontWeight::MEDIUM
-        } else {
-            FontWeight::NORMAL
-        })
-        .when(selected, |d| {
-            d.bg(rgba(palette.bg_active))
-                .text_color(rgb(palette.text_primary))
-        })
-        .when(!selected, |d| {
-            d.text_color(rgba(palette.text_secondary))
-                .hover(|s| s.bg(rgba(palette.bg_hover)))
-        })
-        .on_click(move |_, window, cx| on_click(window, cx))
-        .child(label)
-}
-
-fn segmented_group(id: &'static str, palette: Palette, items: Vec<AnyElement>) -> impl IntoElement {
-    div()
-        .id(id)
-        .test_support()
         .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
-        .p(px(tokens::SETTINGS_SEGMENT_PAD))
-        .rounded(px(tokens::RADIUS_MD))
+        .pl(px(tokens::SETTINGS_DROPDOWN_PAD_LEFT))
+        .pr(px(tokens::SETTINGS_DROPDOWN_PAD_RIGHT))
+        .rounded(px(tokens::RADIUS_CONTROL))
         .border(px(tokens::BORDER_CONTROL))
         .border_color(rgba(palette.border_secondary))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(2.0))
-        .children(items)
+        .gap(px(tokens::SETTINGS_DROPDOWN_GAP))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgba(palette.bg_hover)))
+        .text_size(px(tokens::FONT_SIZE_SM))
+        .line_height(px(tokens::LINE_HEIGHT_SM))
+        .text_color(rgb(palette.text_primary))
+        .on_click(move |_, window, cx| on_open(bounds.get(), window, cx))
+        .child(label)
+        .child(icon(
+            Icon::ChevronDown,
+            tokens::SETTINGS_DROPDOWN_CHEVRON,
+            tokens::SETTINGS_DROPDOWN_CHEVRON,
+            rgba(palette.icon_secondary),
+        ));
+    div()
+        .relative()
+        .flex_shrink_0()
+        .child(
+            canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        )
+        .child(button)
+}
+
+pub(crate) fn keycap(
+    id: impl Into<ElementId>,
+    key: impl Into<SharedString>,
+    palette: Palette,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .size(px(tokens::KEYCAP_SIZE))
+        .rounded(px(tokens::RADIUS_KEYCAP))
+        .bg(rgba(palette.bg_secondary))
+        .border(px(tokens::BORDER_HAIRLINE))
+        .border_color(rgba(palette.border_tertiary))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(tokens::FONT_SIZE_XS))
+        .line_height(px(tokens::LINE_HEIGHT_XS))
+        .text_color(rgba(palette.text_secondary))
+        .child(key.into())
 }
 
 fn toggle_switch(
@@ -706,115 +770,95 @@ fn toggle_switch(
         )
 }
 
-fn general_panel(prefs: UserPrefs, palette: Palette, on_prefs: UserPrefsHandler) -> AnyElement {
-    let theme_buttons = [
+struct Choice {
+    id: &'static str,
+    label: &'static str,
+    next: UserPrefs,
+}
+
+fn choice_dropdown(
+    id: &'static str,
+    choices: Vec<Choice>,
+    current: UserPrefs,
+    palette: Palette,
+    on_menu: MenuOpenHandler,
+    on_prefs: UserPrefsHandler,
+) -> impl IntoElement {
+    let label = choices
+        .iter()
+        .find(|choice| choice.next == current)
+        .map_or("", |choice| choice.label);
+    dropdown_button(
+        id,
+        label,
+        palette,
+        Rc::new(move |anchor, window, cx| {
+            let items = choices
+                .iter()
+                .map(|choice| {
+                    let on_prefs = on_prefs.clone();
+                    let next = choice.next;
+                    MenuEntry::Choice(SubmenuEntry {
+                        id: choice.id.into(),
+                        label: choice.label.into(),
+                        icon: None,
+                        checked: next == current,
+                        on_select: Rc::new(move |window, cx| on_prefs(next, window, cx)),
+                    })
+                })
+                .collect();
+            let menu = ContextMenuState::below(
+                anchor,
+                tokens::MENU_SUBMENU_WIDTH,
+                vec![MenuSection { items }],
+            );
+            on_menu(menu, window, cx);
+        }),
+    )
+}
+
+fn general_panel(
+    prefs: UserPrefs,
+    palette: Palette,
+    on_prefs: UserPrefsHandler,
+    on_menu: MenuOpenHandler,
+) -> AnyElement {
+    let theme = [
         ("settings-theme-system", "System", ThemeMode::System),
         ("settings-theme-light", "Light", ThemeMode::Light),
         ("settings-theme-dark", "Dark", ThemeMode::Dark),
     ]
-    .into_iter()
-    .map(|(id, label, mode)| {
-        let on_prefs = on_prefs.clone();
-        segment_button(
-            id,
-            label,
-            prefs.theme == mode,
-            palette,
-            Rc::new(move |window, cx| {
-                on_prefs(
-                    UserPrefs {
-                        theme: mode,
-                        ..prefs
-                    },
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .into_any_element()
-    })
-    .collect();
-
-    let accent_buttons = [
+    .map(|(id, label, theme)| Choice {
+        id,
+        label,
+        next: UserPrefs { theme, ..prefs },
+    });
+    let accent = [
         ("settings-accent-bot", "Bot color", AccentMode::Bot),
         ("settings-accent-fixed", "Fixed", AccentMode::Fixed),
     ]
-    .into_iter()
-    .map(|(id, label, mode)| {
-        let on_prefs = on_prefs.clone();
-        segment_button(
-            id,
-            label,
-            prefs.accent == mode,
-            palette,
-            Rc::new(move |window, cx| {
-                on_prefs(
-                    UserPrefs {
-                        accent: mode,
-                        ..prefs
-                    },
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .into_any_element()
-    })
-    .collect();
-
-    let send_buttons = [
-        ("settings-send-enter", "Enter", SendKey::Enter),
-        ("settings-send-cmd-enter", "⌘ Enter", SendKey::CmdEnter),
-    ]
-    .into_iter()
-    .map(|(id, label, mode)| {
-        let on_prefs = on_prefs.clone();
-        segment_button(
-            id,
-            label,
-            prefs.send_key == mode,
-            palette,
-            Rc::new(move |window, cx| {
-                on_prefs(
-                    UserPrefs {
-                        send_key: mode,
-                        ..prefs
-                    },
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .into_any_element()
-    })
-    .collect();
-
-    let busy_buttons = [
+    .map(|(id, label, accent)| Choice {
+        id,
+        label,
+        next: UserPrefs { accent, ..prefs },
+    });
+    let busy = [
         ("settings-busy-interrupt", "Interrupt", BusySend::Interrupt),
         ("settings-busy-queue", "Queue", BusySend::Queue),
     ]
-    .into_iter()
-    .map(|(id, label, mode)| {
-        let on_prefs = on_prefs.clone();
-        segment_button(
-            id,
-            label,
-            prefs.busy_send == mode,
-            palette,
-            Rc::new(move |window, cx| {
-                on_prefs(
-                    UserPrefs {
-                        busy_send: mode,
-                        ..prefs
-                    },
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .into_any_element()
-    })
-    .collect();
+    .map(|(id, label, busy_send)| Choice {
+        id,
+        label,
+        next: UserPrefs { busy_send, ..prefs },
+    });
+    let send_key = match prefs.send_key {
+        SendKey::Enter => SendKey::CmdEnter,
+        SendKey::CmdEnter => SendKey::Enter,
+    };
+    let on_send = on_prefs.clone();
+    let toggle_send: ClickHandler = Rc::new(move |window, cx| {
+        on_send(UserPrefs { send_key, ..prefs }, window, cx);
+    });
 
     div()
         .id("settings-panel-general")
@@ -830,13 +874,27 @@ fn general_panel(prefs: UserPrefs, palette: Palette, on_prefs: UserPrefsHandler)
                     true,
                     "Theme",
                     palette,
-                    segmented_group("settings-theme", palette, theme_buttons),
+                    choice_dropdown(
+                        "settings-theme",
+                        theme.into(),
+                        prefs,
+                        palette,
+                        on_menu.clone(),
+                        on_prefs.clone(),
+                    ),
                 ))
                 .child(setting_row(
                     false,
                     "Accent",
                     palette,
-                    segmented_group("settings-accent", palette, accent_buttons),
+                    choice_dropdown(
+                        "settings-accent",
+                        accent.into(),
+                        prefs,
+                        palette,
+                        on_menu.clone(),
+                        on_prefs.clone(),
+                    ),
                 )),
         ))
         .child(section(
@@ -845,15 +903,36 @@ fn general_panel(prefs: UserPrefs, palette: Palette, on_prefs: UserPrefsHandler)
             card_box(palette)
                 .child(setting_row(
                     true,
-                    "Send message with",
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(tokens::KEYCAP_GAP))
+                        .child("Send message with")
+                        .child(keycap("settings-send-key-cmd", "⌘", palette))
+                        .child(keycap("settings-send-key-enter", "↵", palette)),
                     palette,
-                    segmented_group("settings-send", palette, send_buttons),
+                    toggle_switch(
+                        "settings-send",
+                        "Send message with Command Enter",
+                        prefs.send_key == SendKey::CmdEnter,
+                        true,
+                        palette,
+                        toggle_send,
+                    ),
                 ))
                 .child(setting_row(
                     false,
                     "When the bot is working",
                     palette,
-                    segmented_group("settings-busy", palette, busy_buttons),
+                    choice_dropdown(
+                        "settings-busy",
+                        busy.into(),
+                        prefs,
+                        palette,
+                        on_menu,
+                        on_prefs,
+                    ),
                 )),
         ))
         .into_any_element()
@@ -971,7 +1050,7 @@ fn connection_panel(
                 .aria_label("Reconnect")
                 .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
                 .px(px(12.0))
-                .rounded(px(tokens::RADIUS_MD))
+                .rounded_full()
                 .bg(rgba(palette.bg_secondary))
                 .hover(|s| s.bg(rgba(palette.bg_secondary_hover)))
                 .border(px(tokens::BORDER_HAIRLINE))

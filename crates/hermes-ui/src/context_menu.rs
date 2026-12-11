@@ -43,6 +43,7 @@ pub(crate) enum MenuEntry {
         icon: Icon,
         items: Vec<SubmenuEntry>,
     },
+    Choice(SubmenuEntry),
 }
 
 #[derive(Clone)]
@@ -59,7 +60,7 @@ pub(crate) struct ContextMenuState {
 }
 
 fn stack_height(rows: usize, separators: usize) -> f32 {
-    tokens::MENU_PAD * 2.0
+    (tokens::MENU_PAD + tokens::BORDER_CONTROL) * 2.0
         + rows as f32 * tokens::MENU_ROW_HEIGHT
         + separators as f32 * tokens::MENU_SEPARATOR_HEIGHT
         + (rows + separators).saturating_sub(1) as f32 * tokens::MENU_ITEM_GAP
@@ -91,6 +92,15 @@ impl ContextMenuState {
         menu
     }
 
+    pub(crate) fn below(anchor: Bounds<Pixels>, width: f32, sections: Vec<MenuSection>) -> Self {
+        let mut menu = Self::at_pointer(anchor.origin, width, sections);
+        menu.position = point(
+            anchor.right() - px(width),
+            anchor.bottom() + px(tokens::MENU_ANCHOR_GAP),
+        );
+        menu
+    }
+
     pub(crate) fn height(&self) -> f32 {
         let rows = self.sections.iter().map(|s| s.items.len()).sum();
         stack_height(rows, self.sections.len().saturating_sub(1))
@@ -104,7 +114,8 @@ impl ContextMenuState {
                 if let MenuEntry::Submenu { id, items, .. } = entry
                     && id == target
                 {
-                    let offset = stack_height(rows, index) - tokens::MENU_PAD;
+                    let offset =
+                        stack_height(rows, index) - tokens::MENU_PAD - tokens::BORDER_CONTROL;
                     let gap = if rows + index > 0 {
                         tokens::MENU_ITEM_GAP
                     } else {
@@ -192,7 +203,7 @@ fn menu_surface(
         .test_support()
         .role(Role::Menu)
         .w(px(width))
-        .p(px(tokens::MENU_PAD - tokens::BORDER_CONTROL))
+        .p(px(tokens::MENU_PAD))
         .rounded(px(tokens::RADIUS_MENU))
         .bg(rgb(palette.bg_elevated))
         .border(px(tokens::BORDER_CONTROL))
@@ -240,7 +251,7 @@ fn menu_row(
         .flex_shrink_0()
         .h(px(tokens::MENU_ROW_HEIGHT))
         .px(px(tokens::MENU_ROW_PAD_X))
-        .rounded(px(tokens::RADIUS_SM))
+        .rounded(px(tokens::RADIUS_MENU_ITEM))
         .flex()
         .flex_row()
         .items_center()
@@ -338,7 +349,43 @@ fn menu_entry_row(
                 ))
                 .into_any_element()
         }
+        MenuEntry::Choice(item) => choice_row(item, palette, on_dismiss).into_any_element(),
     }
+}
+
+fn choice_row(
+    item: &SubmenuEntry,
+    palette: Palette,
+    on_dismiss: ClickHandler,
+) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
+    let on_select = item.on_select.clone();
+    let glyph = item.icon.or(item.checked.then_some(Icon::Check));
+    let glyph_color = if item.checked {
+        rgb(palette.accent_primary)
+    } else {
+        rgba(palette.icon_secondary)
+    };
+    menu_row(item.id.clone(), item.label.clone(), palette)
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_dismiss(window, cx);
+            on_select(window, cx);
+        })
+        .child(
+            div()
+                .w(px(tokens::MENU_ICON_SIZE))
+                .h(px(tokens::MENU_ICON_SIZE))
+                .flex_shrink_0()
+                .when_some(glyph, |d, g| {
+                    d.child(icon(
+                        g,
+                        tokens::MENU_ICON_SIZE,
+                        tokens::MENU_ICON_SIZE,
+                        glyph_color,
+                    ))
+                }),
+        )
+        .child(menu_label(item.label.clone(), rgb(palette.text_primary)))
 }
 
 fn submenu_panel(
@@ -360,39 +407,12 @@ fn submenu_panel(
         };
     let max_y =
         (viewport.height - height - tokens::MENU_VIEWPORT_MARGIN).max(tokens::MENU_VIEWPORT_MARGIN);
-    let top = (anchor_top - tokens::MENU_PAD).clamp(tokens::MENU_VIEWPORT_MARGIN, max_y);
+    let top = (anchor_top - tokens::MENU_PAD - tokens::BORDER_CONTROL)
+        .clamp(tokens::MENU_VIEWPORT_MARGIN, max_y);
 
-    let rows = items.iter().map(|item| {
-        let on_select = item.on_select.clone();
-        let on_dismiss = on_dismiss.clone();
-        let glyph = item.icon.or(item.checked.then_some(Icon::Check));
-        let glyph_color = if item.checked {
-            rgb(palette.accent_primary)
-        } else {
-            rgba(palette.icon_secondary)
-        };
-        menu_row(item.id.clone(), item.label.clone(), palette)
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                on_dismiss(window, cx);
-                on_select(window, cx);
-            })
-            .child(
-                div()
-                    .w(px(tokens::MENU_ICON_SIZE))
-                    .h(px(tokens::MENU_ICON_SIZE))
-                    .flex_shrink_0()
-                    .when_some(glyph, |d, g| {
-                        d.child(icon(
-                            g,
-                            tokens::MENU_ICON_SIZE,
-                            tokens::MENU_ICON_SIZE,
-                            glyph_color,
-                        ))
-                    }),
-            )
-            .child(menu_label(item.label.clone(), rgb(palette.text_primary)))
-    });
+    let rows = items
+        .iter()
+        .map(|item| choice_row(item, palette, on_dismiss.clone()));
 
     menu_surface("context-submenu", tokens::MENU_SUBMENU_WIDTH, palette)
         .absolute()
@@ -754,6 +774,7 @@ pub(crate) enum BotAction {
     Rename,
     Hide,
     Show,
+    CopyConversationId,
     Delete,
     MoveToSection(Option<String>),
     NewSection,
@@ -776,7 +797,7 @@ struct BotItem {
     shown: fn(&BotSummary) -> bool,
 }
 
-static BOT_ITEMS: [BotItem; 10] = [
+static BOT_ITEMS: [BotItem; 11] = [
     BotItem {
         section: 0,
         id: "ctx-bot-new-chat",
@@ -802,7 +823,7 @@ static BOT_ITEMS: [BotItem; 10] = [
         icon: Icon::PinOff,
         danger: false,
         kind: BotItemKind::Action(BotAction::Unpin),
-        shown: |bot| bot.pinned && !bot.is_default,
+        shown: |bot| bot.pinned,
     },
     BotItem {
         section: 0,
@@ -842,6 +863,15 @@ static BOT_ITEMS: [BotItem; 10] = [
     },
     BotItem {
         section: 2,
+        id: "ctx-bot-copy-id",
+        label: "Copy conversation ID",
+        icon: Icon::Copy,
+        danger: false,
+        kind: BotItemKind::Action(BotAction::CopyConversationId),
+        shown: |bot| bot.bot_chat_id.is_some(),
+    },
+    BotItem {
+        section: 3,
         id: "ctx-bot-hide",
         label: "Show in sidebar",
         icon: Icon::Eye,
@@ -850,7 +880,7 @@ static BOT_ITEMS: [BotItem; 10] = [
         shown: |bot| bot.hidden,
     },
     BotItem {
-        section: 2,
+        section: 3,
         id: "ctx-bot-hide",
         label: "Hide from sidebar",
         icon: Icon::EyeOff,
@@ -859,7 +889,7 @@ static BOT_ITEMS: [BotItem; 10] = [
         shown: |bot| !bot.hidden,
     },
     BotItem {
-        section: 2,
+        section: 3,
         id: "ctx-bot-delete",
         label: "Delete",
         icon: Icon::Trash,
@@ -875,7 +905,7 @@ pub(crate) fn build_bot_menu(
     pointer: Point<Pixels>,
     on_action: BotActionHandler,
 ) -> ContextMenuState {
-    let mut groups: [Vec<MenuEntry>; 3] = Default::default();
+    let mut groups: [Vec<MenuEntry>; 4] = Default::default();
     for item in BOT_ITEMS.iter().filter(|item| (item.shown)(bot)) {
         groups[item.section].push(bot_entry(item, bot, sections, &on_action));
     }

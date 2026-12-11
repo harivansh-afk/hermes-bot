@@ -10,12 +10,12 @@ use gpui_kit::{
     },
     *,
 };
-use hermes_avatar::{AvatarRig, Color, Look, Poke, Shape, State};
+use hermes_avatar::{AvatarRig, Color, Extras, Look, Poke, Shape, State};
 use hermes_core::Creation;
 
 use crate::avatar::Avatar;
 use crate::avatar_editor::{
-    DialogButton, LookDialog, PickColorHandler, PickShapeHandler, look_dialog,
+    DialogButton, LookDialog, PickColorHandler, PickExtrasHandler, PickShapeHandler, look_dialog,
 };
 use crate::form::{card_error, field_editor_style, text_field};
 use crate::sidebar::{BotLook, ClickHandler};
@@ -37,6 +37,7 @@ pub(crate) struct NewBot {
     look: Look,
     rig: Rc<RefCell<AvatarRig>>,
     preview: AnyView,
+    preview_zoom: f32,
     refusal: Option<Refusal>,
     pending: bool,
     open: bool,
@@ -74,16 +75,15 @@ impl NewBot {
             on_exited,
         } = config;
         let name = text_field("Name", NAME_PLACEHOLDER, appearance, window, cx);
-        name.update(cx, |state, cx| state.set_text_align(TextAlign::Center, cx));
         let subscription = cx.subscribe_in(&name, window, Self::on_input_event);
         let focus = name.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         let motion = TransitionState::default();
         let _ = motion.sample(0.0, Transition::new(std::time::Duration::ZERO), window, cx);
         let look = random_look();
-        let rig = Rc::new(RefCell::new(AvatarRig::new(
-            look.into_identity(PREVIEW_SEED),
-        )));
+        let mut rig = AvatarRig::new(look.into_identity(PREVIEW_SEED));
+        rig.set_attending(true);
+        let rig = Rc::new(RefCell::new(rig));
         let preview =
             Avatar::animated(rig.clone(), px(tokens::DIALOG_PREVIEW_SIZE), appearance, cx);
         Self {
@@ -91,6 +91,7 @@ impl NewBot {
             look,
             rig,
             preview,
+            preview_zoom: tokens::zoom(),
             refusal: None,
             pending,
             open: true,
@@ -165,6 +166,11 @@ impl NewBot {
         self.sync_preview(Poke::Nod, cx);
     }
 
+    fn pick_extras(&mut self, extras: Extras, cx: &mut Context<Self>) {
+        self.look.extras = extras;
+        self.sync_preview(Poke::Nod, cx);
+    }
+
     fn sync_preview(&mut self, poke: Poke, cx: &mut Context<Self>) {
         {
             let mut rig = self.rig.borrow_mut();
@@ -175,7 +181,12 @@ impl NewBot {
         cx.notify();
     }
 
+    pub(crate) fn preview_attending(&self) -> bool {
+        self.rig.borrow().attending()
+    }
+
     fn rebuild_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview_zoom = tokens::zoom();
         self.preview = Avatar::animated(
             self.rig.clone(),
             px(tokens::DIALOG_PREVIEW_SIZE),
@@ -201,6 +212,9 @@ impl NewBot {
 
 impl Render for NewBot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.preview_zoom != tokens::zoom() {
+            self.rebuild_preview(cx);
+        }
         let policy = if self.open {
             Transition::new(tokens::DURATION_DIALOG_IN).easing(tokens::EASE_DECEL)
         } else {
@@ -242,6 +256,10 @@ impl Render for NewBot {
             let entity = entity.clone();
             move |color, _, cx| entity.update(cx, |this, cx| this.pick_color(color, cx))
         });
+        let on_extras: PickExtrasHandler = Rc::new({
+            let entity = entity.clone();
+            move |extras, _, cx| entity.update(cx, |this, cx| this.pick_extras(extras, cx))
+        });
         let on_poke: ClickHandler = Rc::new(move |_, cx| {
             entity.update(cx, |this, cx| this.sync_preview(Poke::Spin, cx));
         });
@@ -258,6 +276,7 @@ impl Render for NewBot {
             on_reset: None,
             on_shape,
             on_color,
+            on_extras,
             on_close: self.on_close.clone(),
             buttons: [
                 DialogButton {
@@ -298,14 +317,11 @@ fn name_field(
         .items_center()
         .w_full()
         .h(px(tokens::DIALOG_FIELD_HEIGHT))
-        .px(px(tokens::CONNECT_FIELD_PAD_X))
-        .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
+        .px(px(tokens::DIALOG_FIELD_PAD_X))
+        .rounded(px(tokens::RADIUS_DIALOG_FIELD))
+        .bg(rgb(palette.bg_elevated))
         .border(px(tokens::BORDER_CONTROL))
-        .border_color(rgba(if focused {
-            palette.border_primary
-        } else {
-            palette.border_tertiary
-        }))
+        .border_color(rgba(palette.border_primary))
         .text_size(px(tokens::FONT_SIZE_BASE))
         .line_height(px(tokens::LINE_HEIGHT_BASE))
         .text_color(rgb(palette.text_primary))

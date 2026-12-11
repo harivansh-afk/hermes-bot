@@ -133,8 +133,11 @@ fn e2e_palette() {
 
     press(&mut cx, handle, "cmd-,");
     wait_until(&mut cx, handle, "settings modal opens", |window| {
-        window.try_find("settings-modal").is_some()
-            && window.try_find("settings-theme-dark").is_some()
+        window.try_find("settings-modal").is_some() && window.try_find("settings-theme").is_some()
+    });
+    click(&mut cx, handle, "settings-theme");
+    wait_until(&mut cx, handle, "theme menu opens", |window| {
+        window.try_find("settings-theme-dark").is_some()
     });
     click(&mut cx, handle, "settings-theme-dark");
     press(&mut cx, handle, "escape");
@@ -149,6 +152,10 @@ fn e2e_palette() {
 
     press(&mut cx, handle, "cmd-,");
     wait_until(&mut cx, handle, "settings modal reopens", |window| {
+        window.try_find("settings-theme").is_some()
+    });
+    click(&mut cx, handle, "settings-theme");
+    wait_until(&mut cx, handle, "theme menu reopens", |window| {
         window.try_find("settings-theme-light").is_some()
     });
     click(&mut cx, handle, "settings-theme-light");

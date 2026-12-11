@@ -27,7 +27,9 @@ pub struct SavedBot {
     #[serde(default)]
     pub look_color: String,
     #[serde(default)]
-    pub pinned: bool,
+    pub look_extras: Vec<String>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
     #[serde(default)]
     pub pin_order: Option<u64>,
     #[serde(default)]
@@ -54,7 +56,9 @@ pub struct BotSummary {
     pub is_default: bool,
     pub look_shape: String,
     pub look_color: String,
+    pub look_extras: Vec<String>,
     pub hidden: bool,
+    pub bot_chat_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

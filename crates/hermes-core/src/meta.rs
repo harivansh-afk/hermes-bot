@@ -4,6 +4,7 @@ use hermes_proto::{Json, ProfileRow, ProfilesConfigureParams};
 
 pub(crate) const KEY_HERMES_BOT: &str = "hermes-bot";
 pub(crate) const KEY_HERMES_BOTS: &str = "hermes-bots";
+const KEY_EXTRAS: &str = "extras";
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum BotMetaPatch {
@@ -11,6 +12,7 @@ pub(crate) enum BotMetaPatch {
         shape: String,
         desktop_shape: String,
         color: String,
+        extras: Vec<String>,
     },
     Pin {
         pin_order: Option<u64>,
@@ -28,7 +30,8 @@ pub(crate) enum BotMetaPatch {
 pub(crate) struct BotMeta {
     pub(crate) shape: String,
     pub(crate) color: String,
-    pub(crate) pinned: bool,
+    pub(crate) extras: Vec<String>,
+    pub(crate) pinned: Option<bool>,
     pub(crate) pin_order: Option<u64>,
     pub(crate) section_id: Option<String>,
     pub(crate) section_name: Option<String>,
@@ -63,9 +66,18 @@ impl BotMeta {
         let color = str_field(&bot_obj, "color")
             .or_else(|| str_field(&bots_obj, "color"))
             .unwrap_or_default();
-        let pinned = bool_field(&bot_obj, "pinned")
-            .or_else(|| bool_field(&bots_obj, "pinned"))
-            .unwrap_or(false);
+        let extras = bot_obj
+            .get(KEY_EXTRAS)
+            .and_then(Json::as_array)
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(Json::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let pinned = bool_field(&bot_obj, "pinned").or_else(|| bool_field(&bots_obj, "pinned"));
         let pin_order = bot_obj.get("pin_order").and_then(Json::as_u64);
         let section_id =
             str_field(&bot_obj, "section_id").or_else(|| str_field(&bots_obj, "sectionId"));
@@ -80,6 +92,7 @@ impl BotMeta {
         Self {
             shape,
             color,
+            extras,
             pinned,
             pin_order,
             section_id,
@@ -113,23 +126,30 @@ impl BotMeta {
                 shape,
                 desktop_shape,
                 color,
+                extras,
             } => {
                 self.shape.clone_from(shape);
                 self.color.clone_from(color);
+                self.extras.clone_from(extras);
                 set_str(&mut self.raw_bot, "shape", shape);
                 set_str(&mut self.raw_bot, "color", color);
+                if extras.is_empty() {
+                    remove_key(&mut self.raw_bot, KEY_EXTRAS);
+                } else {
+                    set_val(&mut self.raw_bot, KEY_EXTRAS, Json::from(extras.clone()));
+                }
                 set_str(&mut self.raw_bots, "shape", desktop_shape);
                 set_str(&mut self.raw_bots, "color", color);
             }
             BotMetaPatch::Pin { pin_order } => {
-                self.pinned = true;
+                self.pinned = Some(true);
                 self.pin_order = *pin_order;
                 set_val(&mut self.raw_bot, "pinned", Json::Bool(true));
                 set_opt_u64(&mut self.raw_bot, "pin_order", *pin_order);
                 set_val(&mut self.raw_bots, "pinned", Json::Bool(true));
             }
             BotMetaPatch::Unpin => {
-                self.pinned = false;
+                self.pinned = Some(false);
                 self.pin_order = None;
                 set_val(&mut self.raw_bot, "pinned", Json::Bool(false));
                 remove_key(&mut self.raw_bot, "pin_order");

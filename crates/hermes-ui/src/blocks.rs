@@ -11,8 +11,8 @@ use gpui_kit::{
 };
 use hermes_avatar::Color;
 use hermes_blocks::{
-    Alignment, Block, BlockKind, GitHubKind, Image, InlineCodeKind, InlineSpan, LinkKind,
-    MediaKind, inline_spans,
+    Alignment, Block, BlockKind, CalloutKind, GitHubKind, Image, InlineCodeKind, InlineSpan,
+    LinkKind, MediaKind, inline_spans,
 };
 use hermes_core::{Attachment, RowId};
 
@@ -217,6 +217,7 @@ fn render_block(
         BlockKind::TaskItem { checked, text } => {
             render_task_item(idx, *checked, text, palette, accent, ctx)
         }
+        BlockKind::Callout { kind, body } => render_callout_block(idx, *kind, body, palette, ctx),
     }
 }
 
@@ -960,6 +961,60 @@ pub(crate) fn render_mermaid_modal(
                         .on_click(move |_, window, cx| close_btn(window, cx))
                         .child(icon(Icon::Close, 12.0, 12.0, rgba(palette.icon_primary))),
                 ),
+        )
+        .into_any_element()
+}
+
+fn render_callout_block(
+    idx: usize,
+    kind: CalloutKind,
+    body: &str,
+    palette: Palette,
+    ctx: &BlockRenderContext<'_>,
+) -> AnyElement {
+    let (title, glyph) = match kind {
+        CalloutKind::Note => ("Note", Icon::Info),
+        CalloutKind::Tip => ("Tip", Icon::Sparkle),
+        CalloutKind::Important => ("Important", Icon::Star),
+        CalloutKind::Warning => ("Warning", Icon::Info),
+        CalloutKind::Caution => ("Caution", Icon::Info),
+    };
+    div()
+        .id(("block-callout", idx))
+        .test_support()
+        .role(Role::Group)
+        .aria_label(title)
+        .w(px(ctx.card_max_w))
+        .rounded(px(tokens::TABLE_CARD_RADIUS))
+        .bg(rgb(palette.bg_elevated))
+        .border(px(tokens::BORDER_HAIRLINE))
+        .border_color(rgba(palette.border_secondary))
+        .px(px(tokens::TABLE_CELL_PAD_X))
+        .py(px(tokens::TABLE_CELL_PAD_Y))
+        .flex()
+        .flex_col()
+        .gap(px(tokens::CALLOUT_TITLE_GAP))
+        .child(
+            div()
+                .id(("block-callout-title", idx))
+                .test_support()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(tokens::CALLOUT_ICON_GAP))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(palette.text_primary))
+                .child(icon(
+                    glyph,
+                    tokens::CALLOUT_ICON_SIZE,
+                    tokens::CALLOUT_ICON_SIZE,
+                    rgba(palette.icon_secondary),
+                ))
+                .child(title),
+        )
+        .child(
+            TextView::markdown(("block-callout-body", idx), body.to_owned())
+                .style(text_view_style(ctx.appearance, ctx.bot_color)),
         )
         .into_any_element()
 }
