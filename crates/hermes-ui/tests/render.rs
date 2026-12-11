@@ -765,9 +765,14 @@ fn assert_sidebar_resize_rail_and_persistence(cx: &mut HeadlessAppContext) {
         let resizer = window.find("sidebar-resizer").bounds();
         assert_eq!(resizer.size.width, px(12.0));
         assert_near(resizer.center().x, 87.0, "rail splitter centre");
-        window.drag(resizer.center(), point(px(280.0), resizer.center().y), cx);
+        window.drag(resizer.center(), point(px(230.0), resizer.center().y), cx);
     });
     advance(cx, handle, 220);
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find("sidebar").bounds().size.width, px(240.0));
+        let resizer = window.find("sidebar-resizer").bounds().center();
+        window.drag(resizer, point(px(280.0), resizer.y), cx);
+    });
     drive(cx, handle, |window, _| {
         assert_eq!(window.find("sidebar").bounds().size.width, px(280.0));
     });
@@ -2652,6 +2657,64 @@ fn assert_offset(card: Bounds<Pixels>, window: &Window, id: &str, at: (f32, f32)
     }
 }
 
+fn halo_to_shape_ratio(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    prefix: &str,
+) -> (f32, f32) {
+    let cell = cx
+        .update_window(handle, |_, window, _| {
+            Shape::PICKER
+                .iter()
+                .map(|shape| {
+                    window.find(SharedString::from(format!(
+                        "{prefix}-shape-{}",
+                        shape.as_str()
+                    )))
+                })
+                .find(|cell| cell.selected() == Some(true))
+                .map(|cell| cell.bounds())
+                .unwrap()
+        })
+        .unwrap();
+    let shot = cx.capture_screenshot(handle).unwrap();
+    let scaled = |v: Pixels| (f32::from(v) * SCALE_2X).round() as u32;
+    let (x0, y0, x1, y1) = (
+        scaled(cell.left()),
+        scaled(cell.top()),
+        scaled(cell.right()),
+        scaled(cell.bottom()),
+    );
+    let bg = shot.get_pixel(x0 + 1, y0 + 1).0;
+    let mut fill = (u32::MAX, u32::MAX, 0, 0);
+    let mut ring = (u32::MAX, u32::MAX, 0, 0);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = shot.get_pixel(x, y).0;
+            let spread = p[..3].iter().max().unwrap() - p[..3].iter().min().unwrap();
+            let off_bg = (0..3).any(|c| p[c].abs_diff(bg[c]) > 12);
+            let target = if spread > 60 {
+                &mut fill
+            } else if off_bg {
+                &mut ring
+            } else {
+                continue;
+            };
+            *target = (
+                target.0.min(x),
+                target.1.min(y),
+                target.2.max(x),
+                target.3.max(y),
+            );
+        }
+    }
+    let span = |a: u32, b: u32| (b + 1).saturating_sub(a) as f32;
+    (
+        span(ring.0, ring.2) / span(fill.0, fill.2),
+        span(ring.1, ring.3) / span(fill.1, fill.3),
+    )
+}
+
 fn assert_look_grids(window: &mut Window, prefix: &str, lift: f32) {
     let card = window
         .find(SharedString::from(format!("{prefix}-card")))
@@ -2855,6 +2918,11 @@ fn assert_new_bot_dialog(
         looks.insert(picked_look(window));
     });
     assert_new_bot_geometry(cx, handle);
+    let (ring_w, ring_h) = halo_to_shape_ratio(cx, handle, "new-bot");
+    assert!(
+        (1.18..1.36).contains(&ring_w) && (1.18..1.36).contains(&ring_h),
+        "the selected shape halo follows the outline 1.27x out, got {ring_w}x{ring_h}"
+    );
     drive(cx, handle, |window, cx| {
         window.click("new-bot-create", cx);
         window.input("scout", cx);

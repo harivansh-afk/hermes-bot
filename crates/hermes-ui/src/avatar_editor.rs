@@ -32,9 +32,10 @@ pub(crate) fn bot_identity(bot: &BotSummary) -> Identity {
 fn halo_path(pose: &Pose, bounds: Bounds<Pixels>) -> Option<Path> {
     let w: f32 = bounds.size.width.into();
     let h: f32 = bounds.size.height.into();
+    let scale = Avatar::BLEED * tokens::PICKER_HALO_SCALE;
     let map = |v: Vec2| {
-        let x = 0.5 + (v.x - 0.5) * tokens::PICKER_HALO_SCALE;
-        let y = 0.5 + (v.y - 0.5) * tokens::PICKER_HALO_SCALE;
+        let x = 0.5 + (v.x - 0.5) * scale;
+        let y = 0.5 + (v.y - 0.5) * scale;
         point(bounds.origin.x + px(x * w), bounds.origin.y + px(y * h))
     };
     let mut builder = PathBuilder::stroke(px(tokens::PICKER_RING_WIDTH));

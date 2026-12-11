@@ -162,7 +162,12 @@ fn e2e_sidebar() {
             && window.try_find("link-banner").is_none()
             && window.try_find("sidebar-new-chat").is_some()
     });
-    wait_settled(&mut cx, handle, "the chat list settles", "sidebar-new-chat");
+    wait_settled(
+        &mut cx,
+        handle,
+        "the chat list settles",
+        "sidebar-chats-reveal-default",
+    );
 
     let bot_chat_id = cx
         .update_window(handle, |_, window, _| find_bot_chat_id(window))
