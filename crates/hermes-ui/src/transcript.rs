@@ -460,9 +460,21 @@ impl Transcript {
         }
     }
 
-    fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+    pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
         self.list_state.scroll_to_end();
         self.list_state.set_follow_mode(FollowMode::Tail);
+        cx.notify();
+    }
+
+    pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        self.list_state.scroll_to(ListOffset::default());
+        cx.notify();
+    }
+
+    pub fn scroll_pages(&mut self, pages: f32, cx: &mut Context<Self>) {
+        let page =
+            self.list_state.viewport_bounds().size.height - px(tokens::TRANSCRIPT_PAGE_OVERLAP);
+        self.list_state.scroll_by(page * pages);
         cx.notify();
     }
 

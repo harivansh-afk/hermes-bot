@@ -44,6 +44,7 @@ impl SidebarWiring {
                         shape: look.shape,
                         desktop_shape: look.desktop_shape,
                         color: look.color,
+                        extras: look.extras,
                     });
                 }
             }
@@ -204,6 +205,7 @@ pub(crate) fn wire(
                     shape: look.shape,
                     desktop_shape: look.desktop_shape,
                     color: look.color,
+                    extras: look.extras,
                 });
             }
         })),

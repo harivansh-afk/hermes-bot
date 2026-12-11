@@ -38,16 +38,16 @@ impl CriticallyDampedSpring {
         (self.value - target).abs() <= SETTLE_POS_EPS && self.velocity.abs() <= SETTLE_VEL_EPS
     }
 
-    pub fn step(&mut self, target: f32, dt: f32) -> f32 {
+    pub fn step(&mut self, target: f32, dt: f32, omega: f32) -> f32 {
         if !dt.is_finite() || dt <= 0.0 {
             return self.value;
         }
         let d = self.value - target;
         let v = self.velocity;
-        let decay = (-SPRING_OMEGA * dt).exp();
-        let coeff = v + SPRING_OMEGA * d;
+        let decay = (-omega * dt).exp();
+        let coeff = v + omega * d;
         self.value = target + decay * (d + coeff * dt);
-        self.velocity = decay * (v - SPRING_OMEGA * coeff * dt);
+        self.velocity = decay * (v - omega * coeff * dt);
         if self.is_settled(target) {
             self.snap(target);
         }

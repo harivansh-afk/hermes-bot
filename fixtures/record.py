@@ -641,6 +641,7 @@ SCENARIOS = {
         provider=[
             ToolCall("terminal", {"command": "sleep 1.2 && echo chrome-ok"}),
             Text("Done running the command:\n\n```rust\nfn greet() {\n    println!(\"chrome\");\n}\n```"),
+            Text("\n\n".join(f"Paragraph {n} of the long reply." for n in range(1, 81))),
         ],
         steps=DEFAULT_STEPS,
     ),

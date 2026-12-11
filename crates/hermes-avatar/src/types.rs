@@ -4,6 +4,12 @@ const FNV64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV64_PRIME: u64 = 0x0000_0100_0000_01b3;
 const COLOR_MIX_SALT: u32 = 0x9e37_79b9;
 const MAIN_BOT_ID: &str = "default";
+const EXTRA_SHADES: &str = "shades";
+const EXTRA_WINGS: &str = "wings";
+const EXTRA_HORNS: &str = "horns";
+const SHADE_DARK_LUMA: u32 = 60;
+const SHADE_LIGHTEN: f32 = 0.24;
+const SHADE_DARKEN: f32 = 0.32;
 
 pub const BLEED: f32 = 1.24;
 pub const GRADIENT_ANGLE_DEG: f32 = 135.0;
@@ -412,12 +418,117 @@ impl Color {
             Theme::Dark => spec.dark,
         }
     }
+
+    pub fn shade(self, theme: Theme) -> [u8; 3] {
+        let fill = self.fill(theme);
+        let luma = fill.iter().map(|&c| u32::from(c)).sum::<u32>() / 3;
+        let (toward, weight) = if luma < SHADE_DARK_LUMA {
+            (255.0, SHADE_LIGHTEN)
+        } else {
+            (0.0, SHADE_DARKEN)
+        };
+        fill.map(|c| (f32::from(c) + (toward - f32::from(c)) * weight).round() as u8)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(usize)]
+pub enum Texture {
+    #[default]
+    Flat = 0,
+    Halftone = 1,
+}
+
+const TEXTURE_NAMES: [&str; 2] = ["flat", "halftone"];
+
+impl Texture {
+    pub const ALL: [Self; 2] = [Self::Flat, Self::Halftone];
+
+    pub const fn as_str(self) -> &'static str {
+        TEXTURE_NAMES[self as usize]
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        TEXTURE_NAMES
+            .iter()
+            .position(|&entry| entry == name)
+            .map(|idx| Self::ALL[idx])
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Extras {
+    pub shades: bool,
+    pub wings: bool,
+    pub horns: bool,
+    pub texture: Texture,
+}
+
+impl Extras {
+    pub const NAMES: [&'static str; 4] = [
+        EXTRA_SHADES,
+        EXTRA_WINGS,
+        EXTRA_HORNS,
+        TEXTURE_NAMES[Texture::Halftone as usize],
+    ];
+
+    pub fn has(self, name: &str) -> bool {
+        match name {
+            EXTRA_SHADES => self.shades,
+            EXTRA_WINGS => self.wings,
+            EXTRA_HORNS => self.horns,
+            other => self.texture != Texture::Flat && Texture::parse(other) == Some(self.texture),
+        }
+    }
+
+    pub fn toggled(self, name: &str) -> Self {
+        match name {
+            EXTRA_SHADES => Self {
+                shades: !self.shades,
+                ..self
+            },
+            EXTRA_WINGS => Self {
+                wings: !self.wings,
+                ..self
+            },
+            EXTRA_HORNS => Self {
+                horns: !self.horns,
+                ..self
+            },
+            other => match Texture::parse(other) {
+                Some(texture) if texture != self.texture => Self { texture, ..self },
+                Some(_) => Self {
+                    texture: Texture::Flat,
+                    ..self
+                },
+                None => self,
+            },
+        }
+    }
+
+    pub fn from_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
+        names.into_iter().fold(Self::default(), |extras, name| {
+            if extras.has(name) {
+                extras
+            } else {
+                extras.toggled(name)
+            }
+        })
+    }
+
+    pub fn names(self) -> Vec<&'static str> {
+        Self::NAMES
+            .into_iter()
+            .filter(|name| self.has(name))
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Look {
     pub shape: Shape,
     pub color: Color,
+    pub extras: Extras,
 }
 
 impl Look {
@@ -426,6 +537,7 @@ impl Look {
             return Self {
                 shape: Shape::Blob,
                 color: Color::Black,
+                extras: Extras::default(),
             };
         }
         let hash = fnv1a_32(id.as_bytes());
@@ -434,6 +546,7 @@ impl Look {
         Self {
             shape: Shape::PICKER[shape_idx],
             color: Color::ROSTER[color_idx],
+            extras: Extras::default(),
         }
     }
 
@@ -442,11 +555,7 @@ impl Look {
     }
 
     pub fn into_identity(self, id: &str) -> Identity {
-        Identity {
-            shape: self.shape,
-            color: self.color,
-            seed: fnv1a_64(id.as_bytes()),
-        }
+        Identity::from_look(self, fnv1a_64(id.as_bytes()))
     }
 }
 
@@ -585,6 +694,7 @@ impl Poke {
 pub struct Identity {
     pub shape: Shape,
     pub color: Color,
+    pub extras: Extras,
     pub seed: u64,
 }
 
@@ -597,6 +707,7 @@ impl Identity {
         Self {
             shape: look.shape,
             color: look.color,
+            extras: look.extras,
             seed,
         }
     }
@@ -605,6 +716,7 @@ impl Identity {
         Look {
             shape: self.shape,
             color: self.color,
+            extras: self.extras,
         }
     }
 }
@@ -692,10 +804,19 @@ pub struct Eye {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Shades {
+    pub lenses: Outline,
+    pub glint: Option<Outline>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pose {
     pub body: Outline,
+    pub parts: Vec<Outline>,
     pub eyes: [Eye; 2],
+    pub shades: Option<Shades>,
     pub color: Color,
+    pub texture: Texture,
     pub pitch_deg: f32,
     pub yaw_deg: f32,
 }

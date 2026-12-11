@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
-use hermes_avatar::{AvatarRig, Color, Eye, EyeExpression, Pose, Theme, Vec2};
+use hermes_avatar::{AvatarRig, Eye, EyeExpression, Outline, Pose, Texture, Theme, Vec2, marks};
 
 use crate::tokens::Appearance;
 
@@ -15,6 +15,7 @@ const MIN_FACE_PULL: f32 = 0.7;
 const LID_SQUASH: f32 = 0.82;
 const LID_STRETCH: f32 = 0.25;
 const HAPPY_THICKNESS_RATIO: f32 = 0.78;
+const TEXTURE_CELLS: f32 = 26.0;
 
 #[derive(IntoElement)]
 pub struct Avatar {
@@ -190,28 +191,44 @@ fn spawn_avatar_ticker(
     })
 }
 
+struct Painted {
+    path: Option<Path>,
+    marks: Vec<(Bounds<Pixels>, Pixels)>,
+}
+
 fn pose_canvas(
-    pose: Pose,
+    mut pose: Pose,
     appearance: Appearance,
     after_paint: impl FnOnce(Bounds<Pixels>, &mut Window) + 'static,
-) -> Canvas<Option<Path>> {
-    let fill = rgb(rgb_hex(fill_rgb(pose.color, appearance)));
+) -> Canvas<Painted> {
+    let theme = match appearance {
+        Appearance::Light => Theme::Light,
+        Appearance::Dark => Theme::Dark,
+    };
+    let fill = rgb(rgb_hex(pose.color.fill(theme)));
+    let shade = rgb(rgb_hex(pose.color.shade(theme)));
     canvas(
-        move |bounds, _, _| build_avatar_path(&pose, bounds),
-        move |bounds, path, window, _| {
-            if let Some(path) = path {
+        move |bounds, window, _| {
+            let unit_px = f32::from(bounds.size.width) * Avatar::BLEED;
+            let shift = small_face_shift(&pose, unit_px);
+            for eye in &mut pose.eyes {
+                eye.center = eye.center + shift;
+            }
+            Painted {
+                path: build_avatar_path(&pose, bounds, unit_px),
+                marks: build_marks(&pose, bounds, unit_px, window.scale_factor()),
+            }
+        },
+        move |bounds, painted, window, _| {
+            if let Some(path) = painted.path {
                 window.paint_path(path, fill);
+            }
+            for (rect, radius) in painted.marks {
+                window.paint_quad(gpui_kit::fill(rect, shade).corner_radii(radius));
             }
             after_paint(bounds, window);
         },
     )
-}
-
-fn fill_rgb(color: Color, appearance: Appearance) -> [u8; 3] {
-    color.fill(match appearance {
-        Appearance::Light => Theme::Light,
-        Appearance::Dark => Theme::Dark,
-    })
 }
 
 fn rgb_hex([r, g, b]: [u8; 3]) -> u32 {
@@ -227,12 +244,33 @@ fn map_point(v: Vec2, bounds: Bounds<Pixels>) -> Point<Pixels> {
     )
 }
 
-fn build_avatar_path(pose: &Pose, bounds: Bounds<Pixels>) -> Option<Path> {
+fn build_avatar_path(pose: &Pose, bounds: Bounds<Pixels>, unit_px: f32) -> Option<Path> {
     let mut builder = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
         fill_rule: FillRule::NonZero,
     }));
-    builder.move_to(map_point(pose.body.start, bounds));
-    for seg in &pose.body.segments {
+    add_outline(&mut builder, &pose.body, bounds);
+    for part in &pose.parts {
+        add_outline(&mut builder, part, bounds);
+    }
+    match &pose.shades {
+        Some(shades) => {
+            add_outline(&mut builder, &shades.lenses, bounds);
+            if let Some(glint) = &shades.glint {
+                add_outline(&mut builder, glint, bounds);
+            }
+        }
+        None => {
+            for eye in pose.eyes {
+                add_eye_hole(&mut builder, eye, unit_px, bounds);
+            }
+        }
+    }
+    builder.build().ok()
+}
+
+fn add_outline(builder: &mut PathBuilder, outline: &Outline, bounds: Bounds<Pixels>) {
+    builder.move_to(map_point(outline.start, bounds));
+    for seg in &outline.segments {
         builder.cubic_bezier_to(
             map_point(seg.to, bounds),
             map_point(seg.c1, bounds),
@@ -240,16 +278,29 @@ fn build_avatar_path(pose: &Pose, bounds: Bounds<Pixels>) -> Option<Path> {
         );
     }
     builder.close();
-    let unit_px = f32::from(bounds.size.width) * Avatar::BLEED;
-    let shift = small_face_shift(pose, unit_px);
-    for eye in pose.eyes {
-        let eye = Eye {
-            center: eye.center + shift,
-            ..eye
-        };
-        add_eye_hole(&mut builder, eye, unit_px, bounds);
+}
+
+fn build_marks(
+    pose: &Pose,
+    bounds: Bounds<Pixels>,
+    unit_px: f32,
+    scale: f32,
+) -> Vec<(Bounds<Pixels>, Pixels)> {
+    if pose.texture == Texture::Flat {
+        return Vec::new();
     }
-    builder.build().ok()
+    let cell_px = (unit_px * scale / TEXTURE_CELLS).round().max(1.0) / scale;
+    let snap = |edge: Pixels| px((f32::from(edge) * scale).round() / scale);
+    let corner = map_point(Vec2::ZERO, bounds);
+    let origin = point(snap(corner.x), snap(corner.y));
+    let at = |v: Vec2| point(origin.x + px(v.x * unit_px), origin.y + px(v.y * unit_px));
+    marks(pose, cell_px / unit_px)
+        .into_iter()
+        .map(|mark| {
+            let rect = Bounds::from_corners(at(mark.min), at(mark.max));
+            (rect, rect.size.height / 2.0)
+        })
+        .collect()
 }
 
 fn small_face_shift(pose: &Pose, unit_px: f32) -> Vec2 {
@@ -373,7 +424,8 @@ mod tests {
     use std::sync::Arc;
 
     use gpui_kit::test::TestWindowExt as _;
-    use hermes_avatar::{Identity, Shape, State, facing, pose, still};
+    use hermes_avatar::{Color, Extras, Identity, Shape, State, facing, pose, still};
+    use hermes_avatar::{Texture, Theme};
 
     use super::*;
     use crate::Assets;
@@ -425,6 +477,7 @@ mod tests {
 
     fn identity(shape: Shape, color: Color) -> Identity {
         Identity {
+            extras: Extras::default(),
             shape,
             color,
             seed: 0,
@@ -508,6 +561,7 @@ mod tests {
 
     fn idle_strip() -> Vec<Cell> {
         let blob = Identity {
+            extras: Extras::default(),
             seed: 11,
             ..identity(Shape::Blob, Color::Black)
         };
@@ -885,6 +939,7 @@ mod tests {
     #[core::prelude::v1::test]
     fn frame_delay_caps_at_60_fps_and_sleeps_between_idle_blinks() {
         let id = Identity {
+            extras: Extras::default(),
             shape: Shape::Blob,
             color: Color::Blue,
             seed: 42,
@@ -990,6 +1045,93 @@ mod tests {
         }
     }
 
+    fn dressed(shape: Shape, extras: Extras) -> Identity {
+        Identity {
+            extras,
+            ..identity(shape, Color::Lemon)
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn extras_keep_two_eye_holes_cut_one_shades_hole_and_ink_in_the_shade() {
+        let mut cx = headless_ctx();
+        let (size, gap) = (56.0, 12.0);
+        let plain = Extras::default();
+        let looks = [
+            Extras {
+                wings: true,
+                horns: true,
+                ..plain
+            },
+            Extras {
+                shades: true,
+                ..plain
+            },
+            Extras {
+                texture: Texture::Halftone,
+                ..plain
+            },
+            Extras {
+                shades: true,
+                wings: true,
+                horns: true,
+                texture: Texture::Halftone,
+            },
+        ];
+        let rows = looks
+            .iter()
+            .map(|&extras| {
+                Shape::PICKER
+                    .iter()
+                    .map(|&shape| Cell {
+                        pose: still(dressed(shape, extras)),
+                        size,
+                        appearance: Appearance::Dark,
+                    })
+                    .collect()
+            })
+            .collect();
+        let shot = render_sheet(&mut cx, rows, gap, DARK_BG, "extras-56.png");
+        let side = (size * SCALE_2X) as usize;
+        let fill = Color::Lemon.fill(Theme::Dark);
+        let shade = Color::Lemon.shade(Theme::Dark);
+        for (col, shape) in Shape::PICKER.iter().enumerate() {
+            let holes = |row| eye_holes(&cell_pixels(&shot, col, row, size, gap), side, fill);
+            assert_eq!(holes(0).len(), 2, "{shape:?} with wings and horns");
+            assert_eq!(holes(1).len(), 1, "{shape:?} in shades");
+            let inked = cell_pixels(&shot, col, 2, size, gap)
+                .iter()
+                .filter(|&&p| near(p, shade, 2))
+                .count();
+            assert!(inked >= 40, "{shape:?} halftone: {inked} shaded pixels");
+        }
+
+        let all = looks[3];
+        let ladder = [Shape::Blob, Shape::Star, Shape::Square, Shape::Teardrop]
+            .iter()
+            .map(|&shape| {
+                LADDER
+                    .iter()
+                    .map(|&size| Cell {
+                        pose: still(dressed(shape, all)),
+                        size,
+                        appearance: Appearance::Dark,
+                    })
+                    .collect()
+            })
+            .collect();
+        render_sheet(&mut cx, ladder, 8.0, DARK_BG, "extras-ladder.png");
+        let times: Vec<f32> = (0..12).map(|i| 0.3 + 0.25 * i as f32).collect();
+        let motion = [State::Working, State::Thinking, State::Sleepy, State::Done]
+            .iter()
+            .map(|&state| {
+                let id = dressed(Shape::Blob, all);
+                strip(rig_frames(id, |rig| rig.set_state(state), &times), 56.0)
+            })
+            .collect();
+        render_sheet(&mut cx, motion, 8.0, DARK_BG, "extras-motion.png");
+    }
+
     #[core::prelude::v1::test]
     fn render_reference_sheets() {
         let mut cx = headless_ctx();
@@ -1042,6 +1184,7 @@ mod tests {
     fn idle_animated_avatar_sleeps_until_its_next_blink_and_wakes_on_attend() {
         let mut cx = headless_ctx();
         let idle_id = Identity {
+            extras: Extras::default(),
             shape: Shape::Blob,
             color: Color::Blue,
             seed: 42,

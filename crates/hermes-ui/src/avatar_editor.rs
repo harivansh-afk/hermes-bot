@@ -2,7 +2,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use hermes_avatar::{AvatarRig, Color, Identity, Look, Poke, Pose, Shape, Theme, Vec2, still};
+use hermes_avatar::{
+    AvatarRig, Color, Extras, Identity, Look, Poke, Pose, Shape, Theme, Vec2, still,
+};
 use hermes_core::BotSummary;
 
 use crate::avatar::Avatar;
@@ -13,16 +15,21 @@ use crate::tokens::{self, Appearance, Palette};
 
 pub(crate) type PickShapeHandler = Rc<dyn Fn(Shape, &mut Window, &mut App)>;
 pub(crate) type PickColorHandler = Rc<dyn Fn(Color, &mut Window, &mut App)>;
+pub(crate) type PickExtrasHandler = Rc<dyn Fn(Extras, &mut Window, &mut App)>;
 
-const SHAPE_ROWS: [std::ops::Range<usize>; 3] = [0..5, 5..10, 10..13];
-const COLOR_ROWS: [std::ops::Range<usize>; 2] = [0..6, 6..12];
+const SHAPE_ROWS: [std::ops::Range<usize>; 2] = [0..7, 7..13];
 const POKES: [Poke; 3] = [Poke::Bounce, Poke::Spin, Poke::Nod];
 
 pub(crate) fn bot_look(bot: &BotSummary) -> Look {
     let fallback = Look::from_id(&bot.profile);
     let shape = Shape::parse(&bot.look_shape).unwrap_or(fallback.shape);
     let color = Color::parse(&bot.look_color).unwrap_or(fallback.color);
-    Look { shape, color }
+    let extras = Extras::from_names(bot.look_extras.iter().map(String::as_str));
+    Look {
+        shape,
+        color,
+        extras,
+    }
 }
 
 pub(crate) fn bot_identity(bot: &BotSummary) -> Identity {
@@ -70,12 +77,12 @@ fn shape_halo(pose: Pose, color: u32) -> impl IntoElement {
     .size_full()
 }
 
-fn grid_rows(rows: impl Iterator<Item = Div>, gap: f32) -> Div {
+fn grid_rows(rows: impl Iterator<Item = Div>) -> Div {
     div()
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(gap))
+        .gap(px(tokens::DIALOG_SHAPE_ROW_GAP))
         .children(rows)
 }
 
@@ -86,7 +93,7 @@ pub(crate) fn shape_picker_grid(
     palette: Palette,
     on_pick: PickShapeHandler,
 ) -> impl IntoElement {
-    let gap = tokens::PICKER_SHAPE_PITCH - tokens::PICKER_SHAPE_CELL;
+    let gap = tokens::PICKER_SHAPE_GAP;
     let rows = SHAPE_ROWS.iter().map(|range| {
         let cells = Shape::PICKER[range.clone()].iter().map(|&shape| {
             let active = shape == selected.shape;
@@ -94,6 +101,7 @@ pub(crate) fn shape_picker_grid(
             let pose = still(Identity {
                 shape,
                 color: selected.color,
+                extras: Extras::default(),
                 seed: 0,
             });
             div()
@@ -127,7 +135,7 @@ pub(crate) fn shape_picker_grid(
         div().flex().flex_row().gap(px(gap)).children(cells)
     });
 
-    grid_rows(rows, gap)
+    grid_rows(rows)
         .id(SharedString::from(format!("{id_prefix}-shapes")))
         .test_support()
 }
@@ -143,51 +151,104 @@ pub(crate) fn color_picker_grid(
         Appearance::Light => Theme::Light,
         Appearance::Dark => Theme::Dark,
     };
-    let gap = tokens::PICKER_COLOR_PITCH - tokens::PICKER_COLOR_CELL;
-    let rows = COLOR_ROWS.iter().map(|range| {
-        let cells = Color::ALL[range.clone()].iter().map(|&color| {
-            let active = color == selected_color;
-            let on_pick = on_pick.clone();
-            let [r, g, b] = color.palette(theme).ink;
-            let hex = (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
-            div()
-                .id(SharedString::from(format!(
-                    "{id_prefix}-color-{}",
-                    color.as_str()
-                )))
-                .test_support()
-                .role(Role::Button)
-                .aria_label(color.as_str())
-                .aria_selected(active)
-                .w(px(tokens::PICKER_COLOR_CELL))
-                .h(px(tokens::PICKER_COLOR_CELL))
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .when(active, |d| {
-                    d.border(px(tokens::PICKER_RING_WIDTH))
-                        .border_color(rgba(palette.border_primary))
-                })
-                .when(!active, |d| d.hover(|s| s.bg(rgba(palette.bg_hover))))
-                .on_click(move |_, window, cx| on_pick(color, window, cx))
-                .child(
-                    div()
-                        .id("swatch")
-                        .test_support()
-                        .w(px(tokens::PICKER_COLOR_SWATCH))
-                        .h(px(tokens::PICKER_COLOR_SWATCH))
-                        .rounded_full()
-                        .bg(rgb(hex)),
-                )
-        });
-        div().flex().flex_row().gap(px(gap)).children(cells)
+    let cells = Color::ALL.iter().map(|&color| {
+        let active = color == selected_color;
+        let on_pick = on_pick.clone();
+        let [r, g, b] = color.palette(theme).ink;
+        let hex = (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
+        div()
+            .id(SharedString::from(format!(
+                "{id_prefix}-color-{}",
+                color.as_str()
+            )))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(color.as_str())
+            .aria_selected(active)
+            .w(px(tokens::PICKER_COLOR_CELL))
+            .h(px(tokens::PICKER_COLOR_CELL))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when(active, |d| {
+                d.border(px(tokens::PICKER_RING_WIDTH))
+                    .border_color(rgba(palette.border_primary))
+            })
+            .when(!active, |d| d.hover(|s| s.bg(rgba(palette.bg_hover))))
+            .on_click(move |_, window, cx| on_pick(color, window, cx))
+            .child(
+                div()
+                    .id("swatch")
+                    .test_support()
+                    .w(px(tokens::PICKER_COLOR_SWATCH))
+                    .h(px(tokens::PICKER_COLOR_SWATCH))
+                    .rounded_full()
+                    .bg(rgb(hex)),
+            )
     });
 
-    grid_rows(rows, gap)
+    div()
+        .flex()
+        .flex_row()
+        .justify_center()
+        .gap(px(tokens::PICKER_COLOR_GAP))
+        .children(cells)
         .id(SharedString::from(format!("{id_prefix}-colors")))
         .test_support()
+}
+
+pub(crate) fn extras_picker_row(
+    id_prefix: &'static str,
+    selected: Extras,
+    palette: Palette,
+    on_pick: PickExtrasHandler,
+) -> impl IntoElement {
+    let chips = Extras::NAMES.iter().map(|&name| {
+        let active = selected.has(name);
+        let next = selected.toggled(name);
+        let on_pick = on_pick.clone();
+        let (fill, ink) = if active {
+            (rgb(palette.bg_primary), rgb(palette.text_inverted))
+        } else {
+            (rgba(palette.bg_secondary), rgb(palette.text_primary))
+        };
+        div()
+            .id(SharedString::from(format!("{id_prefix}-extra-{name}")))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(name)
+            .aria_selected(active)
+            .h(px(tokens::EXTRA_CHIP_HEIGHT))
+            .px(px(tokens::EXTRA_CHIP_PAD_X))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .bg(fill)
+            .text_color(ink)
+            .text_size(px(tokens::FONT_SIZE_SM))
+            .line_height(px(tokens::LINE_HEIGHT_BASE))
+            .when(!active, |d| {
+                d.hover(|s| s.bg(rgba(palette.bg_secondary_hover)))
+            })
+            .on_click(move |_, window, cx| on_pick(next, window, cx))
+            .child(SharedString::from(format!(
+                "{}{}",
+                name[..1].to_uppercase(),
+                &name[1..]
+            )))
+    });
+    div()
+        .id(SharedString::from(format!("{id_prefix}-extras")))
+        .test_support()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .justify_center()
+        .gap(px(tokens::EXTRA_CHIP_GAP))
+        .children(chips)
 }
 
 pub(crate) struct DialogButton {
@@ -199,16 +260,14 @@ pub(crate) struct DialogButton {
 }
 
 fn dialog_button(spec: DialogButton, palette: Palette) -> impl IntoElement {
-    let (width, fill, hover, ink) = if spec.primary {
+    let (fill, hover, ink) = if spec.primary {
         (
-            tokens::DIALOG_PRIMARY_WIDTH,
             rgb(palette.bg_primary),
             rgb(palette.bg_primary_hover),
             rgb(palette.text_inverted),
         )
     } else {
         (
-            tokens::DIALOG_SECONDARY_WIDTH,
             rgba(palette.bg_secondary),
             rgba(palette.bg_secondary_hover),
             rgb(palette.text_primary),
@@ -220,7 +279,7 @@ fn dialog_button(spec: DialogButton, palette: Palette) -> impl IntoElement {
         .test_support()
         .role(Role::Button)
         .aria_label(spec.label)
-        .w(px(width))
+        .w(px(tokens::DIALOG_BUTTON_WIDTH))
         .h(px(tokens::DIALOG_BUTTON_HEIGHT))
         .rounded_full()
         .flex()
@@ -262,6 +321,15 @@ fn header_link(
         .child(label)
 }
 
+fn field_label(label: &'static str, palette: Palette) -> impl IntoElement {
+    div()
+        .pl(px(tokens::DIALOG_LABEL_INSET))
+        .text_size(px(tokens::FONT_SIZE_SM))
+        .line_height(px(tokens::LINE_HEIGHT_SM))
+        .text_color(rgba(palette.text_secondary))
+        .child(label)
+}
+
 pub(crate) struct LookDialog {
     pub id: &'static str,
     pub title: &'static str,
@@ -274,62 +342,44 @@ pub(crate) struct LookDialog {
     pub on_reset: Option<ClickHandler>,
     pub on_shape: PickShapeHandler,
     pub on_color: PickColorHandler,
+    pub on_extras: PickExtrasHandler,
     pub on_close: ClickHandler,
     pub buttons: [DialogButton; 2],
     pub scale: f32,
     pub opacity: f32,
 }
 
-pub(crate) fn look_dialog(spec: LookDialog) -> impl IntoElement {
-    let LookDialog {
-        id,
-        title,
-        look,
-        appearance,
-        preview,
-        field,
-        error,
-        on_poke,
-        on_reset,
-        on_shape,
-        on_color,
-        on_close,
-        buttons,
-        scale,
-        opacity,
-    } = spec;
-    let palette = tokens::palette(appearance);
-    let dismiss = on_close.clone();
-    let escape = on_close.clone();
-    let hairline = rgba(palette.border_quaternary);
-
-    let header = div()
-        .h(px(tokens::DIALOG_HEADER_HEIGHT))
-        .pl(px(tokens::DIALOG_PAD_X))
-        .pr(px(tokens::DIALOG_CLOSE_INSET))
+fn dialog_header(
+    id: &'static str,
+    title: &'static str,
+    on_reset: Option<ClickHandler>,
+    on_close: ClickHandler,
+    palette: Palette,
+) -> impl IntoElement {
+    div()
+        .relative()
+        .h(px(tokens::DIALOG_TITLE_HEIGHT))
         .flex_shrink_0()
         .flex()
-        .flex_row()
         .items_center()
-        .gap(px(tokens::MENU_ITEM_GAP))
-        .border_b(px(tokens::BORDER_CONTROL))
-        .border_color(hairline)
+        .justify_center()
         .child(
             div()
-                .flex_1()
-                .text_size(px(tokens::FONT_SIZE_LG))
-                .line_height(px(tokens::LINE_HEIGHT_LG))
+                .id(SharedString::from(format!("{id}-title")))
+                .test_support()
+                .text_size(px(tokens::DIALOG_TITLE_SIZE))
+                .line_height(px(tokens::DIALOG_TITLE_HEIGHT))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(palette.text_primary))
                 .child(title),
         )
         .when_some(on_reset, |d, on_reset| {
-            d.child(header_link(
+            d.child(div().absolute().left_0().top_0().child(header_link(
                 SharedString::from(format!("{id}-reset")),
                 "Reset",
                 palette,
                 on_reset,
-            ))
+            )))
         })
         .child(
             div()
@@ -337,6 +387,9 @@ pub(crate) fn look_dialog(spec: LookDialog) -> impl IntoElement {
                 .test_support()
                 .role(Role::Button)
                 .aria_label("Close")
+                .absolute()
+                .top(px(tokens::DIALOG_CLOSE_TOP))
+                .right_0()
                 .w(px(tokens::DIALOG_CLOSE_SIZE))
                 .h(px(tokens::DIALOG_CLOSE_SIZE))
                 .rounded_full()
@@ -352,46 +405,70 @@ pub(crate) fn look_dialog(spec: LookDialog) -> impl IntoElement {
                     tokens::CLOSE_ICON_SIZE,
                     rgba(palette.icon_secondary),
                 )),
-        );
+        )
+}
 
-    let [cancel, confirm] = buttons;
-    let body = div()
-        .px(px(tokens::DIALOG_PAD_X - tokens::BORDER_HAIRLINE))
-        .pt(px(tokens::DIALOG_PREVIEW_PAD_TOP))
-        .pb(px(tokens::DIALOG_FOOTER_GAP))
+fn avatar_card(
+    id: &'static str,
+    look: Look,
+    appearance: Appearance,
+    on_shape: PickShapeHandler,
+    on_color: PickColorHandler,
+) -> impl IntoElement {
+    let palette = tokens::palette(appearance);
+    div()
+        .id(SharedString::from(format!("{id}-avatar-card")))
+        .test_support()
+        .w_full()
+        .h(px(tokens::DIALOG_AVATAR_CARD_HEIGHT))
+        .px(px(tokens::DIALOG_AVATAR_CARD_PAD_X - tokens::BORDER_CONTROL))
+        .pt(px(
+            tokens::DIALOG_AVATAR_CARD_PAD_TOP - tokens::BORDER_CONTROL
+        ))
+        .rounded(px(tokens::RADIUS_DIALOG_FIELD))
+        .bg(rgb(palette.bg_elevated))
+        .border(px(tokens::BORDER_CONTROL))
+        .border_color(rgba(palette.border_secondary))
         .flex()
         .flex_col()
-        .items_center()
+        .child(shape_picker_grid(id, look, appearance, palette, on_shape))
         .child(
             div()
-                .id(SharedString::from(format!("{id}-preview")))
+                .id(SharedString::from(format!("{id}-hairline")))
                 .test_support()
-                .role(Role::Button)
-                .aria_label("Poke avatar")
-                .w(px(tokens::DIALOG_PREVIEW_SIZE))
-                .h(px(tokens::DIALOG_PREVIEW_SIZE))
-                .cursor_pointer()
-                .on_click(move |_, window, cx| on_poke(window, cx))
-                .child(preview),
+                .mt(px(tokens::DIALOG_HAIRLINE_GAP_ABOVE))
+                .mb(px(tokens::DIALOG_HAIRLINE_GAP_BELOW))
+                .h(px(tokens::BORDER_CONTROL))
+                .bg(rgba(palette.border_secondary)),
         )
-        .when_some(field, |d, field| {
-            d.child(div().w_full().mt(px(tokens::DIALOG_FIELD_GAP)).child(field))
-        })
-        .child(
-            div()
-                .mt(px(tokens::DIALOG_SHAPES_GAP))
-                .child(shape_picker_grid(id, look, appearance, palette, on_shape)),
-        )
-        .child(
-            div()
-                .mt(px(tokens::DIALOG_COLORS_GAP))
-                .child(color_picker_grid(
-                    id, look.color, appearance, palette, on_color,
-                )),
-        )
-        .when_some(error, |d, error| {
-            d.child(div().w_full().mt(px(tokens::DIALOG_FIELD_GAP)).child(error))
-        });
+        .child(color_picker_grid(
+            id, look.color, appearance, palette, on_color,
+        ))
+}
+
+pub(crate) fn look_dialog(spec: LookDialog) -> impl IntoElement {
+    let LookDialog {
+        id,
+        title,
+        look,
+        appearance,
+        preview,
+        field,
+        error,
+        on_poke,
+        on_reset,
+        on_shape,
+        on_color,
+        on_extras,
+        on_close,
+        buttons,
+        scale,
+        opacity,
+    } = spec;
+    let palette = tokens::palette(appearance);
+    let dismiss = on_close.clone();
+    let escape = on_close.clone();
+    let [cancel, confirm] = buttons;
 
     div()
         .id(id)
@@ -417,27 +494,59 @@ pub(crate) fn look_dialog(spec: LookDialog) -> impl IntoElement {
                 .id(SharedString::from(format!("{id}-card")))
                 .test_support()
                 .w(px(tokens::DIALOG_WIDTH * scale))
+                .px(px(tokens::DIALOG_PAD_X - tokens::BORDER_CONTROL))
+                .pt(px(tokens::DIALOG_PAD_TOP - tokens::BORDER_CONTROL))
+                .pb(px(tokens::DIALOG_PAD_BOTTOM - tokens::BORDER_CONTROL))
                 .rounded(px(tokens::RADIUS_DIALOG))
-                .bg(rgb(palette.bg_elevated))
-                .border(px(tokens::BORDER_HAIRLINE))
+                .bg(rgb(palette.bg_pane))
+                .border(px(tokens::BORDER_CONTROL))
                 .border_color(rgba(palette.border_secondary))
                 .shadow(tokens::modal_shadows(palette))
                 .flex()
                 .flex_col()
                 .overflow_hidden()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(header)
-                .child(body)
+                .child(dialog_header(id, title, on_reset, on_close, palette))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}-preview")))
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label("Poke avatar")
+                        .mt(px(tokens::DIALOG_PREVIEW_GAP))
+                        .self_center()
+                        .w(px(tokens::DIALOG_PREVIEW_SIZE))
+                        .h(px(tokens::DIALOG_PREVIEW_SIZE))
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| on_poke(window, cx))
+                        .child(preview),
+                )
+                .when_some(field, |d, field| {
+                    d.child(field_label("Name", palette))
+                        .child(div().mt(px(tokens::DIALOG_LABEL_GAP)).child(field))
+                        .child(div().h(px(tokens::DIALOG_FIELD_GAP)))
+                })
+                .when_some(error, |d, error| {
+                    d.child(div().mb(px(tokens::DIALOG_FIELD_GAP)).child(error))
+                })
+                .child(field_label("Avatar", palette))
+                .child(
+                    div()
+                        .mt(px(tokens::DIALOG_AVATAR_LABEL_GAP))
+                        .child(avatar_card(id, look, appearance, on_shape, on_color)),
+                )
+                .child(
+                    div()
+                        .mt(px(tokens::DIALOG_EXTRAS_GAP))
+                        .child(extras_picker_row(id, look.extras, palette, on_extras)),
+                )
                 .child(
                     div()
                         .id(SharedString::from(format!("{id}-footer")))
                         .test_support()
-                        .p(px(tokens::DIALOG_FOOTER_PAD))
-                        .border_t(px(tokens::BORDER_CONTROL))
-                        .border_color(hairline)
+                        .mt(px(tokens::DIALOG_FOOTER_GAP))
                         .flex()
                         .flex_row()
-                        .justify_end()
                         .gap(px(tokens::DIALOG_BUTTON_GAP))
                         .child(dialog_button(cancel, palette))
                         .child(dialog_button(confirm, palette)),
@@ -498,6 +607,11 @@ impl AvatarEditor {
 
     fn pick_color(&mut self, color: Color, cx: &mut Context<Self>) {
         self.selected.color = color;
+        self.sync_look(Poke::Nod, cx);
+    }
+
+    fn pick_extras(&mut self, extras: Extras, cx: &mut Context<Self>) {
+        self.selected.extras = extras;
         self.sync_look(Poke::Nod, cx);
     }
 
@@ -562,6 +676,10 @@ impl Render for AvatarEditor {
             let entity = entity.clone();
             move |color, _, cx| entity.update(cx, |this, cx| this.pick_color(color, cx))
         });
+        let on_extras: PickExtrasHandler = Rc::new({
+            let entity = entity.clone();
+            move |extras, _, cx| entity.update(cx, |this, cx| this.pick_extras(extras, cx))
+        });
 
         look_dialog(LookDialog {
             id: "avatar-editor",
@@ -575,6 +693,7 @@ impl Render for AvatarEditor {
             on_reset: Some(act(|this, _, cx| this.reset_look(cx))),
             on_shape,
             on_color,
+            on_extras,
             on_close: self.on_close.clone(),
             buttons: [
                 DialogButton {

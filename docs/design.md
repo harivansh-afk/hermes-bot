@@ -113,6 +113,10 @@ Measured values live in `reference/` and are taken from the live HTML demos in t
 
 An avatar is a flat single-colour shape with two cut-out eyes. There are 25 shapes and 11 colours. The outlines are authored in this repo.
 
+A bot can add four extras to that look, in any mix. Shades replace the two eye holes with one hole in the outline of a pair of sunglasses, and the lenses close when the eyes would. Wings are three feathers on each side of the body. Horns are two short horns on top of it. A texture inks the lower right of the body in a darker shade of its colour, as halftone dots that grow toward the corner. Wings scale the body to 82% and horns to 88%, so the avatar stays in its box.
+
+`hermes-avatar` returns wings and horns as extra outlines in the pose and the shades as a hole that it shrinks until it fits inside the body. `hermes-ui` fills them in the same path as the body. Wings stay 70% level while the body rolls and droop while it rises. `hermes_avatar::marks` returns the texture as rectangles on a grid of 26 cells across the box. `hermes-ui` snaps the grid to device pixels and paints one round quad per rectangle.
+
 `hermes-avatar` computes a pose from `(state, seed, t)`. The seed is a hash of the profile name, so two bots never move in step. `hermes-ui` paints the pose as GPUI paths on one shared clock: 60 fps for the chat header, at most 30 fps for sidebar rows, and no ticks for hidden rows or an unfocused window. Reduced motion draws one still pose.
 
 The core maps Hermes signals to six states.
@@ -124,7 +128,7 @@ The core maps Hermes signals to six states.
 - Blocked: an approval, question or secret request is pending.
 - Done: the turn ended. The avatar settles and returns to idle.
 
-The app stores its shape and colour under its own `ui_meta` key and never writes the `hermes-bots` key that Hermes Desktop reads. A bot with no stored value gets a shape and colour derived from the hash of its name.
+The app stores the look under its own `ui_meta` key, `hermes-bot`, as `shape`, `color` and `extras`. `extras` is a list of names such as `["shades", "wings", "halftone"]`, and a name the app does not know is skipped. The app also writes `shape` and `color` to the `hermes-bots` key that Hermes Desktop reads, with the shape mapped to the nearest one Desktop draws. Desktop has no extras, so it draws the plain shape. A bot with no stored value gets a shape and colour derived from the hash of its name.
 
 ## Cards in v1
 
@@ -148,7 +152,6 @@ The outbox and media blobs are not cached yet. A prompt typed while offline is l
 - Group chats and threads.
 - Attachments. The composer's `+` button is drawn and does nothing.
 - Creating or editing a routine, and turning a plugin on or off.
-- Choosing a bot's shape and colour. The avatar follows the hash of the name.
 - The draft email card, which needs a send-mail tool.
 - An embedded web view. Pages open in the browser.
 - Voice, dictation, push notifications, a menu-bar item and a global hotkey.
@@ -162,6 +165,7 @@ The outbox and media blobs are not cached yet. A prompt typed while offline is l
 - `crates/hermes-bot/tests/e2e.rs` opens the whole app headlessly against that isolated Hermes and works it by element id. It signs in through the connect window with a wrong token, signs out, and signs in again with a bad address and then the right one. It types five prompts, answers an approval by clicking it, cuts the socket mid-stream and stops a turn. It creates a bot, talks to it, and is refused the same name a second time. It filters the roster, opens the routines panel and the plugin list, and reopens the window offline from the cache. It reopens once more with no token, checks that the call that opens the window returns without asking for the token and that the window then shows the sign-in banner, and signs out. It fails if the app is ever left without a window. Both live tests run inside the Linux `nix flake check` sandbox. They skip on macOS, where the pinned Hermes is not built.
 - `crates/hermes-bot/tests/hosted.rs` runs the same app against a real server when `HERMES_BOT_HOSTED_URL`, `HERMES_BOT_HOSTED_TOKEN_FILE` and `HERMES_BOT_HOSTED_BOTS` are set. It sends one real prompt, so it never runs in CI.
 - `crates/hermes-ui/tests/render.rs` renders each view headlessly, asserts sizes and state by element id, and writes a light and a dark PNG of each view under `target/tmp`. It fails when the dark markdown sample paints a light block, which happens when a markdown element falls back to the light defaults of `gpui-base` instead of the app palette. It also fails when a chat opened after scrolling up in another chat does not show its newest row inside the pane, and when a bubble or a connection banner does not fit the 424 px pane of the reference layout, where a bubble is at most 300 px wide.
+- Each section of `render.rs` is a row of its `SECTIONS` table with an area tag: `sidebar`, `chat`, `chrome`, `avatar`, `cards`, `markdown`, `settings`, `palette` or `details`. `just render` runs every section in its own process, at most eight at a time, and names the sections that failed. `just render sidebar` runs one area and `just render <function>` runs one section, each section in a fresh app context in one process.
 - `ci/launch.sh <binary>` takes `result/bin/hermes-bot`, the link into the bundle, because `hyperfine -N` splits the command at the space in `Hermes Bot.app`. It seeds a saved server address and a cache of 50 bots with 200 rows each in a scratch home, then launches the app 20 times on `mac-server` with `HERMES_BOT_EXIT_AFTER_FIRST_FRAME` set, which makes the app quit when its second frame starts. It fails when the median wall time exceeds 200 ms, peak RSS exceeds 120 MiB, or the binary exceeds 40 MiB. It also fails when the app discarded the seeded cache, which happens when the script and `hermes-cache` disagree on the schema version.
 
 ## Dependencies
@@ -171,3 +175,5 @@ The outbox and media blobs are not cached yet. A prompt typed while offline is l
 That release builds on Longbridge's `gpui-pre` snapshot. The app moves to the official `gpui` crate when `gpui-kit` releases on it.
 
 Async work runs on GPUI's executors: the foreground executor on the main thread and a background thread pool. Network I/O uses `smol`, which GPUI already depends on. There is no `tokio` runtime and no SQLite.
+
+The icons in `crates/hermes-ui/assets/icons` are unedited copies of Lucide 1.90.0 (`lucide-static`, ISC, with the Feather-derived icons under MIT), with its `LICENSE` beside them. Only `star.svg` differs: it is filled and unstroked so it works as a badge. `icon()` draws each one with a 1.25 px stroke at any size.
