@@ -6565,21 +6565,23 @@ fn assert_command_palette(cx: &mut HeadlessAppContext) {
         })
         .unwrap();
     assert!(
-        (start_w - 612.0 * tokens::DIALOG_CLOSED_SCALE).abs() <= 1.0,
+        (start_w - 560.0 * tokens::DIALOG_CLOSED_SCALE).abs() <= 1.0,
         "palette should start at 0.97 scale, got {start_w}"
     );
     advance(cx, handle, 220);
     drive(cx, handle, |window, _| {
         let card = window.find("palette-card").bounds();
-        assert_eq!(card.size.width, px(612.0));
-        assert_eq!(card.origin, point(px(214.0), px(22.0)));
+        assert_eq!(card.origin, point(px(240.0), px(60.0)));
+        assert_eq!(card.size, size(px(560.0), px(640.0)));
         let input = window.find("palette-input").bounds();
-        assert_eq!(input.origin, point(px(274.0), px(44.0)));
-        assert_eq!(input.size, size(px(532.0), px(26.0)));
-        assert_eq!(window.find("palette-list").bounds().top(), px(91.0));
+        assert_eq!(input.origin, point(px(290.0), px(76.0)));
+        assert_eq!(input.size, size(px(500.0), px(20.0)));
+        let list = window.find("palette-list").bounds();
+        assert_eq!(list.origin, point(px(240.0), px(112.0)));
+        assert_eq!(list.size.width, px(560.0));
         let label = window.find("palette-group-bots-label").bounds();
-        assert_eq!(label.top(), px(91.0));
-        assert_eq!(label.size.height, px(32.0));
+        assert_eq!(label.origin, point(px(248.0), px(112.0)));
+        assert_eq!(label.size.height, px(28.0));
     });
     drive(cx, handle, |window, _| {
         assert!(window.try_find("palette-group-bots").is_some());
@@ -6587,10 +6589,13 @@ fn assert_command_palette(cx: &mut HeadlessAppContext) {
         assert!(window.try_find("palette-group-actions").is_some());
         let first_bot = window.find("palette-item-bot-kenny");
         let row = first_bot.bounds();
-        assert_eq!(row.origin, point(px(224.0), px(125.0)));
-        assert_eq!(row.size, size(px(592.0), px(56.0)));
+        assert_eq!(row.origin, point(px(248.0), px(142.0)));
+        assert_eq!(row.size, size(px(544.0), px(48.0)));
         let next = window.find("palette-item-bot-ada").bounds();
-        assert_eq!(next.top() - row.top(), px(58.0));
+        assert_eq!(next.top() - row.top(), px(50.0));
+        let title = window.find("palette-item-bot-kenny-title").bounds();
+        assert_eq!(title.left(), px(296.0));
+        assert_eq!(title.center().y, row.center().y);
         assert_eq!(first_bot.selected(), Some(true));
         for action in PaletteAction::ALL {
             let id = format!("palette-item-action-{}", action.slug());
@@ -6601,17 +6606,23 @@ fn assert_command_palette(cx: &mut HeadlessAppContext) {
         }
     });
     drive(cx, handle, |window, _| {
-        assert_eq!(
-            window.find("palette-item-bot-kenny-leading").bounds().size,
-            size(px(36.0), px(36.0))
-        );
-        assert_eq!(
-            window
-                .find("palette-item-action-new-bot-leading")
-                .bounds()
-                .size,
-            size(px(36.0), px(36.0))
-        );
+        for id in [
+            "palette-item-bot-kenny-leading",
+            "palette-item-action-new-bot-leading",
+        ] {
+            let leading = window.find(id).bounds();
+            assert_eq!(leading.size, size(px(32.0), px(32.0)), "{id}");
+            assert_eq!(leading.center().x, px(272.0), "{id}");
+        }
+        let bots = window.find("palette-group-bots").bounds();
+        let chats_label = window.find("palette-group-chats-label").bounds();
+        let chat = window.find("palette-item-chat-chat-main").bounds();
+        assert_eq!(chat.top() - bots.bottom(), px(36.0));
+        assert_eq!(chats_label.top() - bots.bottom(), px(6.0));
+        let title = window.find("palette-item-chat-chat-main-title").bounds();
+        let subtitle = window.find("palette-item-chat-chat-main-subtitle").bounds();
+        assert_eq!(title.top() - chat.top(), px(7.0));
+        assert_eq!(subtitle.top() - chat.top(), px(25.0));
     });
     assert_icon_centred(cx, handle, "palette-item-action-new-bot-leading");
     save(cx, handle, &view, BotWindow::set_appearance, "palette");
@@ -6631,7 +6642,7 @@ fn assert_command_palette(cx: &mut HeadlessAppContext) {
         })
         .unwrap();
     assert!(
-        mid_exit_w < 612.0,
+        mid_exit_w < 560.0,
         "palette should scale down during 160ms exit, got {mid_exit_w}"
     );
     advance(cx, handle, 120);
