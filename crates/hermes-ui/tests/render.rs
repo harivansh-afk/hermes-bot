@@ -2494,7 +2494,11 @@ fn assert_cap_centred(shot: &Shot, glyph: Bounds<Pixels>, anchor_y: Pixels, name
 
 const WIDE_TABLE: &str = "Here is the plan.\n\n| Task | Owner | Due | Status | Notes |\n| --- | --- | --- | --- | --- |\n| Review pull requests | Scout | Monday | In progress | Two are waiting on a second reviewer before they can merge |\n| Benchmark | Scout | Tuesday | Not started | Needs the new dataset to finish uploading first |\n\n```rust\nlet greeting = \"a code line long enough that it has to scroll sideways inside its own block to be read\";\n```\n\nTell me where to start.";
 
-fn open_wide_table_window(cx: &mut HeadlessAppContext) -> (AnyWindowHandle, Entity<BotWindow>) {
+fn open_table_window(
+    cx: &mut HeadlessAppContext,
+    text: &'static str,
+    height: f32,
+) -> (AnyWindowHandle, Entity<BotWindow>) {
     let mut rows: Vec<serde_json::Value> = (0..8)
         .map(|i| {
             serde_json::json!({"id": i + 1, "body": {"Assistant": {
@@ -2505,10 +2509,10 @@ fn open_wide_table_window(cx: &mut HeadlessAppContext) -> (AnyWindowHandle, Enti
         .collect();
     rows.push(serde_json::json!({"id": 20, "body": {"User": {"submission_id": "s-t", "text": "Plan my day"}}}));
     rows.push(serde_json::json!({"id": 21, "body": {"Assistant": {
-        "turn_id": "t-table", "segment": 0, "text": WIDE_TABLE, "streaming": false
+        "turn_id": "t-table", "segment": 0, "text": text, "streaming": false
     }}}));
     let rows: Vec<Row> = serde_json::from_value(serde_json::Value::Array(rows)).unwrap();
-    open_window_sync(cx, 1180.0, tokens::WINDOW_HEIGHT, move |window, cx| {
+    open_window_sync(cx, 1180.0, height, move |window, cx| {
         cx.new(|cx| {
             BotWindow::new(
                 WindowState {
@@ -2575,7 +2579,7 @@ fn assert_cells_keep_their_ink(shot: &Shot, window: &mut Window) {
 }
 
 fn assert_wide_table_card_and_scroll(cx: &mut HeadlessAppContext) {
-    let (handle, view) = open_wide_table_window(cx);
+    let (handle, view) = open_table_window(cx, WIDE_TABLE, tokens::WINDOW_HEIGHT);
     cx.simulate_window_scale_factor_change(handle, 1.0);
     advance(cx, handle, 300);
     let shot = Shot::take(cx, handle);
@@ -2594,9 +2598,10 @@ fn assert_wide_table_card_and_scroll(cx: &mut HeadlessAppContext) {
             column.left(),
             "the card starts at the column edge"
         );
-        assert!(
-            inner.size.width > card.size.width,
-            "five columns overflow the card"
+        assert_eq!(
+            inner.size.width,
+            card.size.width - px(2.0 * tokens::BORDER_HAIRLINE),
+            "five columns fit the card"
         );
         let copy = window.find("block-table-copy").bounds();
         assert_eq!(copy.size, size(px(24.0), px(24.0)));
@@ -2631,9 +2636,9 @@ fn assert_wide_table_card_and_scroll(cx: &mut HeadlessAppContext) {
         );
         let scrolled = window.find(("block-table-inner", 1usize)).bounds();
         assert_eq!(
-            scrolled.right(),
-            card.right() - px(1.0),
-            "the table scrolls sideways to its last column"
+            scrolled.left(),
+            inner.left(),
+            "a table that fits has no sideways scroll range"
         );
 
         let card_before = window.find("block-table").bounds();
@@ -2643,12 +2648,6 @@ fn assert_wide_table_card_and_scroll(cx: &mut HeadlessAppContext) {
             cx,
         );
         let card_after = window.find("block-table").bounds();
-        let after = window.find(("block-table-inner", 1usize)).bounds();
-        assert_eq!(
-            after.left() - card_after.left(),
-            scrolled.left() - card_before.left(),
-            "a vertical wheel leaves the table's sideways offset alone"
-        );
         assert_eq!(
             card_after.top() - card_before.top(),
             px(60.0),
@@ -2675,6 +2674,97 @@ fn assert_wide_table_card_and_scroll(cx: &mut HeadlessAppContext) {
     })
     .unwrap();
     save(cx, handle, &view, BotWindow::set_appearance, "table-card");
+}
+
+const TWELVE_COLUMNS: &str = "Columns.\n\n| First col | Second col | Third col | Fourth col | Fifth col | Sixth col | Seventh col | Eighth col | Ninth col | Tenth col | Eleventh col | Twelfth col |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| one value | two value | three value | four value | five value | six value | seven value | eight value | nine value | ten value | eleven value | twelve value |";
+
+fn assert_many_columns_scroll(cx: &mut HeadlessAppContext) {
+    let (handle, _view) = open_table_window(cx, TWELVE_COLUMNS, tokens::WINDOW_HEIGHT);
+    cx.simulate_window_scale_factor_change(handle, 1.0);
+    advance(cx, handle, 300);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let card = window.find("block-table").bounds();
+        let inner = window.find(("block-table-inner", 1usize)).bounds();
+        assert_eq!(card.size.width, px(686.0));
+        assert_eq!(
+            inner.size.width,
+            px(12.0 * tokens::TABLE_COL_MIN_WIDTH),
+            "every column shrinks to its minimum before the table scrolls"
+        );
+        window.scroll(
+            ("block-table-scroll", 1usize),
+            ScrollDelta::Pixels(point(px(-160.0), px(0.0))),
+            cx,
+        );
+        let scrolled = window.find(("block-table-inner", 1usize)).bounds();
+        assert_eq!(
+            scrolled.left(),
+            inner.left() - px(160.0),
+            "twelve columns scroll sideways"
+        );
+        window.scroll(
+            ("block-table-scroll", 1usize),
+            ScrollDelta::Pixels(point(px(0.0), px(60.0))),
+            cx,
+        );
+        let card_after = window.find("block-table").bounds();
+        let after = window.find(("block-table-inner", 1usize)).bounds();
+        assert_eq!(
+            after.left() - card_after.left(),
+            scrolled.left() - card.left(),
+            "a vertical wheel leaves the table's sideways offset alone"
+        );
+    })
+    .unwrap();
+}
+
+fn assert_top_fade_over_table(cx: &mut HeadlessAppContext) {
+    let (handle, view) = open_table_window(cx, WIDE_TABLE, 340.0);
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_appearance(Appearance::Dark, cx));
+    });
+    advance(cx, handle, 300);
+    let (pane, card, dividers) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let pane = window.find("chat-column").bounds();
+            let card = window.find("block-table").bounds();
+            window.scroll(
+                "transcript",
+                ScrollDelta::Pixels(point(px(0.0), pane.top() - px(10.0) - card.top())),
+                cx,
+            );
+            window.render_frame(cx);
+            let card = window.find("block-table").bounds();
+            let dividers: Vec<f32> = (0..2usize)
+                .map(|row| f32::from(window.find(("block-table-row", row)).bounds().top()))
+                .collect();
+            (pane, card, dividers)
+        })
+        .unwrap();
+    assert_eq!(
+        card.top(),
+        pane.top() - px(10.0),
+        "the card sits under the header"
+    );
+    let shot = Shot::take(cx, handle);
+    let palette = tokens::palette(Appearance::Dark);
+    let channel = |rgb: u32| ((rgb >> 16) & 0xff) as f32;
+    let (base, fill) = (channel(palette.bg_pane), channel(palette.bg_elevated));
+    let x = ((f32::from(card.left()) + 6.0) * SCALE_2X) as usize;
+    for dy in (1..80).step_by(4) {
+        let y = f32::from(pane.top()) + dy as f32;
+        if dividers.iter().any(|top| (top - y).abs() < 2.0) {
+            continue;
+        }
+        let alpha = (shot.pixel(x, (y * SCALE_2X) as usize)[0] as f32 - base) / (fill - base);
+        let expected = (dy as f32 / tokens::TRANSCRIPT_TOP_FADE).min(1.0);
+        assert!(
+            (alpha - expected).abs() <= 0.12,
+            "content alpha {alpha:.2} at y={dy}, expected {expected:.2}"
+        );
+    }
 }
 
 fn assert_icons_centred(cx: &mut HeadlessAppContext) {
@@ -6261,6 +6351,8 @@ fn main() {
     assert_selection_spans_blocks(&mut cx);
     assert_icons_centred(&mut cx);
     assert_wide_table_card_and_scroll(&mut cx);
+    assert_many_columns_scroll(&mut cx);
+    assert_top_fade_over_table(&mut cx);
     assert_bubbles_and_banners_fit_at_all_widths(&mut cx);
     assert_connect_view(&mut cx);
     assert_dialog_details_and_pages(&mut cx);

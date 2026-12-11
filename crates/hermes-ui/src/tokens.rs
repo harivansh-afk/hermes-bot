@@ -875,7 +875,6 @@ pub const TABLE_CELL_PAD_Y: f32 = 12.0;
 pub const TABLE_CARD_MAX_WIDTH: f32 = 686.0;
 pub const TABLE_CARD_RADIUS: f32 = 20.0;
 pub const TABLE_COL_MIN_WIDTH: f32 = 96.0;
-pub const TABLE_COL_MAX_WIDTH: f32 = 280.0;
 pub const TABLE_DIVIDER: f32 = 1.0;
 pub const TABLE_COPY_SIZE: f32 = 24.0;
 pub const TABLE_COPY_INSET: f32 = 10.0;
