@@ -39,6 +39,8 @@ pub enum Call {
     MessageReact(MessageReactParams),
     ImageAttachBytes(ImageAttachBytesParams),
     FileAttach(FileAttachParams),
+    McpServersStatus(McpServersStatusParams),
+    CommandsCatalog(CommandsCatalogParams),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +70,8 @@ pub(crate) enum CallKind {
     MessageReact,
     ImageAttachBytes,
     FileAttach,
+    McpServersStatus,
+    CommandsCatalog,
 }
 
 impl Call {
@@ -97,6 +101,8 @@ impl Call {
             Self::MessageReact(_) => "message.react",
             Self::ImageAttachBytes(_) => "image.attach_bytes",
             Self::FileAttach(_) => "file.attach",
+            Self::McpServersStatus(_) => "mcp.servers.status",
+            Self::CommandsCatalog(_) => "commands.catalog",
         }
     }
 
@@ -132,6 +138,8 @@ impl Call {
             Self::MessageReact(p) => to_json(p),
             Self::ImageAttachBytes(p) => to_json(p),
             Self::FileAttach(p) => to_json(p),
+            Self::McpServersStatus(p) => to_json(p),
+            Self::CommandsCatalog(p) => to_json(p),
         }
     }
 
@@ -162,6 +170,8 @@ impl Call {
             Self::MessageReact(_) => CallKind::MessageReact,
             Self::ImageAttachBytes(_) => CallKind::ImageAttachBytes,
             Self::FileAttach(_) => CallKind::FileAttach,
+            Self::McpServersStatus(_) => CallKind::McpServersStatus,
+            Self::CommandsCatalog(_) => CallKind::CommandsCatalog,
         }
     }
 }
@@ -443,6 +453,19 @@ pub struct FileAttachParams {
     pub name: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct McpServersStatusParams {
+    pub profile: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CommandsCatalogParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
     ClientHello(ClientHelloReply),
@@ -470,6 +493,8 @@ pub enum Reply {
     MessageReact(MessageReactReply),
     ImageAttachBytes(ImageAttachReply),
     FileAttach(FileAttachReply),
+    McpServersStatus(McpServersStatusReply),
+    CommandsCatalog(CommandsCatalogReply),
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -712,6 +737,69 @@ pub struct FileAttachReply {
     pub uploaded: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum McpRuntimeStatus {
+    Connected,
+    Disabled,
+    Connecting,
+    Failed,
+    Lazy,
+    Configured,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct McpServerRow {
+    pub name: String,
+    #[serde(default)]
+    pub transport: String,
+    #[serde(default)]
+    pub tools: u64,
+    #[serde(default)]
+    pub connected: bool,
+    #[serde(default)]
+    pub disabled: bool,
+    pub status: McpRuntimeStatus,
+    #[serde(default)]
+    pub source: String,
+    pub plugin: Option<String>,
+    #[serde(default)]
+    pub needs_auth: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct McpServersStatusReply {
+    #[serde(default)]
+    pub servers: Vec<McpServerRow>,
+    #[serde(default)]
+    pub checked_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CommandCategory {
+    pub name: String,
+    #[serde(default)]
+    pub pairs: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SkillCatalogEntry {
+    #[serde(default)]
+    pub usage: u64,
+    #[serde(default)]
+    pub origin: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CommandsCatalogReply {
+    #[serde(default)]
+    pub pairs: Vec<Vec<String>>,
+    #[serde(default)]
+    pub categories: Vec<CommandCategory>,
+    #[serde(default)]
+    pub skills: BTreeMap<String, SkillCatalogEntry>,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct PluginRow {
     pub name: String,
@@ -906,6 +994,8 @@ pub(crate) fn decode_reply(kind: CallKind, value: Value) -> Result<Reply, RpcErr
         CallKind::MessageReact => from_value(value).map(Reply::MessageReact),
         CallKind::ImageAttachBytes => from_value(value).map(Reply::ImageAttachBytes),
         CallKind::FileAttach => from_value(value).map(Reply::FileAttach),
+        CallKind::McpServersStatus => from_value(value).map(Reply::McpServersStatus),
+        CallKind::CommandsCatalog => from_value(value).map(Reply::CommandsCatalog),
     }
 }
 

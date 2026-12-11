@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -162,6 +164,38 @@ impl TryFrom<RawMediaReply> for MediaBytes {
             mime: mime.to_owned(),
             bytes,
         })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ModelAliasEntry {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct ConfigModelAliases {
+    #[serde(default)]
+    pub model_aliases: BTreeMap<String, ModelAliasEntry>,
+}
+
+impl ConfigModelAliases {
+    pub fn into_map(self) -> BTreeMap<String, (String, String)> {
+        self.model_aliases
+            .into_iter()
+            .filter(|(_, entry)| !entry.model.trim().is_empty())
+            .map(|(alias, entry)| {
+                (
+                    alias,
+                    (
+                        entry.provider.trim().to_owned(),
+                        entry.model.trim().to_owned(),
+                    ),
+                )
+            })
+            .collect()
     }
 }
 

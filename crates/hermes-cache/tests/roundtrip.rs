@@ -101,3 +101,40 @@ fn window_prefs_roundtrip() {
     cache.store_prefs(prefs).expect("prefs store");
     assert_eq!(Cache::open(&dir).expect("reopens").prefs(), Some(prefs));
 }
+
+#[test]
+fn drafts_roundtrip_with_window_prefs() {
+    let dir = scratch("drafts");
+    let cache = Cache::open(&dir).expect("cache opens");
+    let prefs = SavedPrefs {
+        sidebar_width: 300.0,
+        sidebar_compact: false,
+        details_width: 340.0,
+    };
+    cache.store_prefs(prefs).expect("prefs store");
+    let mut drafts = std::collections::BTreeMap::new();
+    drafts.insert("chat-a".to_owned(), "hello draft".to_owned());
+    drafts.insert("chat-b".to_owned(), String::new());
+    cache.store_drafts(&drafts).expect("drafts store");
+
+    let reopened = Cache::open(&dir).expect("reopens");
+    assert_eq!(reopened.prefs(), Some(prefs));
+    assert_eq!(
+        reopened.drafts().get("chat-a").map(String::as_str),
+        Some("hello draft")
+    );
+    assert!(!reopened.drafts().contains_key("chat-b"));
+
+    let updated = SavedPrefs {
+        sidebar_width: 320.0,
+        sidebar_compact: true,
+        details_width: 360.0,
+    };
+    reopened.store_prefs(updated).expect("prefs update");
+    let reopened = Cache::open(&dir).expect("reopens again");
+    assert_eq!(reopened.prefs(), Some(updated));
+    assert_eq!(
+        reopened.drafts().get("chat-a").map(String::as_str),
+        Some("hello draft")
+    );
+}

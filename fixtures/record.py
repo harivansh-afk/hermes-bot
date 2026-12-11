@@ -172,6 +172,7 @@ class Scenario:
     extra_config: str = "approvals:\n  mode: 'off'\n"
     extra_files: dict = field(default_factory=dict)
     create_bot_chat: bool = True
+    seed_on_serve: bool = False
 
 
 DEFAULT_STEPS = [
@@ -636,6 +637,74 @@ SCENARIOS = {
             Transcript(),
         ],
     ),
+    "details_rpc": Scenario(
+        provider=[],
+        steps=[
+            Rpc("mcp.servers.status", {"profile": PROFILE}),
+            Rpc("commands.catalog", {"profile": PROFILE}),
+        ],
+        extra_config=(
+            "approvals:\n  mode: 'off'\n"
+            "mcp_servers:\n"
+            "  docs:\n"
+            "    command: /bin/true\n"
+            "    lazy: true\n"
+            "  archived:\n"
+            "    command: /bin/true\n"
+            "    enabled: false\n"
+        ),
+    ),
+    "e2e_details": Scenario(
+        provider=[
+            Text("Reply on the picked model."),
+            Text(
+                "This slow stream will be stopped before it finishes talking.",
+                chunk_chars=2,
+                delay_per_chunk=0.1,
+            ),
+            Text("Routine run finished."),
+            Text("Received your attached image."),
+        ],
+        steps=[
+            CronManage(
+                "add",
+                name="morning brief",
+                schedule="0 9 * * *",
+                prompt="Write the morning brief.",
+                recorded=False,
+            ),
+        ],
+        extra_config=(
+            "approvals:\n  mode: 'off'\n"
+            "providers:\n"
+            "  agents-alpha:\n"
+            "    name: Agents Alpha\n"
+            "    base_url: {base_url}\n"
+            "    api_key: dummy-key\n"
+            "    models:\n"
+            "      - alpha-1\n"
+            "      - alpha-2\n"
+            "model_aliases:\n"
+            "  a1:\n"
+            "    provider: custom:agents-alpha\n"
+            "    model: alpha-1\n"
+            "mcp_servers:\n"
+            "  docs:\n"
+            "    command: /bin/true\n"
+            "    lazy: true\n"
+        ),
+        extra_files={
+            "skills/e2e-agent-skill/SKILL.md": (
+                "---\n"
+                "name: e2e-agent-skill\n"
+                "description: Skill created by the bot for e2e verification.\n"
+                "---\n\n"
+                "# E2E Agent Skill\n\n"
+                "Always check the isolated fixture.\n"
+            ),
+        },
+        seed_on_serve=True,
+    ),
 }
 
 
@@ -1078,6 +1147,9 @@ def serve_scenario(scenario):
         server = start_isolated_hermes(home, provider, scenario.extra_config, scenario.extra_files)
         try:
             port = ready_port(server)
+            if scenario.seed_on_serve:
+                with open(os.devnull, "w") as sink:
+                    asyncio.run(record(port, sink, scenario))
             print(
                 json.dumps({"port": port, "token": TOKEN, "model": MODEL_ID}),
                 flush=True,

@@ -11,7 +11,7 @@ use gpui_kit::{
     *,
 };
 use hermes_avatar::{Color, Identity, Shape, State, pose, still};
-use hermes_core::{Activity, Attention, BotSummary, Creation, Link, Plugin, Routine, Row, Session};
+use hermes_core::{Activity, Attention, BotSummary, Creation, Link, Plugin, Routine, RoutineState, Row, Session};
 use hermes_proto::{Envelope, Event, Inbound, Json, MessageComplete, MessageDelta, decode};
 use hermes_ui::{
     Appearance, Avatar, BotWindow, ConnectView, Shell, WindowPrefs, WindowState, tokens,
@@ -2247,7 +2247,7 @@ fn assert_details_panel(
             schedule: "Every day at 9:00 AM".to_owned(),
             enabled: true,
             next_run: None,
-            state: "scheduled".to_owned(),
+            state: RoutineState::Scheduled,
             last_run: None,
             last_status: None,
             prompt_preview: String::new(),
@@ -2258,7 +2258,7 @@ fn assert_details_panel(
             schedule: "Every Friday at 5:00 PM".to_owned(),
             enabled: false,
             next_run: None,
-            state: "scheduled".to_owned(),
+            state: RoutineState::Paused,
             last_run: None,
             last_status: None,
             prompt_preview: String::new(),

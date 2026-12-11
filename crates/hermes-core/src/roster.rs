@@ -77,6 +77,50 @@ pub struct ModelChoice {
     pub provider: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RoutineState {
+    #[default]
+    Scheduled,
+    Paused,
+    Running,
+    Completed,
+    Error,
+}
+
+impl RoutineState {
+    pub fn parse(raw: Option<&str>, enabled: bool) -> Self {
+        match raw.map(str::trim) {
+            Some("scheduled") => Self::Scheduled,
+            Some("paused") => Self::Paused,
+            Some("running") => Self::Running,
+            Some("completed") => Self::Completed,
+            Some("error") => Self::Error,
+            _ if enabled => Self::Scheduled,
+            _ => Self::Paused,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Scheduled => "scheduled",
+            Self::Paused => "paused",
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Error => "error",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Scheduled => "Active",
+            Self::Paused => "Paused",
+            Self::Running => "Running",
+            Self::Completed => "Completed",
+            Self::Error => "Error",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Routine {
     pub id: String,
@@ -84,10 +128,49 @@ pub struct Routine {
     pub schedule: String,
     pub enabled: bool,
     pub next_run: Option<String>,
-    pub state: String,
+    pub state: RoutineState,
     pub last_run: Option<String>,
     pub last_status: Option<String>,
     pub prompt_preview: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpStatus {
+    Connected,
+    Disabled,
+    Connecting,
+    Failed,
+    Lazy,
+    Configured,
+}
+
+impl McpStatus {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Connected => "Connected",
+            Self::Disabled => "Disabled",
+            Self::Connecting => "Connecting",
+            Self::Failed => "Failed",
+            Self::Lazy => "Idle",
+            Self::Configured => "Configured",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServer {
+    pub name: String,
+    pub transport: String,
+    pub tools: u64,
+    pub status: McpStatus,
+    pub needs_auth: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashCommand {
+    pub name: String,
+    pub description: String,
+    pub category: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
