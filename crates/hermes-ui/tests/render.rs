@@ -2848,14 +2848,27 @@ fn assert_bubbles_and_banners_fit_at_all_widths(cx: &mut HeadlessAppContext) {
         window.render_frame(cx);
         let pane = window.find("transcript").bounds();
         assert_eq!(pane.size.width, px(480.0));
-        for id in ["transcript-user", "transcript-assistant"] {
+        let tables: Vec<Bounds<Pixels>> = window
+            .find_all("block-table")
+            .iter()
+            .map(|table| table.bounds())
+            .collect();
+        for id in [
+            "transcript-user",
+            "transcript-assistant",
+            "transcript-assistant-part",
+        ] {
             for bubble in window.find_all(id) {
                 let b = bubble.bounds();
+                let hosts_table = tables.iter().any(|table| b.contains(&table.origin));
                 assert!(
-                    b.size.width <= px(358.9) && b.right() < pane.right(),
+                    (hosts_table || b.size.width <= px(358.9)) && b.right() < pane.right(),
                     "docked 480px pane bubble exceeded 358.4px: {b:?}"
                 );
             }
+        }
+        for table in &tables {
+            assert!(table.right() < pane.right(), "docked table card {table:?}");
         }
     })
     .unwrap();
