@@ -26,6 +26,7 @@ pub enum Command {
         id: String,
         outcome: Result<Json, RpcError>,
     },
+    Reconnect,
     Shutdown,
 }
 
@@ -175,6 +176,10 @@ impl Pump {
             }
             Ok(Command::ReplyServerRequest { id, outcome }) => {
                 self.drive(Input::ReplyServerRequest { id, outcome }).await
+            }
+            Ok(Command::Reconnect) => {
+                self.retry_at = None;
+                self.drive(Input::Reconnect).await
             }
             Ok(Command::Shutdown) | Err(_) => false,
         }

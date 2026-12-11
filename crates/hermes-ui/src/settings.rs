@@ -1,0 +1,1029 @@
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui_kit::{
+    base::motion::{MotionStatus, Transition, TransitionState},
+    prelude::FluentBuilder as _,
+    *,
+};
+use hermes_core::Link;
+
+use crate::icon::{Icon, icon};
+use crate::motion::{RoundButton, round_button};
+use crate::sidebar::ClickHandler;
+use crate::tokens::{self, Appearance, Palette};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+
+    pub const fn resolve(self, system: Appearance) -> Appearance {
+        match self {
+            Self::System => system,
+            Self::Light => Appearance::Light,
+            Self::Dark => Appearance::Dark,
+        }
+    }
+
+    pub const fn toggle_from(self, resolved: Appearance) -> Self {
+        match (self, resolved) {
+            (Self::Dark, _) | (Self::System, Appearance::Dark) => Self::Light,
+            (Self::Light, _) | (Self::System, Appearance::Light) => Self::Dark,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AccentMode {
+    #[default]
+    Bot,
+    Fixed,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SendKey {
+    #[default]
+    Enter,
+    CmdEnter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UserPrefs {
+    pub theme: ThemeMode,
+    pub accent: AccentMode,
+    pub send_key: SendKey,
+    pub notifications: bool,
+    pub notification_sound: bool,
+}
+
+impl Default for UserPrefs {
+    fn default() -> Self {
+        Self {
+            theme: ThemeMode::System,
+            accent: AccentMode::Bot,
+            send_key: SendKey::Enter,
+            notifications: true,
+            notification_sound: true,
+        }
+    }
+}
+
+pub type UserPrefsHandler = Rc<dyn Fn(UserPrefs, &mut Window, &mut App)>;
+pub(crate) type SettingsTabHandler = Rc<dyn Fn(SettingsTab, &mut Window, &mut App)>;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Notifications,
+    Connection,
+    About,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 4] = [
+        Self::General,
+        Self::Notifications,
+        Self::Connection,
+        Self::About,
+    ];
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Notifications => "Notifications",
+            Self::Connection => "Connection",
+            Self::About => "About",
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Notifications => "notifications",
+            Self::Connection => "connection",
+            Self::About => "about",
+        }
+    }
+
+    const fn icon(self) -> Icon {
+        match self {
+            Self::General => Icon::Gear,
+            Self::Notifications => Icon::Bell,
+            Self::Connection => Icon::Plug,
+            Self::About => Icon::Info,
+        }
+    }
+}
+
+pub(crate) struct SettingsViewProps<'a> {
+    pub tab: SettingsTab,
+    pub prefs: UserPrefs,
+    pub server: &'a str,
+    pub link: Link,
+    pub server_version: Option<&'a str>,
+    pub appearance: Appearance,
+    pub compact_nav: bool,
+    pub on_tab: SettingsTabHandler,
+    pub on_prefs: UserPrefsHandler,
+    pub on_reconnect: Option<ClickHandler>,
+    pub on_sign_out: Option<ClickHandler>,
+    pub on_close: Option<ClickHandler>,
+}
+
+pub(crate) struct SettingsModalSpec {
+    pub tab: SettingsTab,
+    pub prefs: UserPrefs,
+    pub server: String,
+    pub link: Link,
+    pub server_version: Option<String>,
+    pub appearance: Appearance,
+    pub on_prefs: UserPrefsHandler,
+    pub on_reconnect: Option<ClickHandler>,
+    pub on_sign_out: Option<ClickHandler>,
+    pub on_close: ClickHandler,
+    pub on_exited: ClickHandler,
+}
+
+pub(crate) struct SettingsModal {
+    tab: SettingsTab,
+    prefs: UserPrefs,
+    server: String,
+    link: Link,
+    server_version: Option<String>,
+    appearance: Appearance,
+    open: bool,
+    motion: TransitionState<f32>,
+    focus_handle: FocusHandle,
+    on_prefs: UserPrefsHandler,
+    on_reconnect: Option<ClickHandler>,
+    on_sign_out: Option<ClickHandler>,
+    on_close: ClickHandler,
+    on_exited: ClickHandler,
+}
+
+impl SettingsModal {
+    pub(crate) fn new(
+        spec: SettingsModalSpec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
+        let motion = TransitionState::default();
+        let _ = motion.sample(0.0, Transition::new(Duration::ZERO), window, cx);
+        Self {
+            tab: spec.tab,
+            prefs: spec.prefs,
+            server: spec.server,
+            link: spec.link,
+            server_version: spec.server_version,
+            appearance: spec.appearance,
+            open: true,
+            motion,
+            focus_handle,
+            on_prefs: spec.on_prefs,
+            on_reconnect: spec.on_reconnect,
+            on_sign_out: spec.on_sign_out,
+            on_close: spec.on_close,
+            on_exited: spec.on_exited,
+        }
+    }
+
+    pub(crate) fn begin_close(&mut self, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
+        self.open = false;
+        cx.notify();
+    }
+
+    pub(crate) fn set_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        cx.notify();
+    }
+
+    pub(crate) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        self.appearance = appearance;
+        cx.notify();
+    }
+
+    pub(crate) fn sync(
+        &mut self,
+        prefs: UserPrefs,
+        link: Link,
+        server_version: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.prefs = prefs;
+        self.link = link;
+        self.server_version = server_version.map(str::to_owned);
+        cx.notify();
+    }
+}
+
+impl Render for SettingsModal {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let policy = if self.open {
+            Transition::new(tokens::DURATION_DIALOG_IN).easing(tokens::EASE_DECEL)
+        } else {
+            Transition::new(tokens::DURATION_DIALOG_OUT).easing(tokens::EASE_EXIT)
+        };
+        let target = if self.open { 1.0 } else { 0.0 };
+        let sample = self.motion.sample(target, policy, window, cx);
+        let progress = sample.value.clamp(0.0, 1.0);
+        if !self.open && sample.status == MotionStatus::Finished {
+            let on_exited = self.on_exited.clone();
+            window.defer(cx, move |window, cx| on_exited(window, cx));
+            return div().into_any_element();
+        }
+
+        let scale = if cx.reduce_motion() {
+            1.0
+        } else {
+            tokens::DIALOG_CLOSED_SCALE + (1.0 - tokens::DIALOG_CLOSED_SCALE) * progress
+        };
+        let palette = tokens::palette(self.appearance);
+        let viewport = window.viewport_size();
+        let win_w: f32 = viewport.width.into();
+        let win_h: f32 = viewport.height.into();
+        let base_w =
+            tokens::SETTINGS_WIDTH.min((win_w - tokens::SETTINGS_MODAL_MARGIN_X * 2.0).max(320.0));
+        let card_w = base_w * scale;
+        let card_h =
+            tokens::SETTINGS_HEIGHT.min((win_h - tokens::SETTINGS_MODAL_MARGIN_Y * 2.0).max(320.0));
+        let compact_nav = base_w < tokens::SETTINGS_NAV_BREAKPOINT;
+
+        let entity = cx.entity();
+        let on_tab: SettingsTabHandler = Rc::new(move |tab, _, cx| {
+            entity.update(cx, |this, cx| this.set_tab(tab, cx));
+        });
+        let prefs_entity = cx.entity();
+        let emit_prefs = self.on_prefs.clone();
+        let on_prefs: UserPrefsHandler = Rc::new(move |prefs, window, cx| {
+            prefs_entity.update(cx, |this, cx| {
+                this.prefs = prefs;
+                cx.notify();
+            });
+            emit_prefs(prefs, window, cx);
+        });
+        let body = settings_layout(
+            SettingsViewProps {
+                tab: self.tab,
+                prefs: self.prefs,
+                server: &self.server,
+                link: self.link,
+                server_version: self.server_version.as_deref(),
+                appearance: self.appearance,
+                compact_nav,
+                on_tab,
+                on_prefs,
+                on_reconnect: self.on_reconnect.clone(),
+                on_sign_out: self.on_sign_out.clone(),
+                on_close: Some(self.on_close.clone()),
+            },
+            window,
+            cx,
+        );
+
+        let escape = self.on_close.clone();
+        let dismiss = self.on_close.clone();
+
+        div()
+            .id("settings-modal")
+            .test_support()
+            .role(Role::Dialog)
+            .aria_label("Settings")
+            .track_focus(&self.focus_handle)
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(palette.bg_scrim))
+            .opacity(progress)
+            .capture_key_down(move |event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    escape(window, cx);
+                }
+            })
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| dismiss(window, cx))
+            .child(
+                div()
+                    .id("settings-card")
+                    .test_support()
+                    .w(px(card_w))
+                    .h(px(card_h))
+                    .rounded(px(tokens::RADIUS_OVERLAY))
+                    .bg(rgb(palette.bg_pane))
+                    .border(px(tokens::BORDER_HAIRLINE))
+                    .border_color(rgba(palette.border_secondary))
+                    .shadow(tokens::modal_shadows(palette))
+                    .overflow_hidden()
+                    .flex()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(body),
+            )
+            .into_any_element()
+    }
+}
+
+pub(crate) fn settings_layout(
+    props: SettingsViewProps<'_>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let palette = tokens::palette(props.appearance);
+    let nav_w = if props.compact_nav {
+        tokens::SETTINGS_NAV_COMPACT_WIDTH
+    } else {
+        tokens::SETTINGS_NAV_WIDTH
+    };
+
+    let nav = div()
+        .id("settings-nav")
+        .test_support()
+        .role(Role::Navigation)
+        .w(px(nav_w))
+        .h_full()
+        .flex_shrink_0()
+        .bg(rgb(palette.bg_sidebar))
+        .border_r(px(tokens::BORDER_HAIRLINE))
+        .border_color(rgba(palette.border_tertiary))
+        .p(px(if props.compact_nav {
+            8.0
+        } else {
+            tokens::SETTINGS_NAV_PAD
+        }))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .children(SettingsTab::ALL.into_iter().map(|tab| {
+            nav_item(
+                tab,
+                tab == props.tab,
+                props.compact_nav,
+                palette,
+                props.on_tab.clone(),
+            )
+        }));
+
+    let close_btn = props.on_close.map(|on_close| {
+        round_button(
+            RoundButton {
+                id: "settings-close",
+                label: "Close settings".into(),
+                size: tokens::COMPOSER_BUTTON_SIZE,
+                bg: transparent_black(),
+                hover_bg: rgba(palette.bg_hover).into(),
+                border: None,
+                shadows: Vec::new(),
+                enabled: true,
+            },
+            icon(
+                Icon::Close,
+                tokens::CLOSE_ICON_SIZE,
+                tokens::CLOSE_ICON_SIZE,
+                rgba(palette.icon_secondary),
+            ),
+            Some(Box::new(move |window, cx| on_close(window, cx))),
+            window,
+            cx,
+        )
+    });
+
+    let panel = match props.tab {
+        SettingsTab::General => general_panel(props.prefs, palette, props.on_prefs),
+        SettingsTab::Notifications => notifications_panel(props.prefs, palette, props.on_prefs),
+        SettingsTab::Connection => connection_panel(
+            props.server,
+            props.link,
+            palette,
+            props.on_reconnect,
+            props.on_sign_out,
+        ),
+        SettingsTab::About => about_panel(props.server_version, palette),
+    };
+
+    let content = div()
+        .id("settings-content")
+        .test_support()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .bg(rgb(palette.bg_pane))
+        .overflow_y_scroll()
+        .p(px(tokens::SETTINGS_CONTENT_PAD))
+        .flex()
+        .flex_col()
+        .gap(px(tokens::SETTINGS_SECTION_GAP))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .id("settings-heading")
+                        .test_support()
+                        .text_size(px(tokens::FONT_SIZE_XXL))
+                        .line_height(px(tokens::LINE_HEIGHT_XXL))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(palette.text_primary))
+                        .child(props.tab.title()),
+                )
+                .children(close_btn),
+        )
+        .child(panel);
+
+    div()
+        .id("settings-layout")
+        .test_support()
+        .size_full()
+        .flex()
+        .flex_row()
+        .child(nav)
+        .child(content)
+        .into_any_element()
+}
+
+fn nav_item(
+    tab: SettingsTab,
+    active: bool,
+    compact: bool,
+    palette: Palette,
+    on_tab: SettingsTabHandler,
+) -> impl IntoElement {
+    let icon_color = if active {
+        rgba(palette.icon_primary)
+    } else {
+        rgba(palette.icon_secondary)
+    };
+    let text_color = if active {
+        Hsla::from(rgb(palette.text_primary))
+    } else {
+        Hsla::from(rgba(palette.text_secondary))
+    };
+    let (icon_w, icon_h) = match tab.icon() {
+        Icon::Plug => (
+            tokens::SETTINGS_NAV_ICON_SIZE * (tokens::PLUG_ICON_WIDTH / tokens::PLUG_ICON_HEIGHT),
+            tokens::SETTINGS_NAV_ICON_SIZE,
+        ),
+        _ => (
+            tokens::SETTINGS_NAV_ICON_SIZE,
+            tokens::SETTINGS_NAV_ICON_SIZE,
+        ),
+    };
+    div()
+        .id(SharedString::from(format!("settings-tab-{}", tab.slug())))
+        .test_support()
+        .role(Role::Tab)
+        .aria_label(tab.title())
+        .aria_selected(active)
+        .w_full()
+        .h(px(tokens::SETTINGS_NAV_ROW_HEIGHT))
+        .px(px(if compact { 0.0 } else { 10.0 }))
+        .rounded(px(tokens::RADIUS_ROW))
+        .cursor_pointer()
+        .flex()
+        .flex_row()
+        .items_center()
+        .when(compact, |d| d.justify_center())
+        .gap(px(8.0))
+        .when(active, |d| d.bg(rgba(palette.bg_active)))
+        .when(!active, |d| d.hover(|s| s.bg(rgba(palette.bg_hover))))
+        .on_click(move |_, window, cx| on_tab(tab, window, cx))
+        .child(
+            div()
+                .w(px(tokens::SETTINGS_NAV_ICON_SIZE))
+                .h(px(tokens::SETTINGS_NAV_ICON_SIZE))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(tab.icon(), icon_w, icon_h, icon_color)),
+        )
+        .when(!compact, |d| {
+            d.child(
+                div()
+                    .text_size(px(tokens::FONT_SIZE_BASE))
+                    .line_height(px(tokens::LINE_HEIGHT_BASE))
+                    .when(active, |d| d.font_weight(FontWeight::MEDIUM))
+                    .text_color(text_color)
+                    .child(tab.title()),
+            )
+        })
+}
+
+fn section(title: &'static str, palette: Palette, card: Div) -> impl IntoElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_size(px(tokens::FONT_SIZE_XS))
+                .line_height(px(tokens::LINE_HEIGHT_XS))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgba(palette.text_tertiary))
+                .child(title),
+        )
+        .child(card)
+}
+
+fn card_box(palette: Palette) -> Div {
+    div()
+        .w_full()
+        .rounded(px(tokens::RADIUS_ROW))
+        .bg(rgb(palette.bg_sidebar))
+        .border(px(tokens::BORDER_HAIRLINE))
+        .border_color(rgba(palette.border_tertiary))
+        .flex()
+        .flex_col()
+}
+
+fn setting_row(
+    first: bool,
+    label: &'static str,
+    palette: Palette,
+    control: impl IntoElement,
+) -> Div {
+    div()
+        .w_full()
+        .min_h(px(tokens::SETTINGS_ROW_HEIGHT))
+        .px(px(tokens::PAGE_ROW_PAD_X))
+        .py(px(8.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(tokens::PAGE_ROW_GAP))
+        .when(!first, |d| {
+            d.border_t(px(tokens::BORDER_HAIRLINE))
+                .border_color(rgba(palette.border_tertiary))
+        })
+        .child(
+            div()
+                .text_size(px(tokens::FONT_SIZE_BASE))
+                .line_height(px(tokens::LINE_HEIGHT_BASE))
+                .text_color(rgb(palette.text_primary))
+                .child(label),
+        )
+        .child(control)
+}
+
+fn segment_button(
+    id: &'static str,
+    label: &'static str,
+    selected: bool,
+    palette: Palette,
+    on_click: ClickHandler,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label)
+        .aria_selected(selected)
+        .h(px(tokens::SETTINGS_SEGMENT_HEIGHT))
+        .px(px(tokens::SETTINGS_SEGMENT_PAD_X))
+        .rounded(px(tokens::RADIUS_SM))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(tokens::FONT_SIZE_XS))
+        .line_height(px(tokens::LINE_HEIGHT_XS))
+        .font_weight(if selected {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
+        })
+        .when(selected, |d| {
+            d.bg(rgb(palette.bg_elevated))
+                .border(px(tokens::BORDER_HAIRLINE))
+                .border_color(rgba(palette.border_secondary))
+                .text_color(rgb(palette.text_primary))
+        })
+        .when(!selected, |d| {
+            d.text_color(rgba(palette.text_secondary))
+                .hover(|s| s.bg(rgba(palette.bg_hover)))
+        })
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(label)
+}
+
+fn segmented_group(palette: Palette, items: Vec<AnyElement>) -> impl IntoElement {
+    div()
+        .p(px(2.0))
+        .rounded(px(tokens::RADIUS_MD))
+        .bg(rgba(palette.bg_secondary))
+        .border(px(tokens::BORDER_HAIRLINE))
+        .border_color(rgba(palette.border_tertiary))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(2.0))
+        .children(items)
+}
+
+fn toggle_switch(
+    id: &'static str,
+    label: &'static str,
+    checked: bool,
+    enabled: bool,
+    palette: Palette,
+    on_click: ClickHandler,
+) -> impl IntoElement {
+    let track_bg = if checked {
+        Hsla::from(rgb(palette.accent_primary))
+    } else {
+        Hsla::from(rgba(palette.bg_secondary_hover))
+    };
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Switch)
+        .aria_label(label)
+        .aria_selected(checked)
+        .w(px(tokens::SETTINGS_TOGGLE_WIDTH))
+        .h(px(tokens::SETTINGS_TOGGLE_HEIGHT))
+        .p(px(tokens::SETTINGS_TOGGLE_PAD))
+        .rounded_full()
+        .bg(track_bg)
+        .flex()
+        .flex_row()
+        .items_center()
+        .when(checked, |d| d.justify_end())
+        .when(!checked, |d| d.justify_start())
+        .when(enabled, |d| {
+            d.cursor_pointer()
+                .on_click(move |_, window, cx| on_click(window, cx))
+        })
+        .when(!enabled, |d| d.opacity(tokens::DISABLED_OPACITY))
+        .child(
+            div()
+                .w(px(tokens::SETTINGS_TOGGLE_KNOB))
+                .h(px(tokens::SETTINGS_TOGGLE_KNOB))
+                .rounded_full()
+                .bg(rgb(palette.text_on_primary))
+                .shadow(tokens::control_shadows(palette)),
+        )
+}
+
+fn general_panel(prefs: UserPrefs, palette: Palette, on_prefs: UserPrefsHandler) -> AnyElement {
+    let theme_buttons = [
+        ("settings-theme-system", "System", ThemeMode::System),
+        ("settings-theme-light", "Light", ThemeMode::Light),
+        ("settings-theme-dark", "Dark", ThemeMode::Dark),
+    ]
+    .into_iter()
+    .map(|(id, label, mode)| {
+        let on_prefs = on_prefs.clone();
+        segment_button(
+            id,
+            label,
+            prefs.theme == mode,
+            palette,
+            Rc::new(move |window, cx| {
+                on_prefs(
+                    UserPrefs {
+                        theme: mode,
+                        ..prefs
+                    },
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .into_any_element()
+    })
+    .collect();
+
+    let accent_buttons = [
+        ("settings-accent-bot", "Bot color", AccentMode::Bot),
+        ("settings-accent-fixed", "Fixed", AccentMode::Fixed),
+    ]
+    .into_iter()
+    .map(|(id, label, mode)| {
+        let on_prefs = on_prefs.clone();
+        segment_button(
+            id,
+            label,
+            prefs.accent == mode,
+            palette,
+            Rc::new(move |window, cx| {
+                on_prefs(
+                    UserPrefs {
+                        accent: mode,
+                        ..prefs
+                    },
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .into_any_element()
+    })
+    .collect();
+
+    let send_buttons = [
+        ("settings-send-enter", "Enter", SendKey::Enter),
+        ("settings-send-cmd-enter", "⌘ Enter", SendKey::CmdEnter),
+    ]
+    .into_iter()
+    .map(|(id, label, mode)| {
+        let on_prefs = on_prefs.clone();
+        segment_button(
+            id,
+            label,
+            prefs.send_key == mode,
+            palette,
+            Rc::new(move |window, cx| {
+                on_prefs(
+                    UserPrefs {
+                        send_key: mode,
+                        ..prefs
+                    },
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .into_any_element()
+    })
+    .collect();
+
+    div()
+        .id("settings-panel-general")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(px(tokens::SETTINGS_SECTION_GAP))
+        .child(section(
+            "Appearance",
+            palette,
+            card_box(palette)
+                .child(setting_row(
+                    true,
+                    "Theme",
+                    palette,
+                    segmented_group(palette, theme_buttons),
+                ))
+                .child(setting_row(
+                    false,
+                    "Accent",
+                    palette,
+                    segmented_group(palette, accent_buttons),
+                )),
+        ))
+        .child(section(
+            "Input",
+            palette,
+            card_box(palette).child(setting_row(
+                true,
+                "Send message with",
+                palette,
+                segmented_group(palette, send_buttons),
+            )),
+        ))
+        .into_any_element()
+}
+
+fn notifications_panel(
+    prefs: UserPrefs,
+    palette: Palette,
+    on_prefs: UserPrefsHandler,
+) -> AnyElement {
+    let toggle_notif = {
+        let on_prefs = on_prefs.clone();
+        Rc::new(move |window: &mut Window, cx: &mut App| {
+            on_prefs(
+                UserPrefs {
+                    notifications: !prefs.notifications,
+                    ..prefs
+                },
+                window,
+                cx,
+            );
+        })
+    };
+    let toggle_sound = Rc::new(move |window: &mut Window, cx: &mut App| {
+        on_prefs(
+            UserPrefs {
+                notification_sound: !prefs.notification_sound,
+                ..prefs
+            },
+            window,
+            cx,
+        );
+    });
+
+    div()
+        .id("settings-panel-notifications")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(px(tokens::SETTINGS_SECTION_GAP))
+        .child(section(
+            "Alerts",
+            palette,
+            card_box(palette)
+                .child(setting_row(
+                    true,
+                    "Notifications",
+                    palette,
+                    toggle_switch(
+                        "settings-notif-toggle",
+                        "Notifications",
+                        prefs.notifications,
+                        true,
+                        palette,
+                        toggle_notif,
+                    ),
+                ))
+                .child(setting_row(
+                    false,
+                    "Notification sound",
+                    palette,
+                    toggle_switch(
+                        "settings-notif-sound-toggle",
+                        "Notification sound",
+                        prefs.notification_sound,
+                        prefs.notifications,
+                        palette,
+                        toggle_sound,
+                    ),
+                )),
+        ))
+        .into_any_element()
+}
+
+fn value_label(id: &'static str, text: String, palette: Palette) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Label)
+        .aria_label(text.clone())
+        .min_w_0()
+        .truncate()
+        .text_size(px(tokens::FONT_SIZE_BASE))
+        .line_height(px(tokens::LINE_HEIGHT_BASE))
+        .text_color(rgba(palette.text_secondary))
+        .child(text)
+}
+
+fn connection_panel(
+    server: &str,
+    link: Link,
+    palette: Palette,
+    on_reconnect: Option<ClickHandler>,
+    on_sign_out: Option<ClickHandler>,
+) -> AnyElement {
+    let status = match link {
+        Link::Online => "Connected",
+        Link::Connecting => "Connecting",
+        Link::Offline => "Offline",
+        Link::Refused => "Sign-in needed",
+    };
+
+    let has_actions = on_reconnect.is_some() || on_sign_out.is_some();
+    let mut actions_card = card_box(palette);
+    let mut first_action = true;
+    if let Some(reconnect) = on_reconnect {
+        actions_card = actions_card.child(setting_row(
+            first_action,
+            "Connection",
+            palette,
+            div()
+                .id("settings-reconnect")
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Reconnect")
+                .h(px(tokens::SETTINGS_SEGMENT_HEIGHT))
+                .px(px(12.0))
+                .rounded_full()
+                .bg(rgba(palette.bg_secondary))
+                .hover(|s| s.bg(rgba(palette.bg_secondary_hover)))
+                .border(px(tokens::BORDER_HAIRLINE))
+                .border_color(rgba(palette.border_secondary))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .text_size(px(tokens::FONT_SIZE_XS))
+                .line_height(px(tokens::LINE_HEIGHT_XS))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(palette.text_primary))
+                .on_click(move |_, window, cx| reconnect(window, cx))
+                .child("Reconnect"),
+        ));
+        first_action = false;
+    }
+    if let Some(sign_out) = on_sign_out {
+        actions_card = actions_card.child(
+            div()
+                .w_full()
+                .min_h(px(tokens::SETTINGS_ROW_HEIGHT))
+                .px(px(tokens::PAGE_ROW_PAD_X))
+                .flex()
+                .flex_row()
+                .items_center()
+                .when(!first_action, |d| {
+                    d.border_t(px(tokens::BORDER_HAIRLINE))
+                        .border_color(rgba(palette.border_tertiary))
+                })
+                .child(
+                    div()
+                        .id("settings-sign-out")
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label("Sign out")
+                        .cursor_pointer()
+                        .text_size(px(tokens::FONT_SIZE_BASE))
+                        .line_height(px(tokens::LINE_HEIGHT_BASE))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(palette.danger_text))
+                        .on_click(move |_, window, cx| sign_out(window, cx))
+                        .child("Sign out"),
+                ),
+        );
+    }
+
+    div()
+        .id("settings-panel-connection")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(px(tokens::SETTINGS_SECTION_GAP))
+        .child(section(
+            "Server",
+            palette,
+            card_box(palette)
+                .child(setting_row(
+                    true,
+                    "Server",
+                    palette,
+                    value_label("settings-server", server.to_owned(), palette),
+                ))
+                .child(setting_row(
+                    false,
+                    "Status",
+                    palette,
+                    value_label("settings-status", status.to_owned(), palette),
+                )),
+        ))
+        .when(has_actions, |d| {
+            d.child(section("Account", palette, actions_card))
+        })
+        .into_any_element()
+}
+
+fn about_panel(server_version: Option<&str>, palette: Palette) -> AnyElement {
+    let app_version = env!("CARGO_PKG_VERSION").to_owned();
+    let hermes_version = server_version
+        .filter(|v| !v.is_empty())
+        .unwrap_or("Unavailable")
+        .to_owned();
+
+    div()
+        .id("settings-panel-about")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(px(tokens::SETTINGS_SECTION_GAP))
+        .child(section(
+            "Version",
+            palette,
+            card_box(palette)
+                .child(setting_row(
+                    true,
+                    "Hermes Bot",
+                    palette,
+                    value_label("settings-app-version", app_version, palette),
+                ))
+                .child(setting_row(
+                    false,
+                    "Hermes Server",
+                    palette,
+                    value_label("settings-server-version", hermes_version, palette),
+                )),
+        ))
+        .into_any_element()
+}

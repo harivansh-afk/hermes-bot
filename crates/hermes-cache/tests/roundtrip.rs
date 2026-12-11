@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use hermes_cache::{Cache, SavedPrefs};
+use hermes_cache::{Cache, SavedPrefs, SavedTheme};
 use hermes_core::{Client, SavedBot, SavedRoster};
 
 fn scratch(name: &str) -> PathBuf {
@@ -97,7 +97,33 @@ fn window_prefs_roundtrip() {
         sidebar_width: 340.0,
         sidebar_compact: true,
         details_width: 360.0,
+        theme: SavedTheme::Dark,
+        accent_follows_bot: false,
+        send_with_cmd_enter: true,
+        notifications: false,
+        notification_sound: false,
     };
     cache.store_prefs(prefs).expect("prefs store");
     assert_eq!(Cache::open(&dir).expect("reopens").prefs(), Some(prefs));
+}
+
+#[test]
+fn older_prefs_json_loads_with_defaults_for_new_fields() {
+    let dir = scratch("prefs-older");
+    Cache::open(&dir).expect("cache opens");
+    fs::write(
+        dir.join("prefs.json"),
+        r#"{"sidebar_width":300.0,"sidebar_compact":false,"details_width":320.0}"#,
+    )
+    .expect("prefs write");
+    let prefs = Cache::open(&dir)
+        .expect("reopens")
+        .prefs()
+        .expect("prefs load");
+    assert_eq!(prefs.sidebar_width, 300.0);
+    assert_eq!(prefs.theme, SavedTheme::System);
+    assert!(prefs.accent_follows_bot);
+    assert!(!prefs.send_with_cmd_enter);
+    assert!(prefs.notifications);
+    assert!(prefs.notification_sound);
 }

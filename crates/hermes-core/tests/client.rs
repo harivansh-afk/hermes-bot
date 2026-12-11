@@ -1468,3 +1468,18 @@ fn attachments_stage_submit_and_appear_on_user_row() {
             .any(|a| a.name == "notes.txt" && a.mime == "text/plain")
     );
 }
+
+#[test]
+fn server_version_comes_from_recorded_snapshot() {
+    let rec = Recording::new(TEXT);
+    let mut client = Client::new(1);
+    assert_eq!(client.server_version(), None);
+    let _ = list_bots(&mut client, &rec);
+    let create = one(client.step(Input::Send("fixture prompt".to_owned()), NOW));
+    ok(
+        &mut client,
+        &create,
+        Reply::SessionCreate(typed(&Ok(rec.result("session.create")))),
+    );
+    assert_eq!(client.server_version(), Some("0.0.0"));
+}

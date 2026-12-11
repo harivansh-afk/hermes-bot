@@ -285,6 +285,7 @@ pub struct Client {
     models: Vec<ModelChoice>,
     model_aliases: BTreeMap<String, (String, String)>,
     clarify_batch: bool,
+    server_version: Option<String>,
 }
 
 impl Client {
@@ -305,7 +306,12 @@ impl Client {
             models: Vec::new(),
             model_aliases: BTreeMap::new(),
             clarify_batch: false,
+            server_version: None,
         }
+    }
+
+    pub fn server_version(&self) -> Option<&str> {
+        self.server_version.as_deref()
     }
 
     pub fn set_clarify_batch(&mut self, enabled: bool) {
@@ -956,6 +962,7 @@ impl Client {
         is_bot_chat: bool,
         snapshot: &SessionSnapshot,
     ) {
+        self.record_server_version(snapshot);
         let Some(bot) = self.bot_mut(profile) else {
             return;
         };
@@ -1462,6 +1469,7 @@ impl Client {
     }
 
     fn chat_created(&mut self, profile: &str, snapshot: &SessionSnapshot) {
+        self.record_server_version(snapshot);
         let Some(bot) = self.bot_mut(profile) else {
             return;
         };
@@ -1471,6 +1479,12 @@ impl Client {
         bot.chats.push(chat);
         bot.selected_chat = Some(sid);
         self.selected = Some(profile.to_owned());
+    }
+
+    fn record_server_version(&mut self, snapshot: &SessionSnapshot) {
+        if let Some(version) = snapshot.info.version.as_deref().filter(|v| !v.is_empty()) {
+            self.server_version = Some(version.to_owned());
+        }
     }
 
     fn select_chat(&mut self, profile: &str, session_id: &str) {

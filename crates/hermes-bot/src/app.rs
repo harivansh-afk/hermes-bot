@@ -10,7 +10,9 @@ use hermes_cache::{Cache, SavedPrefs};
 use hermes_core::{Activity, Client, Effect, Input, Row, SavedRoster, Tag};
 use hermes_net::{Command, Endpoint};
 use hermes_proto::{CallId, ConnState, Output, Reply, RpcError};
-use hermes_ui::{BotWindow, ConnectView, WindowPrefs, WindowState, tokens};
+use hermes_ui::{BotWindow, ConnectView, WindowState, tokens};
+
+use crate::wire_palette::{self, PaletteWire};
 
 use crate::wire_chrome::{self, UnreadTracker};
 
@@ -88,6 +90,7 @@ struct Shell {
     saved: SavedRoster,
     busy: bool,
     unread: UnreadTracker,
+    palette: PaletteWire,
 }
 
 pub fn ask(setup: Setup, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
@@ -156,14 +159,10 @@ fn show(
         })
         .detach();
 
-    let prefs = cache
-        .as_ref()
-        .and_then(Cache::prefs)
-        .map_or_else(WindowPrefs::default, |saved| WindowPrefs {
-            sidebar_width: saved.sidebar_width,
-            sidebar_compact: saved.sidebar_compact,
-            details_width: saved.details_width,
-        });
+    let saved_prefs = cache.as_ref().and_then(Cache::prefs).unwrap_or_default();
+    let prefs = wire_palette::saved_to_window_prefs(saved_prefs);
+    let palette_wire = PaletteWire::new(client.selected().map(str::to_owned));
+    let selected_slot = palette_wire.selected_slot();
     let state = WindowState {
         bots: client.bots(),
         selected: client.selected().map(str::to_owned),
@@ -184,6 +183,7 @@ fn show(
     let opening = gpui_kit::open_window(window_options(), cx, {
         let ask = ask.clone();
         let pref_saves = saves.clone();
+        let wire_commands = commands.clone();
         move |window, cx| {
             cx.new(|cx| {
                 let send = ask.clone();
@@ -195,7 +195,22 @@ fn show(
                     window,
                     cx,
                 );
-                wire(&mut view, &ask, sign_out, pref_saves, cx);
+                wire(&mut view, &ask, sign_out, cx);
+                let save_cb = Rc::new(move |prefs| {
+                    let _ = pref_saves.try_send(Save::Prefs(prefs));
+                });
+                wire_palette::wire_view(
+                    &mut view,
+                    wire_palette::WirePaletteSpec {
+                        initial: saved_prefs,
+                        selected: selected_slot,
+                        ask: &ask,
+                        commands: &wire_commands,
+                        on_save_prefs: save_cb,
+                    },
+                    window,
+                    cx,
+                );
                 view
             })
         }
@@ -225,6 +240,7 @@ fn show(
             saved,
             busy: false,
             unread: UnreadTracker::default(),
+            palette: palette_wire,
         });
         run(&shell, outputs, asked, signed_out, cx);
         Ok(handle)
@@ -254,16 +270,8 @@ fn wire(
     view: &mut BotWindow,
     ask: &Sender<Input>,
     sign_out: Sender<()>,
-    saves: Sender<Save>,
     cx: &mut Context<BotWindow>,
 ) {
-    view.set_on_prefs_change(Rc::new(move |prefs, _, _| {
-        let _ = saves.try_send(Save::Prefs(SavedPrefs {
-            sidebar_width: prefs.sidebar_width,
-            sidebar_compact: prefs.sidebar_compact,
-            details_width: prefs.details_width,
-        }));
-    }));
     let select = ask.clone();
     view.set_on_select(Rc::new(move |profile, _, _| {
         let _ = select.try_send(Input::Select(profile.to_owned()));
@@ -455,6 +463,8 @@ impl Shell {
                 wire_chrome::present_chrome(&self.client, &mut self.unread, &rows, view, cx);
             });
         });
+        self.palette
+            .sync(&self.client, &bots, &view, self.window, cx);
         let roster = self.client.saved_roster();
         if (was_busy && !self.busy) || roster != self.saved {
             self.saved = roster;

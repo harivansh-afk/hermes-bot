@@ -27,9 +27,16 @@ pub(crate) enum Icon {
     Sparkle,
     Expand,
     ChevronDown,
+    Gear,
+    Bell,
+    Info,
+    Keyboard,
+    Chat,
+    SunMoon,
+    SignOut,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 23] = [
+const ICONS: [(Icon, &str, &[u8]); 30] = [
     (
         Icon::Plus,
         "icons/plus.svg",
@@ -144,6 +151,41 @@ const ICONS: [(Icon, &str, &[u8]); 23] = [
         Icon::ChevronDown,
         "icons/chevron-down.svg",
         include_bytes!("../assets/icons/chevron-down.svg"),
+    ),
+    (
+        Icon::Gear,
+        "icons/gear.svg",
+        include_bytes!("../assets/icons/gear.svg"),
+    ),
+    (
+        Icon::Bell,
+        "icons/bell.svg",
+        include_bytes!("../assets/icons/bell.svg"),
+    ),
+    (
+        Icon::Info,
+        "icons/info.svg",
+        include_bytes!("../assets/icons/info.svg"),
+    ),
+    (
+        Icon::Keyboard,
+        "icons/keyboard.svg",
+        include_bytes!("../assets/icons/keyboard.svg"),
+    ),
+    (
+        Icon::Chat,
+        "icons/chat.svg",
+        include_bytes!("../assets/icons/chat.svg"),
+    ),
+    (
+        Icon::SunMoon,
+        "icons/sun-moon.svg",
+        include_bytes!("../assets/icons/sun-moon.svg"),
+    ),
+    (
+        Icon::SignOut,
+        "icons/sign-out.svg",
+        include_bytes!("../assets/icons/sign-out.svg"),
     ),
 ];
 

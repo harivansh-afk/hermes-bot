@@ -35,6 +35,7 @@ pub enum Input {
     Closed,
     Refused,
     Tick,
+    Reconnect,
     Send {
         call: Call,
     },
@@ -121,6 +122,7 @@ impl Connection {
             Input::Closed => self.on_closed(now_millis, random),
             Input::Refused => self.wait_to_retry(ConnState::Refused, now_millis, random),
             Input::Tick => self.on_tick(now_millis, random),
+            Input::Reconnect => self.on_reconnect(),
             Input::Send { call } => self.on_send(call),
             Input::ReplyServerRequest { id, outcome } => self.on_reply_server_request(&id, outcome),
         }
@@ -303,11 +305,27 @@ impl Connection {
         self.wait_to_retry(ConnState::Backoff, now_millis, random)
     }
 
-    fn wait_to_retry(&mut self, waiting: ConnState, now_millis: u64, random: f64) -> Vec<Output> {
+    fn on_reconnect(&mut self) -> Vec<Output> {
+        if self.state == ConnState::Connecting {
+            return Vec::new();
+        }
         let mut out = Vec::new();
+        if matches!(self.state, ConnState::Handshaking | ConnState::Ready) {
+            out.push(Output::Close);
+        }
         self.pending_internal.clear();
         self.handshake_sent = false;
         self.heartbeat_enabled = false;
+        self.fail_pending_calls(&mut out);
+        self.backoff_attempt = 0;
+        self.retry_at_millis = None;
+        self.state = ConnState::Connecting;
+        out.push(Output::State(ConnState::Connecting));
+        out.push(Output::Open);
+        out
+    }
+
+    fn fail_pending_calls(&mut self, out: &mut Vec<Output>) {
         let mut pending: Vec<CallId> = std::mem::take(&mut self.pending_calls)
             .into_values()
             .map(|(call_id, _)| call_id)
@@ -319,6 +337,14 @@ impl Connection {
                 reply: Err(closed_error("connection closed")),
             });
         }
+    }
+
+    fn wait_to_retry(&mut self, waiting: ConnState, now_millis: u64, random: f64) -> Vec<Output> {
+        let mut out = Vec::new();
+        self.pending_internal.clear();
+        self.handshake_sent = false;
+        self.heartbeat_enabled = false;
+        self.fail_pending_calls(&mut out);
         let millis = backoff_millis(self.backoff_attempt, random);
         self.backoff_attempt = self.backoff_attempt.saturating_add(1);
         self.retry_at_millis = Some(now_millis.saturating_add(millis));
@@ -990,6 +1016,28 @@ mod tests {
         assert_eq!(
             conn.step(Input::Tick, *millis, 0.5),
             [Output::State(ConnState::Connecting), Output::Open]
+        );
+    }
+
+    #[test]
+    fn reconnect_cancels_backoff_and_reopens_live_socket() {
+        let mut conn = Connection::new();
+        assert!(conn.step(Input::Reconnect, 0, 0.5).is_empty());
+        conn.step(Input::Closed, 0, 0.5);
+        assert_eq!(conn.state(), ConnState::Backoff);
+        assert_eq!(
+            conn.step(Input::Reconnect, 5, 0.5),
+            [Output::State(ConnState::Connecting), Output::Open]
+        );
+        assert_eq!(conn.state(), ConnState::Connecting);
+        conn.step(Input::Opened, 10, 0.5);
+        assert_eq!(
+            conn.step(Input::Reconnect, 15, 0.5),
+            [
+                Output::Close,
+                Output::State(ConnState::Connecting),
+                Output::Open
+            ]
         );
     }
 }

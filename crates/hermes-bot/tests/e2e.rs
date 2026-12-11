@@ -282,7 +282,7 @@ fn main() {
     });
     cx.update_window(handle, |_, window, _| {
         assert_eq!(counts(window), (2, 2));
-        assert_eq!(window.find_all("transcript-tools").len(), 1);
+        assert!(window.find_all("transcript-tools").is_empty());
     })
     .expect("window is open");
 
