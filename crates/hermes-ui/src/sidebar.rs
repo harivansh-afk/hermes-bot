@@ -44,6 +44,7 @@ pub struct BotLook {
     pub shape: String,
     pub desktop_shape: String,
     pub color: String,
+    pub extras: Vec<String>,
 }
 
 impl From<Look> for BotLook {
@@ -52,6 +53,7 @@ impl From<Look> for BotLook {
             shape: look.shape.as_str().to_owned(),
             desktop_shape: look.nearest_desktop_shape().to_owned(),
             color: look.color.as_str().to_owned(),
+            extras: look.extras.names().into_iter().map(str::to_owned).collect(),
         }
     }
 }

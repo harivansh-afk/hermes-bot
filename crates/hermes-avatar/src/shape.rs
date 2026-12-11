@@ -1,6 +1,7 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::OnceLock;
 
+use crate::parts::Mounts;
 use crate::types::{Cubic, Outline, Shape, Vec2};
 
 pub(crate) const BODY_SIZE: f32 = 0.66;
@@ -27,8 +28,10 @@ pub(crate) struct Character {
 #[derive(Debug)]
 pub(crate) struct ShapeSpec {
     pub(crate) outline: Outline,
+    pub(crate) ring: Vec<Vec2>,
     pub(crate) size: f32,
     pub(crate) character: Character,
+    pub(crate) mounts: Mounts,
 }
 
 pub(crate) fn shape_spec(shape: Shape) -> &'static ShapeSpec {
@@ -42,6 +45,8 @@ fn build(shape: Shape) -> ShapeSpec {
     let (ring, size) = normalize(&ring);
     ShapeSpec {
         outline: catmull_rom_closed(&ring),
+        mounts: Mounts::of(&ring),
+        ring,
         size,
         character,
     }

@@ -10,12 +10,12 @@ use gpui_kit::{
     },
     *,
 };
-use hermes_avatar::{AvatarRig, Color, Look, Poke, Shape, State};
+use hermes_avatar::{AvatarRig, Color, Extras, Look, Poke, Shape, State};
 use hermes_core::Creation;
 
 use crate::avatar::Avatar;
 use crate::avatar_editor::{
-    DialogButton, LookDialog, PickColorHandler, PickShapeHandler, look_dialog,
+    DialogButton, LookDialog, PickColorHandler, PickExtrasHandler, PickShapeHandler, look_dialog,
 };
 use crate::form::{card_error, field_editor_style, text_field};
 use crate::sidebar::{BotLook, ClickHandler};
@@ -165,6 +165,11 @@ impl NewBot {
         self.sync_preview(Poke::Nod, cx);
     }
 
+    fn pick_extras(&mut self, extras: Extras, cx: &mut Context<Self>) {
+        self.look.extras = extras;
+        self.sync_preview(Poke::Nod, cx);
+    }
+
     fn sync_preview(&mut self, poke: Poke, cx: &mut Context<Self>) {
         {
             let mut rig = self.rig.borrow_mut();
@@ -246,6 +251,10 @@ impl Render for NewBot {
             let entity = entity.clone();
             move |color, _, cx| entity.update(cx, |this, cx| this.pick_color(color, cx))
         });
+        let on_extras: PickExtrasHandler = Rc::new({
+            let entity = entity.clone();
+            move |extras, _, cx| entity.update(cx, |this, cx| this.pick_extras(extras, cx))
+        });
         let on_poke: ClickHandler = Rc::new(move |_, cx| {
             entity.update(cx, |this, cx| this.sync_preview(Poke::Spin, cx));
         });
@@ -262,6 +271,7 @@ impl Render for NewBot {
             on_reset: None,
             on_shape,
             on_color,
+            on_extras,
             on_close: self.on_close.clone(),
             buttons: [
                 DialogButton {

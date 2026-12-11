@@ -3,9 +3,13 @@ use std::f32::consts::PI;
 use crate::motion::{
     BLINK_SECS, MotionFrame, PokeDelta, is_static, next_event_in, sample_motion, sample_poke,
 };
+use crate::path::{contains, controls, mapped};
+use crate::shades;
 use crate::shape::{ShapeSpec, shape_spec};
 use crate::spring::{CriticallyDampedSpring, GazeTracker, normalize_pointer_offset};
-use crate::types::{BLEED, Cubic, Eye, EyeExpression, Identity, Outline, Poke, Pose, State, Vec2};
+use crate::types::{
+    BLEED, Extras, Eye, EyeExpression, Identity, Outline, Poke, Pose, Shades, State, Vec2,
+};
 
 pub const MAX_PITCH_DEG: f32 = 19.0;
 pub const MAX_YAW_DEG: f32 = 26.0;
@@ -31,6 +35,16 @@ const PERSPECTIVE_FOCAL: f32 = 3.15;
 const JACOBIAN_STEP: f32 = 1e-3;
 const SAD_TILT_RAD: f32 = 28.0 * PI / 180.0;
 const SWAP_SECS: f32 = 2.0 * BLINK_SECS;
+const WINGS_FIT: (f32, f32) = (0.82, 0.02);
+const HORNS_FIT: (f32, f32) = (0.88, 0.05);
+const SHADES_PULL: f32 = 0.3;
+const SHADES_LID_SQUASH: f32 = 0.88;
+const SHADES_GROW: f32 = 0.15;
+const SHADES_OPEN: (f32, f32) = (0.1, 1.2);
+const SHADES_FIT_MARGIN: f32 = 1.05;
+const SHADES_MIN_FIT: f32 = 0.4;
+const SHADES_FIT_STEPS: usize = 6;
+const GLINT_MIN_OPEN: f32 = 0.7;
 
 pub fn pose(identity: Identity, state: State, t: f32) -> Pose {
     pose_with_poke(identity, state, t, None, None)
@@ -323,8 +337,17 @@ fn apply_poke(frame: &mut MotionFrame, delta: PokeDelta) {
 fn build_pose(identity: Identity, frame: &MotionFrame, pointer: Vec2) -> Pose {
     let spec = shape_spec(identity.shape);
     let character = spec.character;
+    let extras = identity.extras;
     let rest = 1.0 - frame.face.clamp(0.0, 1.0);
+    let (fit, drop) = match (extras.wings, extras.horns) {
+        (true, _) => WINGS_FIT,
+        (false, true) => HORNS_FIT,
+        (false, false) => (1.0, 0.0),
+    };
     let posed = MotionFrame {
+        sx: frame.sx * fit,
+        sy: frame.sy * fit,
+        ty: frame.ty + drop,
         roll: frame.roll - character.rest_roll_deg.to_radians() * rest,
         yaw_deg: (frame.yaw_deg + REST_YAW_DEG * rest + pointer.x * MAX_YAW_DEG)
             .clamp(-MAX_YAW_DEG, MAX_YAW_DEG),
@@ -338,13 +361,34 @@ fn build_pose(identity: Identity, frame: &MotionFrame, pointer: Vec2) -> Pose {
         (character.rest_look.y * rest + frame.gaze_y + pointer.y * MAX_EYE_SHIFT_Y / spec.size)
             .clamp(-LOOK_LIMIT, LOOK_LIMIT),
     );
+    let face = Face::new(spec, &posed, look, rest);
     Pose {
-        body: transform_outline(&spec.outline, &posed),
-        eyes: build_eyes(spec, &posed, look, rest),
+        body: mapped(&spec.outline, |p| transform_point(p, &posed)),
+        parts: build_parts(spec, extras, &posed, frame.ty),
+        eyes: build_eyes(&face, &posed),
+        shades: extras.shades.then(|| build_shades(spec, &face, &posed)),
         color: identity.color,
+        texture: extras.texture,
         pitch_deg: posed.pitch_deg,
         yaw_deg: posed.yaw_deg,
     }
+}
+
+fn build_parts(spec: &ShapeSpec, extras: Extras, posed: &MotionFrame, lift: f32) -> Vec<Outline> {
+    let wings = extras
+        .wings
+        .then(|| spec.mounts.wings(posed.roll, lift))
+        .into_iter()
+        .flatten();
+    let horns = extras
+        .horns
+        .then(|| spec.mounts.horns())
+        .into_iter()
+        .flatten();
+    wings
+        .chain(horns)
+        .map(|part| mapped(&part, |p| project(p, posed)))
+        .collect()
 }
 
 fn project(p: Vec2, frame: &MotionFrame) -> Vec2 {
@@ -368,26 +412,6 @@ fn transform_point(p: Vec2, frame: &MotionFrame) -> Vec2 {
     Vec2::new(q.x.clamp(0.0, 1.0), q.y.clamp(0.0, 1.0))
 }
 
-fn transform_outline(outline: &Outline, frame: &MotionFrame) -> Outline {
-    let start = transform_point(outline.start, frame);
-    let last_idx = outline.segments.len().saturating_sub(1);
-    let segments = outline
-        .segments
-        .iter()
-        .enumerate()
-        .map(|(idx, seg)| Cubic {
-            c1: transform_point(seg.c1, frame),
-            c2: transform_point(seg.c2, frame),
-            to: if idx == last_idx {
-                start
-            } else {
-                transform_point(seg.to, frame)
-            },
-        })
-        .collect();
-    Outline { start, segments }
-}
-
 fn expression_tuning(expression: EyeExpression) -> ([f32; 2], [f32; 2], [f32; 2]) {
     match expression {
         EyeExpression::Neutral => ([1.0, 1.0], [1.0, 1.0], [0.0, 0.0]),
@@ -401,25 +425,41 @@ fn expression_tuning(expression: EyeExpression) -> ([f32; 2], [f32; 2], [f32; 2]
     }
 }
 
-fn build_eyes(spec: &ShapeSpec, frame: &MotionFrame, look: Vec2, rest: f32) -> [Eye; 2] {
-    let size = spec.size;
-    let character = spec.character;
-    let twist = (character.rest_roll_deg - character.eye_roll_deg).to_radians() * rest;
-    let slant = REST_SLANT * rest + twist;
+struct Face {
+    mid: Vec2,
+    twist: f32,
+    slant: f32,
+    scale: f32,
+    half_gap: f32,
+}
+
+impl Face {
+    fn new(spec: &ShapeSpec, frame: &MotionFrame, look: Vec2, rest: f32) -> Self {
+        let character = spec.character;
+        let twist = (character.rest_roll_deg - character.eye_roll_deg).to_radians() * rest;
+        let spread = 1.0 + EYE_GAP_SPREAD * (frame.eye_rx_scale - 1.0).max(0.0);
+        Self {
+            mid: CENTER + ((character.eye_center + look) * spec.size).rotate(twist),
+            twist,
+            slant: REST_SLANT * rest + twist,
+            scale: character.eye_size * spec.size,
+            half_gap: EYE_HALF_GAP * spread,
+        }
+    }
+}
+
+fn build_eyes(face: &Face, frame: &MotionFrame) -> [Eye; 2] {
     let (rx_mult, ry_mult, tilts) = expression_tuning(frame.expression);
-    let spread = 1.0 + EYE_GAP_SPREAD * (frame.eye_rx_scale - 1.0).max(0.0);
-    let half_gap = EYE_HALF_GAP * character.eye_size * spread * size;
-    let mid = CENTER + ((character.eye_center + look) * size).rotate(twist);
-    let base_rx = EYE_RX * character.eye_size * size * frame.eye_rx_scale;
-    let base_ry = EYE_RY * character.eye_size * size * frame.eye_ry_scale;
+    let base_rx = EYE_RX * face.scale * frame.eye_rx_scale;
+    let base_ry = EYE_RY * face.scale * frame.eye_ry_scale;
     [0, 1].map(|i| {
         let side = if i == 0 { -1.0 } else { 1.0 };
-        let local = mid + Vec2::new(side * half_gap, 0.0).rotate(twist);
+        let local = face.mid + Vec2::new(side * face.half_gap * face.scale, 0.0).rotate(face.twist);
         let (center, rx, ry, tilt) = project_eye(
             local,
             base_rx * rx_mult[i],
             base_ry * ry_mult[i],
-            slant,
+            face.slant,
             frame,
         );
         Eye {
@@ -431,6 +471,37 @@ fn build_eyes(spec: &ShapeSpec, frame: &MotionFrame, look: Vec2, rest: f32) -> [
             tilt: tilt + tilts[i],
         }
     })
+}
+
+fn build_shades(spec: &ShapeSpec, face: &Face, frame: &MotionFrame) -> Shades {
+    let (_, ry_mult, _) = expression_tuning(frame.expression);
+    let lid = frame.lid.clamp(0.0, 1.0);
+    let open = (0.5
+        * (ry_mult[0] + ry_mult[1])
+        * (1.0 - SHADES_LID_SQUASH * lid)
+        * (1.0 + SHADES_GROW * (frame.eye_ry_scale - 1.0)))
+        .clamp(SHADES_OPEN.0, SHADES_OPEN.1);
+    let lenses = shades::lenses(face.half_gap, open);
+    let origin = face.mid.lerp(CENTER, SHADES_PULL);
+    let local = |p: Vec2, fit: f32| origin + (p * (face.scale * fit)).rotate(face.twist);
+    let fits = |fit: f32| {
+        controls(&lenses).all(|p| contains(&spec.ring, local(p, fit * SHADES_FIT_MARGIN)))
+    };
+    let fit = if fits(1.0) {
+        1.0
+    } else {
+        (0..SHADES_FIT_STEPS)
+            .fold((SHADES_MIN_FIT, 1.0), |(lo, hi), _| {
+                let mid = 0.5 * (lo + hi);
+                if fits(mid) { (mid, hi) } else { (lo, mid) }
+            })
+            .0
+    };
+    let put = |outline: &Outline| mapped(outline, |p| project(local(p, fit), frame));
+    Shades {
+        lenses: put(&lenses),
+        glint: (open >= GLINT_MIN_OPEN).then(|| put(&shades::glint(face.half_gap))),
+    }
 }
 
 fn project_eye(
@@ -461,7 +532,8 @@ mod tests {
     use crate::motion::{IDLE_CYCLE_MIN, IDLE_CYCLE_SPAN};
     use crate::shape::signed_area;
     use crate::spring::{CriticallyDampedSpring, GAZE_EASE_SECS};
-    use crate::types::{Color, Look, Shape, Theme};
+    use crate::texture::marks;
+    use crate::types::{Color, Extras, Look, Shape, Texture, Theme};
 
     const SAMPLE_RATE_HZ: usize = 60;
     const DURATION_SECS: usize = 10;
@@ -721,6 +793,7 @@ mod tests {
     #[test]
     fn attending_turns_upright_within_150_ms_with_centred_larger_eyes() {
         let id = Identity {
+            extras: Extras::default(),
             shape: Shape::Clover,
             color: Color::Magenta,
             seed: 5,
@@ -823,6 +896,7 @@ mod tests {
     fn still_is_deterministic_and_open() {
         for &shape in &Shape::ALL {
             let id = Identity {
+                extras: Extras::default(),
                 shape,
                 color: Color::Blue,
                 seed: 42,
@@ -840,6 +914,7 @@ mod tests {
     #[test]
     fn all_states_finite_and_valid_over_60_seconds() {
         let id = Identity {
+            extras: Extras::default(),
             shape: Shape::Blob,
             color: Color::Cyan,
             seed: 0x0123_4567_89ab_cdef,
@@ -857,6 +932,7 @@ mod tests {
     fn all_shapes_states_and_times_are_closed_bounded_cw_and_hold_eyes() {
         for &shape in &Shape::ALL {
             let id = Identity {
+                extras: Extras::default(),
                 shape,
                 color: Color::Violet,
                 seed: 0x1234_5678_9abc_def0,
@@ -874,6 +950,129 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn dressed(shape: Shape, shades: bool, texture: Texture) -> Identity {
+        Identity {
+            shape,
+            color: Color::Violet,
+            extras: Extras {
+                shades,
+                wings: true,
+                horns: true,
+                texture,
+            },
+            seed: 0x51ed_270b,
+        }
+    }
+
+    #[test]
+    fn extras_round_trip_through_their_names_and_skip_unknown_ones() {
+        let all = Extras {
+            shades: true,
+            wings: true,
+            horns: true,
+            texture: Texture::Halftone,
+        };
+        assert_eq!(all.names(), ["shades", "wings", "horns", "halftone"]);
+        assert_eq!(Extras::from_names(all.names()), all);
+        assert!(Extras::default().names().is_empty());
+        assert_eq!(
+            Extras::from_names(["halo", "halftone", "wings"]),
+            Extras {
+                wings: true,
+                texture: Texture::Halftone,
+                ..Extras::default()
+            }
+        );
+        for texture in Texture::ALL {
+            assert_eq!(Texture::parse(texture.as_str()), Some(texture));
+        }
+    }
+
+    #[test]
+    fn parts_wind_with_the_body_and_shades_cut_a_hole_inside_it() {
+        for &shape in &Shape::PICKER {
+            let id = dressed(shape, true, Texture::Flat);
+            for &state in &State::ALL {
+                for step in 0..=(4 * SAMPLE_RATE_HZ) {
+                    let t = (step as f32) / (SAMPLE_RATE_HZ as f32);
+                    let cur = pose(id, state, t);
+                    let body = sample_outline_polygon(&cur.body, 6);
+                    assert_eq!(cur.parts.len(), 8, "{shape:?} {state:?} t={t}");
+                    for part in &cur.parts {
+                        assert_eq!(part.segments.last().unwrap().to, part.start);
+                        let area = signed_area(&sample_outline_polygon(part, 6));
+                        assert!(area > 0.0, "{shape:?} {state:?} t={t} part winding");
+                    }
+                    let shades = cur.shades.as_ref().expect("shades were asked for");
+                    let lenses = sample_outline_polygon(&shades.lenses, 6);
+                    assert!(
+                        signed_area(&lenses) < 0.0,
+                        "{shape:?} {state:?} hole winding"
+                    );
+                    assert!(
+                        lenses.iter().all(|&p| point_in_polygon(p, &body)),
+                        "{shape:?} {state:?} t={t} shades leave the body"
+                    );
+                    if let Some(glint) = &shades.glint {
+                        assert!(signed_area(&sample_outline_polygon(glint, 6)) > 0.0);
+                    }
+                }
+            }
+        }
+        let plain = still(Identity::from_name("plain"));
+        assert!(plain.parts.is_empty() && plain.shades.is_none());
+        assert_eq!(plain.texture, Texture::Flat);
+    }
+
+    #[test]
+    fn marks_stay_on_the_body_off_the_face_and_thicken_toward_the_lower_right() {
+        let cell = 1.0 / 26.0;
+        let area = |m: &crate::texture::Mark| (m.max.x - m.min.x) * (m.max.y - m.min.y);
+        for texture in [Texture::Halftone] {
+            for &shape in &Shape::PICKER {
+                for shades in [false, true] {
+                    let cur = pose(dressed(shape, shades, texture), State::Working, 0.9);
+                    let body = sample_outline_polygon(&cur.body, 6);
+                    let lenses = cur
+                        .shades
+                        .as_ref()
+                        .map(|s| sample_outline_polygon(&s.lenses, 6));
+                    let found = marks(&cur, cell);
+                    assert!(!found.is_empty(), "{shape:?} {texture:?} has no marks");
+                    let (_, centre) = area_and_centroid(&body);
+                    let mut heavy = 0.0;
+                    let mut light = 0.0;
+                    for m in &found {
+                        let corners = [
+                            m.min,
+                            Vec2::new(m.max.x, m.min.y),
+                            m.max,
+                            Vec2::new(m.min.x, m.max.y),
+                        ];
+                        for p in corners {
+                            assert!(point_in_polygon(p, &body), "{shape:?} mark off the body");
+                            match &lenses {
+                                Some(hole) => assert!(!point_in_polygon(p, hole)),
+                                None => assert!(cur.eyes.iter().all(|eye| {
+                                    let d = (p - eye.center).rotate(-eye.tilt);
+                                    d.x.abs() > eye.rx || d.y.abs() > eye.ry
+                                })),
+                            }
+                        }
+                        let mid = (m.min + m.max) * 0.5 - centre;
+                        if mid.x + mid.y > 0.0 {
+                            heavy += area(m);
+                        } else {
+                            light += area(m);
+                        }
+                    }
+                    assert!(heavy > 2.0 * light, "{shape:?} {texture:?} {heavy} {light}");
+                }
+            }
+        }
+        assert!(marks(&still(Identity::from_name("plain")), cell).is_empty());
     }
 
     #[test]
@@ -899,6 +1098,7 @@ mod tests {
     #[test]
     fn gaze_is_bounded_tilts_body_shifts_eyes_and_eases_over_half_second() {
         let id = Identity {
+            extras: Extras::default(),
             shape: Shape::Square,
             color: Color::Blue,
             seed: 7,
@@ -918,6 +1118,7 @@ mod tests {
 
         for &shape in &Shape::ALL {
             let sid = Identity {
+                extras: Extras::default(),
                 shape,
                 color: Color::Orange,
                 seed: 19,
@@ -948,6 +1149,7 @@ mod tests {
         assert_eq!(Poke::Nod.duration(), 0.50);
 
         let id = Identity {
+            extras: Extras::default(),
             shape: Shape::Cloud,
             color: Color::Green,
             seed: 99,
@@ -981,6 +1183,7 @@ mod tests {
     #[test]
     fn idle_between_blinks_is_static_and_reports_wakeup() {
         let id = Identity {
+            extras: Extras::default(),
             shape: Shape::Heart,
             color: Color::Magenta,
             seed: 123,
@@ -1006,6 +1209,7 @@ mod tests {
     fn picker_shapes_rest_leaning_with_eyes_up_and_to_the_right() {
         for &shape in &Shape::PICKER {
             let id = Identity {
+                extras: Extras::default(),
                 shape,
                 color: Color::Lemon,
                 seed: 0,
@@ -1056,6 +1260,7 @@ mod tests {
     fn picker_eyes_stay_in_the_measured_band() {
         for &shape in &Shape::PICKER {
             let id = Identity {
+                extras: Extras::default(),
                 shape,
                 color: Color::Lemon,
                 seed: 0,
@@ -1094,6 +1299,7 @@ mod tests {
     fn picker_shapes_keep_a_solidity_floor() {
         for &shape in &Shape::PICKER {
             let id = Identity {
+                extras: Extras::default(),
                 shape,
                 color: Color::Lemon,
                 seed: 0,
@@ -1107,6 +1313,7 @@ mod tests {
     #[test]
     fn working_rocks_side_to_side_with_tall_open_eyes() {
         let id = Identity {
+            extras: Extras::default(),
             shape: Shape::Star,
             color: Color::Lemon,
             seed: 3,
@@ -1161,6 +1368,7 @@ mod tests {
     #[test]
     fn attending_eyes_follow_the_pointer_like_the_reference() {
         let id = Identity {
+            extras: Extras::default(),
             shape: Shape::Blob,
             color: Color::Black,
             seed: 9,

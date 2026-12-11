@@ -1,7 +1,11 @@
 mod motion;
+mod parts;
+mod path;
 mod pose;
+mod shades;
 mod shape;
 mod spring;
+mod texture;
 mod types;
 
 pub use pose::{
@@ -9,7 +13,8 @@ pub use pose::{
     pose_with_gaze, pose_with_poke, still,
 };
 pub use spring::{CriticallyDampedSpring, GAZE_EASE_SECS, SPRING_OMEGA};
+pub use texture::{Mark, marks};
 pub use types::{
-    BLEED, Color, ColorPalette, Cubic, Eye, EyeExpression, GRADIENT_ANGLE_DEG, Identity, Look,
-    Outline, Poke, Pose, Shape, State, Theme, Vec2,
+    BLEED, Color, ColorPalette, Cubic, Extras, Eye, EyeExpression, GRADIENT_ANGLE_DEG, Identity,
+    Look, Outline, Poke, Pose, Shades, Shape, State, Texture, Theme, Vec2,
 };

@@ -1005,14 +1005,21 @@ fn look_and_sidebar_state_persist_with_cas_mirror_and_conflict_retry() {
             shape: "star".to_owned(),
             desktop_shape: "hexagon".to_owned(),
             color: "blue".to_owned(),
+            extras: vec!["shades".to_owned(), "wings".to_owned()],
         },
         NOW,
     ));
     let sent_meta = &look_call.call.params()["ui_meta"];
     assert_eq!(sent_meta["hermes-bot"]["shape"], json!("star"));
+    assert_eq!(
+        sent_meta["hermes-bot"]["extras"],
+        json!(["shades", "wings"])
+    );
     assert_eq!(sent_meta["hermes-bots"]["shape"], json!("hexagon"));
     assert_eq!(sent_meta["hermes-bots"]["screenAutoOpen"], json!(true));
+    assert!(sent_meta["hermes-bots"].get("extras").is_none());
     ok(&mut client, &look_call, Reply::ProfilesConfigure(ok_cfg));
+    assert_eq!(client.bots()[0].look_extras, ["shades", "wings"]);
 
     let pin_call = one(client.step(
         Input::PinBot {

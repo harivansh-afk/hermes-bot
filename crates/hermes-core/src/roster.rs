@@ -27,6 +27,8 @@ pub struct SavedBot {
     #[serde(default)]
     pub look_color: String,
     #[serde(default)]
+    pub look_extras: Vec<String>,
+    #[serde(default)]
     pub pinned: Option<bool>,
     #[serde(default)]
     pub pin_order: Option<u64>,
@@ -54,6 +56,7 @@ pub struct BotSummary {
     pub is_default: bool,
     pub look_shape: String,
     pub look_color: String,
+    pub look_extras: Vec<String>,
     pub hidden: bool,
 }
 

@@ -24,6 +24,7 @@ fn roster() -> SavedRoster {
             model: "fake-model".to_owned(),
             look_shape: "star".to_owned(),
             look_color: "blue".to_owned(),
+            look_extras: Vec::new(),
             pinned: Some(true),
             pin_order: Some(0),
             section_id: Some("sec-1".to_owned()),

@@ -2,7 +2,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use hermes_avatar::{AvatarRig, Color, Identity, Look, Poke, Pose, Shape, Theme, Vec2, still};
+use hermes_avatar::{
+    AvatarRig, Color, Extras, Identity, Look, Poke, Pose, Shape, Theme, Vec2, still,
+};
 use hermes_core::BotSummary;
 
 use crate::avatar::Avatar;
@@ -13,6 +15,7 @@ use crate::tokens::{self, Appearance, Palette};
 
 pub(crate) type PickShapeHandler = Rc<dyn Fn(Shape, &mut Window, &mut App)>;
 pub(crate) type PickColorHandler = Rc<dyn Fn(Color, &mut Window, &mut App)>;
+pub(crate) type PickExtrasHandler = Rc<dyn Fn(Extras, &mut Window, &mut App)>;
 
 const SHAPE_ROWS: [std::ops::Range<usize>; 3] = [0..5, 5..10, 10..13];
 const COLOR_ROWS: [std::ops::Range<usize>; 2] = [0..6, 6..12];
@@ -22,7 +25,12 @@ pub(crate) fn bot_look(bot: &BotSummary) -> Look {
     let fallback = Look::from_id(&bot.profile);
     let shape = Shape::parse(&bot.look_shape).unwrap_or(fallback.shape);
     let color = Color::parse(&bot.look_color).unwrap_or(fallback.color);
-    Look { shape, color }
+    let extras = Extras::from_names(bot.look_extras.iter().map(String::as_str));
+    Look {
+        shape,
+        color,
+        extras,
+    }
 }
 
 pub(crate) fn bot_identity(bot: &BotSummary) -> Identity {
@@ -94,6 +102,7 @@ pub(crate) fn shape_picker_grid(
             let pose = still(Identity {
                 shape,
                 color: selected.color,
+                extras: Extras::default(),
                 seed: 0,
             });
             div()
@@ -190,6 +199,58 @@ pub(crate) fn color_picker_grid(
         .test_support()
 }
 
+pub(crate) fn extras_picker_row(
+    id_prefix: &'static str,
+    selected: Extras,
+    palette: Palette,
+    on_pick: PickExtrasHandler,
+) -> impl IntoElement {
+    let chips = Extras::NAMES.iter().map(|&name| {
+        let active = selected.has(name);
+        let next = selected.toggled(name);
+        let on_pick = on_pick.clone();
+        let (fill, ink) = if active {
+            (rgb(palette.bg_primary), rgb(palette.text_inverted))
+        } else {
+            (rgba(palette.bg_secondary), rgb(palette.text_primary))
+        };
+        div()
+            .id(SharedString::from(format!("{id_prefix}-extra-{name}")))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(name)
+            .aria_selected(active)
+            .h(px(tokens::EXTRA_CHIP_HEIGHT))
+            .px(px(tokens::EXTRA_CHIP_PAD_X))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .bg(fill)
+            .text_color(ink)
+            .text_size(px(tokens::FONT_SIZE_SM))
+            .line_height(px(tokens::LINE_HEIGHT_BASE))
+            .when(!active, |d| {
+                d.hover(|s| s.bg(rgba(palette.bg_secondary_hover)))
+            })
+            .on_click(move |_, window, cx| on_pick(next, window, cx))
+            .child(SharedString::from(format!(
+                "{}{}",
+                name[..1].to_uppercase(),
+                &name[1..]
+            )))
+    });
+    div()
+        .id(SharedString::from(format!("{id_prefix}-extras")))
+        .test_support()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .justify_center()
+        .gap(px(tokens::EXTRA_CHIP_GAP))
+        .children(chips)
+}
+
 pub(crate) struct DialogButton {
     pub id: &'static str,
     pub label: &'static str,
@@ -274,6 +335,7 @@ pub(crate) struct LookDialog {
     pub on_reset: Option<ClickHandler>,
     pub on_shape: PickShapeHandler,
     pub on_color: PickColorHandler,
+    pub on_extras: PickExtrasHandler,
     pub on_close: ClickHandler,
     pub buttons: [DialogButton; 2],
     pub scale: f32,
@@ -293,6 +355,7 @@ pub(crate) fn look_dialog(spec: LookDialog) -> impl IntoElement {
         on_reset,
         on_shape,
         on_color,
+        on_extras,
         on_close,
         buttons,
         scale,
@@ -388,6 +451,11 @@ pub(crate) fn look_dialog(spec: LookDialog) -> impl IntoElement {
                 .child(color_picker_grid(
                     id, look.color, appearance, palette, on_color,
                 )),
+        )
+        .child(
+            div()
+                .mt(px(tokens::DIALOG_EXTRAS_GAP))
+                .child(extras_picker_row(id, look.extras, palette, on_extras)),
         )
         .when_some(error, |d, error| {
             d.child(div().w_full().mt(px(tokens::DIALOG_FIELD_GAP)).child(error))
@@ -501,6 +569,11 @@ impl AvatarEditor {
         self.sync_look(Poke::Nod, cx);
     }
 
+    fn pick_extras(&mut self, extras: Extras, cx: &mut Context<Self>) {
+        self.selected.extras = extras;
+        self.sync_look(Poke::Nod, cx);
+    }
+
     fn reset_look(&mut self, cx: &mut Context<Self>) {
         self.selected = Look::from_id(&self.profile);
         self.sync_look(Poke::Bounce, cx);
@@ -562,6 +635,10 @@ impl Render for AvatarEditor {
             let entity = entity.clone();
             move |color, _, cx| entity.update(cx, |this, cx| this.pick_color(color, cx))
         });
+        let on_extras: PickExtrasHandler = Rc::new({
+            let entity = entity.clone();
+            move |extras, _, cx| entity.update(cx, |this, cx| this.pick_extras(extras, cx))
+        });
 
         look_dialog(LookDialog {
             id: "avatar-editor",
@@ -575,6 +652,7 @@ impl Render for AvatarEditor {
             on_reset: Some(act(|this, _, cx| this.reset_look(cx))),
             on_shape,
             on_color,
+            on_extras,
             on_close: self.on_close.clone(),
             buttons: [
                 DialogButton {

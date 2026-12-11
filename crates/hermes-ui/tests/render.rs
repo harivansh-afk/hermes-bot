@@ -10,7 +10,7 @@ use gpui_kit::{
     test::{TestQueryExt as _, TestWindowExt as _},
     *,
 };
-use hermes_avatar::{Color, Identity, Look, Shape, State, pose, still};
+use hermes_avatar::{Color, Extras, Identity, Look, Shape, State, pose, still};
 use hermes_core::{
     Activity, ActivityLine, Attachment, Attention, BotSummary, ChatSummary, Creation, Link,
     McpServer, McpStatus, ModelChoice, ReactionTarget, Routine, RoutineState, Row, Session,
@@ -52,6 +52,7 @@ impl Render for AvatarSheet {
         let state_rows = State::ALL.iter().map(|&state| {
             let cells = Shape::ALL.iter().enumerate().map(|(col, &shape)| {
                 let id = Identity {
+                    extras: Extras::default(),
                     shape,
                     color: Color::ALL[col % Color::ALL.len()],
                     seed: (col as u64).wrapping_mul(131) ^ 0x517c_c1b7_2722_0a95,
@@ -63,6 +64,7 @@ impl Render for AvatarSheet {
 
         let hero_cells = Shape::DEFAULT_POOL.iter().enumerate().map(|(i, &shape)| {
             let id = Identity {
+                extras: Extras::default(),
                 shape,
                 color: Color::DEFAULT_POOL[i % Color::DEFAULT_POOL.len()],
                 seed: i as u64,
@@ -289,6 +291,7 @@ fn make_bot(
         is_default,
         look_shape: String::new(),
         look_color: String::new(),
+        look_extras: Vec::new(),
         hidden: false,
     }
 }
@@ -415,6 +418,7 @@ fn render_avatars(cx: &mut HeadlessAppContext) {
 
     let hero_y = PAD + grid_h + SECTION_GAP;
     let hero_id = Identity {
+        extras: Extras::default(),
         shape: Shape::DEFAULT_POOL[0],
         color: Color::DEFAULT_POOL[0],
         seed: 0,
@@ -1912,6 +1916,7 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
             is_default: false,
             look_shape: String::new(),
             look_color: String::new(),
+            look_extras: Vec::new(),
             hidden: false,
         },
         BotSummary {
@@ -1929,6 +1934,7 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
             is_default: false,
             look_shape: String::new(),
             look_color: String::new(),
+            look_extras: Vec::new(),
             hidden: false,
         },
         BotSummary {
@@ -1946,6 +1952,7 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
             is_default: false,
             look_shape: String::new(),
             look_color: String::new(),
+            look_extras: Vec::new(),
             hidden: false,
         },
     ];
@@ -3632,14 +3639,14 @@ fn assert_new_bot_dialog(
         assert_eq!(window.find("new-bot").role(), Some(Role::Dialog));
         let card = window.find("new-bot-card").bounds();
         assert_eq!(card.size.width, px(440.0));
-        assert!((f32::from(card.size.height) - 576.0).abs() <= 1.0);
+        assert!((f32::from(card.size.height) - 624.0).abs() <= 1.0);
         assert_look_grids(window, "new-bot", 0.0);
         assert_offset(card, window, "new-bot-name", (16.0, 180.0), (408.0, 36.0));
         let create = window.find("new-bot-create").bounds();
         let cancel = window.find("new-bot-cancel").bounds();
         assert_near(card.right() - create.right(), 12.0, "create right inset");
         assert_near(create.origin.x - cancel.right(), 8.0, "button gap");
-        assert_near(create.origin.y - card.origin.y, 532.0, "create y");
+        assert_near(create.origin.y - card.origin.y, 580.0, "create y");
         assert_eq!(create.size.height, px(32.0));
         assert_eq!(cancel.size.height, px(32.0));
         assert!(window.try_find("new-bot-description").is_none());
@@ -5444,6 +5451,7 @@ fn sample_sidebar_v2_bots() -> Vec<BotSummary> {
             is_default: true,
             look_shape: "heart".to_owned(),
             look_color: "cyan".to_owned(),
+            look_extras: Vec::new(),
             hidden: false,
         },
         BotSummary {
@@ -5461,6 +5469,7 @@ fn sample_sidebar_v2_bots() -> Vec<BotSummary> {
             is_default: false,
             look_shape: "star".to_owned(),
             look_color: "violet".to_owned(),
+            look_extras: Vec::new(),
             hidden: false,
         },
         BotSummary {
@@ -5478,6 +5487,7 @@ fn sample_sidebar_v2_bots() -> Vec<BotSummary> {
             is_default: false,
             look_shape: "cloud".to_owned(),
             look_color: "blue".to_owned(),
+            look_extras: Vec::new(),
             hidden: true,
         },
     ]
@@ -6297,6 +6307,10 @@ fn assert_sidebar_v2_context_menus_and_dialogs(cx: &mut HeadlessAppContext) {
     drive(cx, handle, |window, cx| {
         window.click("avatar-editor-shape-heart", cx);
         window.click("avatar-editor-color-violet", cx);
+        window.click("avatar-editor-extra-shades", cx);
+        window.click("avatar-editor-extra-wings", cx);
+        window.click("avatar-editor-extra-wings", cx);
+        window.click("avatar-editor-extra-halftone", cx);
         window.click("avatar-editor-save", cx);
     });
     assert_eq!(
@@ -6307,6 +6321,7 @@ fn assert_sidebar_v2_context_menus_and_dialogs(cx: &mut HeadlessAppContext) {
                 shape: "heart".to_owned(),
                 desktop_shape: "drop".to_owned(),
                 color: "violet".to_owned(),
+                extras: vec!["shades".to_owned(), "halftone".to_owned()],
             }
         )]
     );
@@ -6350,6 +6365,7 @@ fn assert_sidebar_v2_context_menus_and_dialogs(cx: &mut HeadlessAppContext) {
                 shape: "hex".to_owned(),
                 desktop_shape: "hexagon".to_owned(),
                 color: "green".to_owned(),
+                extras: Vec::new(),
             }
         )]
     );

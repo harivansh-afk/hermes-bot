@@ -108,6 +108,7 @@ pub enum Input {
         shape: String,
         desktop_shape: String,
         color: String,
+        extras: Vec<String>,
     },
     PinBot {
         profile: String,
@@ -557,12 +558,14 @@ impl Client {
                 shape,
                 desktop_shape,
                 color,
+                extras,
             } => self.patch_bot_meta(
                 &profile,
                 BotMetaPatch::Look {
                     shape,
                     desktop_shape,
                     color,
+                    extras,
                 },
             ),
             Input::PinBot { profile, pin_order } => {
@@ -2678,6 +2681,7 @@ impl Bot {
         bot.unread = saved.unread;
         bot.meta.shape = saved.look_shape;
         bot.meta.color = saved.look_color;
+        bot.meta.extras = saved.look_extras;
         bot.meta.pinned = saved.pinned;
         bot.meta.pin_order = saved.pin_order;
         bot.meta.section_id = saved.section_id;
@@ -2698,6 +2702,7 @@ impl Bot {
             model: self.model.clone(),
             look_shape: self.meta.shape.clone(),
             look_color: self.meta.color.clone(),
+            look_extras: self.meta.extras.clone(),
             pinned: self.meta.pinned,
             pin_order: self.meta.pin_order,
             section_id: self.meta.section_id.clone(),
@@ -2772,6 +2777,7 @@ impl Bot {
             is_default: self.is_default,
             look_shape: self.meta.shape.clone(),
             look_color: self.meta.color.clone(),
+            look_extras: self.meta.extras.clone(),
             hidden: self.meta.hidden,
         }
     }
