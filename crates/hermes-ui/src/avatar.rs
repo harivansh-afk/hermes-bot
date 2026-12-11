@@ -315,7 +315,7 @@ fn small_face_shift(pose: &Pose, unit_px: f32) -> Vec2 {
 fn add_eye_hole(builder: &mut PathBuilder, eye: Eye, unit_px: f32, bounds: Bounds<Pixels>) {
     let lid = eye.lid.clamp(0.0, 1.0);
     let open = 1.0 - lid;
-    let min_rx = MIN_EYE_HALF_WIDTH_PX / unit_px.max(1.0);
+    let min_rx = MIN_EYE_HALF_WIDTH_PX / unit_px.max(1.0) / eye.squeeze();
     let min_ry = MIN_EYE_HALF_HEIGHT_PX / unit_px.max(1.0);
     match eye.expression {
         EyeExpression::Happy => add_happy_arc_hole(builder, eye, open, min_rx, bounds),
@@ -333,15 +333,11 @@ fn add_eye_hole(builder: &mut PathBuilder, eye: Eye, unit_px: f32, bounds: Bound
     }
 }
 
-fn rotate_local(center: Vec2, lx: f32, ly: f32, tilt: f32) -> Vec2 {
-    center + Vec2::new(lx, ly).rotate(tilt)
-}
-
 fn add_pill_hole(builder: &mut PathBuilder, eye: Eye, rx: f32, ry: f32, bounds: Bounds<Pixels>) {
     let r = rx.min(ry);
     let k = r * CIRCLE_KAPPA;
     let (sx, sy) = (rx - r, ry - r);
-    let pt = |lx: f32, ly: f32| map_point(rotate_local(eye.center, lx, ly, eye.tilt), bounds);
+    let pt = |lx: f32, ly: f32| map_point(eye.at(Vec2::new(lx, ly)), bounds);
 
     builder.move_to(pt(0.0, -ry));
     builder.line_to(pt(-sx, -ry));
@@ -368,7 +364,7 @@ fn add_sleepy_hole(
     let top_y = (bottom - height).clamp(-eye.ry, bottom - min_rx);
     let kx = rx * CIRCLE_KAPPA;
     let ky = (bottom - top_y) * CIRCLE_KAPPA;
-    let pt = |lx: f32, ly: f32| map_point(rotate_local(eye.center, lx, ly, eye.tilt), bounds);
+    let pt = |lx: f32, ly: f32| map_point(eye.at(Vec2::new(lx, ly)), bounds);
 
     builder.move_to(pt(rx, top_y));
     builder.line_to(pt(-rx, top_y));
@@ -392,7 +388,7 @@ fn add_happy_arc_hole(
     let base = arch * 0.35;
     let (iw, ia) = (w - thick, arch - thick);
     let (k, cap) = (CIRCLE_KAPPA, thick * 0.667);
-    let pt = |lx: f32, ly: f32| map_point(rotate_local(eye.center, lx, ly, eye.tilt), bounds);
+    let pt = |lx: f32, ly: f32| map_point(eye.at(Vec2::new(lx, ly)), bounds);
 
     builder.move_to(pt(0.0, base - arch));
     builder.cubic_bezier_to(
