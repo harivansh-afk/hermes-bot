@@ -3563,13 +3563,16 @@ fn assert_new_bot_geometry(cx: &mut HeadlessAppContext, handle: AnyWindowHandle)
         let card = window.find("new-bot-card").bounds();
         assert_eq!(card.origin.x, px(300.0), "card x");
         assert_eq!(card.size.width, px(440.0), "card width");
+        let extras = tokens::DIALOG_EXTRAS_GAP + tokens::EXTRA_CHIP_HEIGHT;
+        let height = 527.0 + extras;
         assert!(
-            (f32::from(card.size.height) - 527.0).abs() <= 1.0,
+            (f32::from(card.size.height) - height).abs() <= 1.0,
             "card height {card:?}"
         );
-        assert!(
-            (116.0..=117.0).contains(&f32::from(card.top())),
-            "card top {card:?}"
+        assert_near(
+            card.top(),
+            (tokens::WINDOW_HEIGHT - height) / 2.0,
+            "card centred in the window",
         );
         let title = window.find("new-bot-title").bounds();
         assert_near(title.center().x, 520.0, "title centred");
@@ -3589,12 +3592,18 @@ fn assert_new_bot_geometry(cx: &mut HeadlessAppContext, handle: AnyWindowHandle)
             (16.0, 272.0),
             (408.0, 186.0),
         );
-        assert_offset(card, window, "new-bot-cancel", (16.0, 479.0), (200.0, 33.0));
+        assert_offset(
+            card,
+            window,
+            "new-bot-cancel",
+            (16.0, 479.0 + extras),
+            (200.0, 33.0),
+        );
         assert_offset(
             card,
             window,
             "new-bot-create",
-            (224.0, 479.0),
+            (224.0, 479.0 + extras),
             (200.0, 33.0),
         );
         assert_near(title.top() - card.top(), 20.0, "title top");
@@ -8881,19 +8890,16 @@ fn assert_menu_corner_and_second_pointer(
     assert_corner_radius(cx, handle, item, 10.0, "context menu item");
     drive(cx, handle, |window, cx| window.press("escape", cx));
 
-    resize_window(
-        cx,
-        handle,
-        tokens::WINDOW_WIDTH,
-        f32::from(row.bottom()) + 40.0,
-    );
+    let height = (f32::from(row.bottom()) + 40.0)
+        .max(f32::from(menu.size.height) + 2.0 * tokens::MENU_VIEWPORT_MARGIN);
+    resize_window(cx, handle, tokens::WINDOW_WIDTH, height);
     drive(cx, handle, |window, cx| {
         mac_right_click(window, cx, row.center())
     });
     drive(cx, handle, |window, cx| {
         let menu = window.find("context-menu").bounds();
-        let bottom = f32::from(row.bottom()) + 40.0 - tokens::MENU_VIEWPORT_MARGIN;
-        assert_eq!(menu.bottom(), px(bottom));
+        assert_eq!(menu.bottom(), px(height - tokens::MENU_VIEWPORT_MARGIN));
+        assert!(menu.top() < row.center().y - px(6.0));
         assert!(menu.top() >= px(tokens::MENU_VIEWPORT_MARGIN));
         window.press("escape", cx);
     });

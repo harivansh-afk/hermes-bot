@@ -858,12 +858,14 @@ fn chats_per_bot_merge_live_and_stored_crud_and_protect_bot_chat() {
         },
         NOW,
     );
-    assert!(
-        select_effects
-            .iter()
-            .any(|e| e.call.method() == "session.mutate"
-                && e.call.params()["payload"]["unread"] == json!(false))
-    );
+    let read = select_effects
+        .iter()
+        .find(|e| {
+            e.call.method() == "session.mutate"
+                && e.call.params()["payload"]["unread"] == json!(false)
+        })
+        .expect("selecting the chat marks it read");
+    ok(&mut client, read, mutated(&side_sid, "sidebar", 3));
 
     let changed = all_events(&rec)
         .into_iter()
@@ -913,6 +915,78 @@ fn a_mutation_refused_for_revision_conflict_is_resent_at_the_revision_hermes_rep
     ));
     assert_eq!(retry.call.params()["operation"], json!("delete"));
     assert_eq!(retry.call.params()["expected_revision"], json!(7));
+}
+
+fn mutated(session_id: &str, operation: &str, revision: u64) -> Reply {
+    Reply::SessionMutate(
+        serde_json::from_value(json!({
+            "session_id": session_id,
+            "operation": operation,
+            "revision": revision,
+        }))
+        .expect("mutate reply"),
+    )
+}
+
+#[test]
+fn changes_to_one_chat_go_out_one_at_a_time_each_at_the_revision_of_the_last_reply() {
+    let rec = Recording::new(CHATS);
+    let (mut client, side_sid) = open_side_chat(&rec);
+    let chat = |title: &str| Input::RenameChat {
+        profile: "default".to_owned(),
+        session_id: side_sid.clone(),
+        title: title.to_owned(),
+    };
+    let rename = one(client.step(chat("Plans"), NOW));
+    let queued = [
+        Input::PinChat {
+            profile: "default".to_owned(),
+            session_id: side_sid.clone(),
+            pinned: true,
+        },
+        Input::DeleteChat {
+            profile: "default".to_owned(),
+            session_id: side_sid.clone(),
+        },
+        chat("Dropped behind the delete"),
+    ];
+    for input in queued {
+        assert!(client.step(input, NOW).is_empty());
+    }
+
+    let pin = one(ok(&mut client, &rename, mutated(&side_sid, "rename", 3)));
+    assert_eq!(pin.call.params()["payload"]["pinned"], json!(true));
+    assert_eq!(pin.call.params()["expected_revision"], json!(3));
+
+    let refused = Err(RpcError {
+        code: 4001,
+        message: "revision_conflict".to_owned(),
+        data: Some(json!({
+            "reason": "revision_conflict",
+            "revision": 5,
+            "execution_generation": 0
+        })),
+    });
+    let pin_again = one(client.step(
+        Input::Reply {
+            tag: pin.tag,
+            reply: refused,
+        },
+        NOW,
+    ));
+    assert_eq!(pin_again.call.params()["payload"]["pinned"], json!(true));
+    assert_eq!(pin_again.call.params()["expected_revision"], json!(5));
+
+    let delete = one(ok(
+        &mut client,
+        &pin_again,
+        mutated(&side_sid, "sidebar", 6),
+    ));
+    assert_eq!(delete.call.params()["operation"], json!("delete"));
+    assert_eq!(delete.call.params()["expected_revision"], json!(6));
+
+    assert!(ok(&mut client, &delete, mutated(&side_sid, "delete", 7)).is_empty());
+    assert!(!client.chats("default").iter().any(|c| c.id == side_sid));
 }
 
 #[test]

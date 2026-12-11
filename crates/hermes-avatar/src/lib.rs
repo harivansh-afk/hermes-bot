@@ -1,3 +1,4 @@
+mod ball;
 mod motion;
 mod parts;
 mod path;
@@ -8,6 +9,7 @@ mod spring;
 mod texture;
 mod types;
 
+pub use ball::Ball;
 pub use pose::{
     AvatarRig, MAX_EYE_SHIFT_X, MAX_EYE_SHIFT_Y, MAX_PITCH_DEG, MAX_YAW_DEG, facing, pose,
     pose_with_gaze, pose_with_poke, still,

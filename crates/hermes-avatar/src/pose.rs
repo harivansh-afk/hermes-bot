@@ -1,5 +1,6 @@
 use std::f32::consts::PI;
 
+use crate::ball::Ball;
 use crate::motion::{
     BLINK_SECS, MotionFrame, PokeDelta, is_static, next_event_in, sample_motion, sample_poke,
 };
@@ -47,6 +48,7 @@ const SHADES_FIT_MARGIN: f32 = 1.05;
 const SHADES_MIN_FIT: f32 = 0.4;
 const SHADES_FIT_STEPS: usize = 6;
 const GLINT_MIN_OPEN: f32 = 0.7;
+const BALL_SCALE: f32 = 1.0;
 
 pub fn pose(identity: Identity, state: State, t: f32) -> Pose {
     pose_with_poke(identity, state, t, None, None)
@@ -469,6 +471,7 @@ struct Face {
     slant: f32,
     scale: f32,
     half_gap: f32,
+    ball: Ball,
 }
 
 impl Face {
@@ -482,6 +485,10 @@ impl Face {
             slant: REST_SLANT * rest + twist,
             scale: character.eye_size * spec.size,
             half_gap: EYE_HALF_GAP * spread,
+            ball: Ball {
+                center: project(CENTER, frame),
+                radius: BALL_SCALE * spec.size / PI.sqrt() * (frame.sx * frame.sy).abs().sqrt(),
+            },
         }
     }
 }
@@ -507,6 +514,7 @@ fn build_eyes(face: &Face, frame: &MotionFrame) -> [Eye; 2] {
             lid: frame.lid.clamp(0.0, 1.0),
             expression: frame.expression,
             tilt: tilt + tilts[i],
+            ball: face.ball,
         }
     })
 }
@@ -535,7 +543,13 @@ fn build_shades(spec: &ShapeSpec, face: &Face, frame: &MotionFrame) -> Shades {
             })
             .0
     };
-    let put = |outline: &Outline| mapped(outline, |p| project(local(p, fit), frame));
+    let centre = project(origin, frame);
+    let put = |outline: &Outline| {
+        mapped(outline, |p| {
+            face.ball
+                .wrap(centre, project(local(p, fit), frame) - centre)
+        })
+    };
     Shades {
         lenses: put(&lenses),
         glint: (open >= GLINT_MIN_OPEN).then(|| put(&shades::glint(face.half_gap))),
@@ -567,6 +581,7 @@ fn project_eye(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ball::Ball;
     use crate::motion::{IDLE_CYCLE_MIN, IDLE_CYCLE_SPAN};
     use crate::shape::signed_area;
     use crate::spring::{CriticallyDampedSpring, GAZE_EASE_SECS};
@@ -1119,6 +1134,60 @@ mod tests {
             }
         }
         assert!(marks(&still(Identity::from_name("plain")), cell).is_empty());
+    }
+
+    #[test]
+    fn eyes_sit_on_a_ball_and_narrow_toward_its_edge() {
+        let span = |eye: &Eye| {
+            let half = Vec2::new(eye.rx, 0.0);
+            dist(eye.at(half), eye.at(half * -1.0))
+        };
+        let rest = still(Identity {
+            shape: Shape::Blob,
+            ..Identity::from_name("blob-at-rest")
+        });
+        let [near, far] = rest.eyes;
+        assert!(far.squeeze() < near.squeeze() - 0.15, "{near:?} {far:?}");
+        assert!(
+            span(&far) < 0.8 * 2.0 * far.rx,
+            "the far eye keeps its flat width"
+        );
+        assert!(
+            span(&near) > 0.9 * 2.0 * near.rx,
+            "the near eye lost its width"
+        );
+        for &shape in &Shape::PICKER {
+            for &state in &State::ALL {
+                for step in 0..=(2 * SAMPLE_RATE_HZ) {
+                    let t = (step as f32) / (SAMPLE_RATE_HZ as f32);
+                    let cur = pose(
+                        Identity {
+                            shape,
+                            ..Identity::from_name("x")
+                        },
+                        state,
+                        t,
+                    );
+                    for eye in &cur.eyes {
+                        assert!(dist(eye.at(Vec2::ZERO), eye.center) < 1e-3);
+                        for corner in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                            let p = eye.at(Vec2::new(corner.0 * eye.rx, corner.1 * eye.ry));
+                            assert!(p.x.is_finite() && p.y.is_finite());
+                            assert!(
+                                dist(p, eye.ball.center) <= eye.ball.radius * 1.001,
+                                "{shape:?} {state:?} t={t}: an eye corner leaves the ball"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let front = Ball {
+            center: Vec2::new(0.5, 0.5),
+            radius: 0.37,
+        };
+        let offset = Vec2::new(0.03, -0.02);
+        assert_eq!(front.wrap(front.center, offset), front.center + offset);
     }
 
     #[test]

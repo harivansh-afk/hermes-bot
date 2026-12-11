@@ -116,6 +116,8 @@ An avatar is a flat single-colour shape with two cut-out eyes. There are 25 shap
 
 A bot can add four extras to that look, in any mix. Shades replace the two eye holes with one hole in the outline of a pair of sunglasses, and the lenses close when the eyes would. Wings are three feathers on each side of the body. Horns are two short horns on top of it. A texture inks the lower right of the body in a darker shade of its colour, as halftone dots that grow toward the corner. Wings scale the body to 82% and horns to 88%, so the avatar stays in its box.
 
+The eyes sit on a ball. Each `Eye` carries a `Ball` centred on the body with the radius of a circle of the same area. The pose places the eye's centre as before, and `Eye::at` lays the eye's outline on the ball at that point. An eye near the edge therefore narrows and bends, and the part that would pass the edge stops at it. The shades are laid on the same ball.
+
 `hermes-avatar` returns wings and horns as extra outlines in the pose and the shades as a hole that it shrinks until it fits inside the body. `hermes-ui` fills them in the same path as the body. Wings stay 70% level while the body rolls and droop while it rises. `hermes_avatar::marks` returns the texture as rectangles on a grid of 26 cells across the box. `hermes-ui` snaps the grid to device pixels and paints one round quad per rectangle.
 
 `hermes-avatar` computes a pose from `(state, seed, t)`. The seed is a hash of the profile name, so two bots never move in step. `hermes-ui` paints the pose as GPUI paths on one shared clock: 60 fps for the chat header, at most 30 fps for sidebar rows, and no ticks for hidden rows or an unfocused window. Reduced motion draws one still pose.
