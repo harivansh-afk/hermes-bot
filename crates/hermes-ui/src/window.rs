@@ -26,9 +26,9 @@ use crate::composer::{
     SendAttachmentsHandler,
 };
 use crate::context_menu::{
-    BotMenuCallbacks, ChatMenuCallbacks, ConfirmSpec, ContextMenuState, NamePrompt,
-    NamePromptConfig, NameSubmitHandler, SectionChoiceHandler, ServerMenuCallbacks, build_bot_menu,
-    build_chat_menu, build_section_menu, build_server_menu, confirm_dialog, context_menu_overlay,
+    BotAction, BotActionHandler, ChatMenuCallbacks, ConfirmSpec, ContextMenuState, NamePrompt,
+    NamePromptConfig, NameSubmitHandler, ServerMenuCallbacks, build_bot_menu, build_chat_menu,
+    build_section_menu, build_server_menu, confirm_dialog, context_menu_overlay,
 };
 use crate::form::field_editor_style;
 use crate::header::{ChatHeader, chat_header};
@@ -1971,169 +1971,127 @@ impl BotWindow {
     ) {
         window.focus(&self.focus_handle, cx);
         let sections = self.existing_sections();
-        let profile = bot.profile.clone();
-        let bot_name = bot.name.clone();
-        let pinned = bot.pinned;
-        let hidden = bot.hidden;
-        let unread = bot.attention == Attention::Unread;
-        let actions = self.sidebar_actions.clone();
-        let next_pin_order = self.bots.iter().filter(|b| b.pinned).count() as u64;
         let entity = cx.entity();
+        let target = bot.clone();
+        let on_action: BotActionHandler = Rc::new(move |action, window, cx| {
+            Self::run_bot_action(&entity, &target, rail, action, window, cx);
+        });
+        self.context_menu = Some(build_bot_menu(&bot, &sections, position, on_action));
+        cx.notify();
+    }
 
-        let on_pin_toggle: ClickHandler = Rc::new({
-            let actions = actions.clone();
-            let profile = profile.clone();
-            move |window, cx| {
-                if pinned {
-                    if let Some(h) = actions.on_unpin_bot.clone() {
-                        h(&profile, window, cx);
-                    }
-                } else if let Some(h) = actions.on_pin_bot.clone() {
-                    h(&profile, Some(next_pin_order), window, cx);
+    fn run_bot_action(
+        entity: &Entity<Self>,
+        bot: &BotSummary,
+        rail: bool,
+        action: BotAction,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let this = entity.read(cx);
+        let actions = this.sidebar_actions.clone();
+        let next_pin_order = this.bots.iter().filter(|b| b.pinned).count() as u64;
+        let profile = bot.profile.as_str();
+        match action {
+            BotAction::NewChat | BotAction::Unpin | BotAction::Hide | BotAction::Show => {
+                let handler = match action {
+                    BotAction::NewChat => actions.on_create_chat,
+                    BotAction::Unpin => actions.on_unpin_bot,
+                    BotAction::Hide => actions.on_hide_bot,
+                    _ => actions.on_show_bot,
+                };
+                if let Some(h) = handler {
+                    h(profile, window, cx);
                 }
             }
-        });
-        let on_move_to_section: SectionChoiceHandler = Rc::new({
-            let actions = actions.clone();
-            let profile = profile.clone();
-            move |section, window, cx| {
-                if let Some(h) = actions.on_move_bot_section.clone() {
+            BotAction::Pin => {
+                if let Some(h) = actions.on_pin_bot {
+                    h(profile, Some(next_pin_order), window, cx);
+                }
+            }
+            BotAction::ToggleUnread => {
+                if let Some(h) = actions.on_mark_bot_unread {
+                    h(profile, bot.attention != Attention::Unread, window, cx);
+                }
+            }
+            BotAction::MoveToSection(section) => {
+                if let Some(h) = actions.on_move_bot_section {
                     let slug = section.as_deref().map(section_slug);
-                    h(&profile, slug.as_deref(), section.as_deref(), window, cx);
+                    h(profile, slug.as_deref(), section.as_deref(), window, cx);
                 }
             }
-        });
-        let on_new_section: ClickHandler = Rc::new({
-            let entity = entity.clone();
-            let actions = actions.clone();
-            let profile = profile.clone();
-            move |window, cx| {
-                let actions_submit = actions.clone();
-                let profile_submit = profile.clone();
-                entity.update(cx, |this, cx| {
-                    this.open_name_prompt(
-                        "New section",
-                        "Section name",
-                        "",
-                        Rc::new(move |name, window, cx| {
-                            if let Some(h) = actions_submit.on_move_bot_section.clone() {
-                                let slug = section_slug(&name);
-                                h(&profile_submit, Some(&slug), Some(&name), window, cx);
-                            }
-                        }),
-                        window,
-                        cx,
-                    );
-                });
+            BotAction::NewSection => {
+                entity.update(cx, |this, cx| this.prompt_new_section(profile, window, cx))
             }
-        });
-        let on_new_chat: ClickHandler = Rc::new({
-            let actions = actions.clone();
-            let profile = profile.clone();
-            move |window, cx| {
-                if let Some(h) = actions.on_create_chat.clone() {
-                    h(&profile, window, cx);
-                }
+            BotAction::Rename => {
+                entity.update(cx, |this, cx| this.rename_bot(bot, rail, window, cx))
             }
-        });
-        let on_unread_toggle: ClickHandler = Rc::new({
-            let actions = actions.clone();
-            let profile = profile.clone();
-            move |window, cx| {
-                if let Some(h) = actions.on_mark_bot_unread.clone() {
-                    h(&profile, !unread, window, cx);
-                }
-            }
-        });
-        let on_rename: ClickHandler = Rc::new({
-            let entity = entity.clone();
-            let actions = actions.clone();
-            let profile = profile.clone();
-            let current_name = bot_name.clone();
-            move |window, cx| {
-                if pinned || rail || hidden {
-                    let actions_submit = actions.clone();
-                    let profile_submit = profile.clone();
-                    entity.update(cx, |this, cx| {
-                        this.open_name_prompt(
-                            "Rename Bot",
-                            "Bot name",
-                            &current_name,
-                            Rc::new(move |name, window, cx| {
-                                if let Some(h) = actions_submit.on_rename_bot.clone() {
-                                    h(&profile_submit, &name, window, cx);
-                                }
-                            }),
-                            window,
-                            cx,
-                        );
-                    });
-                } else {
-                    entity.update(cx, |this, cx| {
-                        this.begin_inline_rename(
-                            InlineRenameTarget::Bot {
-                                profile: profile.clone(),
-                            },
-                            &current_name,
-                            window,
-                            cx,
-                        );
-                    });
-                }
-            }
-        });
-        let on_hide_toggle: ClickHandler = Rc::new({
-            let actions = actions.clone();
-            let profile = profile.clone();
-            move |window, cx| {
-                if hidden {
-                    if let Some(h) = actions.on_show_bot.clone() {
-                        h(&profile, window, cx);
-                    }
-                } else if let Some(h) = actions.on_hide_bot.clone() {
-                    h(&profile, window, cx);
-                }
-            }
-        });
-        let on_delete: ClickHandler = Rc::new({
-            let entity = entity.clone();
-            let profile = profile.clone();
-            let bot_name = bot_name.clone();
-            move |_, cx| {
-                let actions_confirm = actions.clone();
-                let profile_confirm = profile.clone();
-                entity.update(cx, |this, cx| {
-                    this.confirm = Some(ConfirmSpec {
-                        title: format!("Delete {bot_name}?").into(),
-                        body: "This removes the Bot and its chats from Hermes.".into(),
-                        confirm_label: "Delete".into(),
-                        danger: true,
-                        on_confirm: Rc::new(move |window, cx| {
-                            if let Some(h) = actions_confirm.on_delete_bot.clone() {
-                                h(&profile_confirm, window, cx);
-                            }
-                        }),
-                    });
-                    cx.notify();
-                });
-            }
-        });
+            BotAction::Delete => entity.update(cx, |this, cx| this.confirm_delete_bot(bot, cx)),
+        }
+    }
 
-        self.context_menu = Some(build_bot_menu(
-            &bot,
-            &sections,
-            position,
-            BotMenuCallbacks {
-                on_new_chat,
-                on_pin_toggle,
-                on_move_to_section,
-                on_new_section,
-                on_unread_toggle,
-                on_rename,
-                on_hide_toggle,
-                on_delete,
-            },
-        ));
+    fn prompt_new_section(&mut self, profile: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let actions = self.sidebar_actions.clone();
+        let profile = profile.to_owned();
+        self.open_name_prompt(
+            "New section",
+            "Section name",
+            "",
+            Rc::new(move |name, window, cx| {
+                if let Some(h) = actions.on_move_bot_section.clone() {
+                    let slug = section_slug(&name);
+                    h(&profile, Some(&slug), Some(&name), window, cx);
+                }
+            }),
+            window,
+            cx,
+        );
+    }
+
+    fn rename_bot(
+        &mut self,
+        bot: &BotSummary,
+        rail: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !(bot.pinned || rail || bot.hidden) {
+            let target = InlineRenameTarget::Bot {
+                profile: bot.profile.clone(),
+            };
+            self.begin_inline_rename(target, &bot.name, window, cx);
+            return;
+        }
+        let actions = self.sidebar_actions.clone();
+        let profile = bot.profile.clone();
+        self.open_name_prompt(
+            "Rename Bot",
+            "Bot name",
+            &bot.name,
+            Rc::new(move |name, window, cx| {
+                if let Some(h) = actions.on_rename_bot.clone() {
+                    h(&profile, &name, window, cx);
+                }
+            }),
+            window,
+            cx,
+        );
+    }
+
+    fn confirm_delete_bot(&mut self, bot: &BotSummary, cx: &mut Context<Self>) {
+        let actions = self.sidebar_actions.clone();
+        let profile = bot.profile.clone();
+        self.confirm = Some(ConfirmSpec {
+            title: format!("Delete {}?", bot.name).into(),
+            body: "This removes the Bot and its chats from Hermes.".into(),
+            confirm_label: "Delete".into(),
+            danger: true,
+            on_confirm: Rc::new(move |window, cx| {
+                if let Some(h) = actions.on_delete_bot.clone() {
+                    h(&profile, window, cx);
+                }
+            }),
+        });
         cx.notify();
     }
 

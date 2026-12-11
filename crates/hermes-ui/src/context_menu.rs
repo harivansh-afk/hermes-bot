@@ -8,6 +8,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
+use hermes_core::{Attention, BotSummary};
 
 use crate::form::{ButtonKind, CardButton, card, card_button, field_editor_style, text_field};
 use crate::icon::{Icon, icon};
@@ -17,7 +18,6 @@ use crate::tokens::{self, Appearance, Palette};
 
 pub(crate) type SubmenuToggleHandler = Rc<dyn Fn(Option<SharedString>, &mut Window, &mut App)>;
 pub(crate) type NameSubmitHandler = Rc<dyn Fn(String, &mut Window, &mut App)>;
-pub(crate) type SectionChoiceHandler = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
 
 #[derive(Clone)]
 pub(crate) struct SubmenuEntry {
@@ -745,129 +745,176 @@ impl Render for NamePrompt {
     }
 }
 
-pub(crate) struct BotMenuCallbacks {
-    pub on_new_chat: ClickHandler,
-    pub on_pin_toggle: ClickHandler,
-    pub on_move_to_section: SectionChoiceHandler,
-    pub on_new_section: ClickHandler,
-    pub on_unread_toggle: ClickHandler,
-    pub on_rename: ClickHandler,
-    pub on_hide_toggle: ClickHandler,
-    pub on_delete: ClickHandler,
+#[derive(Clone)]
+pub(crate) enum BotAction {
+    NewChat,
+    Pin,
+    Unpin,
+    ToggleUnread,
+    Rename,
+    Hide,
+    Show,
+    Delete,
+    MoveToSection(Option<String>),
+    NewSection,
 }
 
+pub(crate) type BotActionHandler = Rc<dyn Fn(BotAction, &mut Window, &mut App)>;
+
+enum BotItemKind {
+    Action(BotAction),
+    MoveToSection,
+}
+
+struct BotItem {
+    section: usize,
+    id: &'static str,
+    label: &'static str,
+    icon: Icon,
+    danger: bool,
+    kind: BotItemKind,
+    shown: fn(&BotSummary) -> bool,
+}
+
+static BOT_ITEMS: [BotItem; 10] = [
+    BotItem {
+        section: 0,
+        id: "ctx-bot-new-chat",
+        label: "New chat",
+        icon: Icon::Plus,
+        danger: false,
+        kind: BotItemKind::Action(BotAction::NewChat),
+        shown: |bot| bot.pinned || !bot.hidden,
+    },
+    BotItem {
+        section: 0,
+        id: "ctx-bot-pin",
+        label: "Pin",
+        icon: Icon::Pin,
+        danger: false,
+        kind: BotItemKind::Action(BotAction::Pin),
+        shown: |bot| !bot.pinned && !bot.hidden,
+    },
+    BotItem {
+        section: 0,
+        id: "ctx-bot-pin",
+        label: "Unpin",
+        icon: Icon::PinOff,
+        danger: false,
+        kind: BotItemKind::Action(BotAction::Unpin),
+        shown: |bot| bot.pinned && !bot.is_default,
+    },
+    BotItem {
+        section: 0,
+        id: "ctx-bot-move-section",
+        label: "Move to section",
+        icon: Icon::Folder,
+        danger: false,
+        kind: BotItemKind::MoveToSection,
+        shown: |bot| !bot.pinned && !bot.hidden,
+    },
+    BotItem {
+        section: 0,
+        id: "ctx-bot-unread",
+        label: "Mark as read",
+        icon: Icon::Bell,
+        danger: false,
+        kind: BotItemKind::Action(BotAction::ToggleUnread),
+        shown: |bot| bot.attention == Attention::Unread,
+    },
+    BotItem {
+        section: 0,
+        id: "ctx-bot-unread",
+        label: "Mark as unread",
+        icon: Icon::Bell,
+        danger: false,
+        kind: BotItemKind::Action(BotAction::ToggleUnread),
+        shown: |bot| bot.attention != Attention::Unread,
+    },
+    BotItem {
+        section: 1,
+        id: "ctx-bot-rename",
+        label: "Rename Bot",
+        icon: Icon::Pencil,
+        danger: false,
+        kind: BotItemKind::Action(BotAction::Rename),
+        shown: |bot| !bot.pinned,
+    },
+    BotItem {
+        section: 2,
+        id: "ctx-bot-hide",
+        label: "Show in sidebar",
+        icon: Icon::Eye,
+        danger: false,
+        kind: BotItemKind::Action(BotAction::Show),
+        shown: |bot| bot.hidden,
+    },
+    BotItem {
+        section: 2,
+        id: "ctx-bot-hide",
+        label: "Hide from sidebar",
+        icon: Icon::EyeOff,
+        danger: false,
+        kind: BotItemKind::Action(BotAction::Hide),
+        shown: |bot| !bot.hidden,
+    },
+    BotItem {
+        section: 2,
+        id: "ctx-bot-delete",
+        label: "Delete",
+        icon: Icon::Trash,
+        danger: true,
+        kind: BotItemKind::Action(BotAction::Delete),
+        shown: |bot| !bot.pinned && !bot.is_default,
+    },
+];
+
 pub(crate) fn build_bot_menu(
-    bot: &hermes_core::BotSummary,
+    bot: &BotSummary,
     sections: &[String],
     pointer: Point<Pixels>,
-    cb: BotMenuCallbacks,
+    on_action: BotActionHandler,
 ) -> ContextMenuState {
-    let new_chat = action_item(
-        "ctx-bot-new-chat",
-        "New chat",
-        Icon::Plus,
-        false,
-        cb.on_new_chat,
-    );
-    let unread = action_item(
-        "ctx-bot-unread",
-        if bot.attention == hermes_core::Attention::Unread {
-            "Mark as read"
-        } else {
-            "Mark as unread"
-        },
-        Icon::Bell,
-        false,
-        cb.on_unread_toggle,
-    );
-    let hide = if bot.hidden {
-        action_item(
-            "ctx-bot-hide",
-            "Show in sidebar",
-            Icon::Eye,
-            false,
-            cb.on_hide_toggle,
-        )
+    let mut groups: [Vec<MenuEntry>; 3] = Default::default();
+    for item in BOT_ITEMS.iter().filter(|item| (item.shown)(bot)) {
+        groups[item.section].push(bot_entry(item, bot, sections, &on_action));
+    }
+    let width = if bot.pinned {
+        tokens::MENU_PINNED_WIDTH
     } else {
-        action_item(
-            "ctx-bot-hide",
-            "Hide from sidebar",
-            Icon::EyeOff,
-            false,
-            cb.on_hide_toggle,
-        )
+        tokens::MENU_WIDTH
     };
+    let sections = groups
+        .into_iter()
+        .filter(|items| !items.is_empty())
+        .map(|items| MenuSection { items })
+        .collect();
+    ContextMenuState::at_pointer(pointer, width, sections)
+}
 
-    if bot.pinned {
-        let mut first = Vec::new();
-        first.push(new_chat);
-        if !bot.is_default {
-            first.push(action_item(
-                "ctx-bot-pin",
-                "Unpin",
-                Icon::PinOff,
-                false,
-                cb.on_pin_toggle,
-            ));
+fn bot_entry(
+    item: &BotItem,
+    bot: &BotSummary,
+    sections: &[String],
+    on_action: &BotActionHandler,
+) -> MenuEntry {
+    match &item.kind {
+        BotItemKind::Action(action) => action_item(
+            item.id,
+            item.label,
+            item.icon,
+            item.danger,
+            send(on_action, action.clone()),
+        ),
+        BotItemKind::MoveToSection => {
+            move_to_section_entry(item, bot.section.as_deref(), sections, on_action)
         }
-        first.push(unread);
-        return ContextMenuState::at_pointer(
-            pointer,
-            tokens::MENU_PINNED_WIDTH,
-            vec![
-                MenuSection { items: first },
-                MenuSection { items: vec![hide] },
-            ],
-        );
     }
+}
 
-    let mut first = Vec::new();
-    if !bot.hidden {
-        first.push(new_chat);
-        first.push(action_item(
-            "ctx-bot-pin",
-            "Pin",
-            Icon::Pin,
-            false,
-            cb.on_pin_toggle,
-        ));
-        first.push(move_to_section_entry(
-            bot.section.as_deref(),
-            sections,
-            cb.on_move_to_section,
-            cb.on_new_section,
-        ));
-    }
-    first.push(unread);
-
-    let mut last = vec![hide];
-    if !bot.is_default {
-        last.push(action_item(
-            "ctx-bot-delete",
-            "Delete",
-            Icon::Trash,
-            true,
-            cb.on_delete,
-        ));
-    }
-
-    ContextMenuState::at_pointer(
-        pointer,
-        tokens::MENU_WIDTH,
-        vec![
-            MenuSection { items: first },
-            MenuSection {
-                items: vec![action_item(
-                    "ctx-bot-rename",
-                    "Rename Bot",
-                    Icon::Pencil,
-                    false,
-                    cb.on_rename,
-                )],
-            },
-            MenuSection { items: last },
-        ],
-    )
+fn send(on_action: &BotActionHandler, action: BotAction) -> ClickHandler {
+    let on_action = on_action.clone();
+    Rc::new(move |window, cx| on_action(action.clone(), window, cx))
 }
 
 pub(crate) struct ServerMenuCallbacks {
@@ -928,23 +975,19 @@ fn action_item(
 }
 
 fn move_to_section_entry(
+    item: &BotItem,
     current: Option<&str>,
     sections: &[String],
-    on_move: SectionChoiceHandler,
-    on_new: ClickHandler,
+    on_action: &BotActionHandler,
 ) -> MenuEntry {
     let mut items: Vec<SubmenuEntry> = sections
         .iter()
-        .map(|name| {
-            let target = name.clone();
-            let on_move = on_move.clone();
-            SubmenuEntry {
-                id: SharedString::from(format!("ctx-section-opt-{name}")),
-                label: name.clone().into(),
-                icon: None,
-                checked: current == Some(name.as_str()),
-                on_select: Rc::new(move |window, cx| on_move(Some(target.clone()), window, cx)),
-            }
+        .map(|name| SubmenuEntry {
+            id: SharedString::from(format!("ctx-section-opt-{name}")),
+            label: name.clone().into(),
+            icon: None,
+            checked: current == Some(name.as_str()),
+            on_select: send(on_action, BotAction::MoveToSection(Some(name.clone()))),
         })
         .collect();
     items.push(SubmenuEntry {
@@ -952,7 +995,7 @@ fn move_to_section_entry(
         label: "New section".into(),
         icon: Some(Icon::Plus),
         checked: false,
-        on_select: on_new,
+        on_select: send(on_action, BotAction::NewSection),
     });
     if current.is_some() {
         items.push(SubmenuEntry {
@@ -960,13 +1003,13 @@ fn move_to_section_entry(
             label: "Remove from section".into(),
             icon: Some(Icon::Close),
             checked: false,
-            on_select: Rc::new(move |window, cx| on_move(None, window, cx)),
+            on_select: send(on_action, BotAction::MoveToSection(None)),
         });
     }
     MenuEntry::Submenu {
-        id: "ctx-bot-move-section".into(),
-        label: "Move to section".into(),
-        icon: Icon::Folder,
+        id: item.id.into(),
+        label: item.label.into(),
+        icon: item.icon,
         items,
     }
 }
