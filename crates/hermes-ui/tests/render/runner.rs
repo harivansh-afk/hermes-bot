@@ -11,11 +11,20 @@ pub(crate) type Section = (&'static str, &'static str, fn(&mut HeadlessAppContex
 
 const MAX_WORKERS: usize = 8;
 
-pub(crate) fn run(sections: &[Section]) {
-    let picks: Vec<String> = std::env::args()
-        .skip(1)
-        .filter(|arg| !arg.starts_with('-'))
-        .collect();
+pub(crate) fn run(sections: &[Section], sources: &[(&str, &str)]) {
+    let mut picks = Vec::new();
+    for arg in std::env::args().skip(1).filter(|arg| !arg.starts_with('-')) {
+        if !arg.contains('/') {
+            picks.push(arg);
+            continue;
+        }
+        let Some((_, area)) = sources.iter().find(|(source, _)| arg.contains(source)) else {
+            println!("{arg} has no render area, so every section runs");
+            return run_children(sections);
+        };
+        println!("{arg} runs the {area} sections");
+        picks.push((*area).to_owned());
+    }
     if picks.is_empty() {
         run_children(sections);
     } else {
