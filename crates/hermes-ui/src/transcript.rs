@@ -15,8 +15,9 @@ use gpui_kit::{
 use hermes_avatar::{AvatarRig, Color, Identity, State as AvatarState, still};
 use hermes_blocks::{
     AgentComm, AgentCommGroup, Block, BlockKind, BubbleChrome, CollapsedRow, CommDirection,
-    Corners, RoutineAction, RoutineChange, RowKind as BlockRowKind, Sender as BlockSender,
-    SystemEntry, collapse_system_rows, emoji_only, group_bubbles, separator_before, split,
+    Corners, GAP_BREAK, GAP_GROUPED, RoutineAction, RoutineChange, RowKind as BlockRowKind,
+    Sender as BlockSender, SystemEntry, collapse_system_rows, emoji_only, group_bubbles,
+    separator_before, split,
 };
 use hermes_core::{
     Activity, ActivityLine, Reaction, ReactionTarget, Row, RowBody, RowId, Step, THINKING_PHRASE,
@@ -249,8 +250,27 @@ impl Transcript {
                 filtered.last().map(|row| &row.body),
                 Some(RowBody::User { .. })
             );
+        let history = old_len == 0 && filtered.len() > 1;
+        let replaces_working = self.activity_visible();
+        let shown_submissions: HashSet<&str> = self
+            .rows
+            .iter()
+            .filter_map(|row| match &row.body {
+                RowBody::User { submission_id, .. } if !submission_id.is_empty() => {
+                    Some(submission_id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
         for row in &filtered {
-            if self.seen_rows.insert(row.id) {
+            let in_place = match &row.body {
+                RowBody::User { submission_id, .. } => {
+                    shown_submissions.contains(submission_id.as_str())
+                }
+                RowBody::Assistant { .. } => replaces_working,
+                _ => false,
+            };
+            if self.seen_rows.insert(row.id) && !history && !in_place {
                 self.pending_enter.insert(row.id);
             }
         }
@@ -636,10 +656,10 @@ impl Transcript {
             }
             Some(DisplayItem::UnreadDivider) => (render_unread_divider(palette), 0.0, 0.0),
             Some(DisplayItem::Activity) => {
-                let gap = if index > 0 {
-                    tokens::TRANSCRIPT_SAME_SENDER_GAP
-                } else {
-                    0.0
+                let gap = match self.rows.last().map(|row| &row.body) {
+                    None => 0.0,
+                    Some(RowBody::Assistant { .. }) => f32::from(GAP_GROUPED),
+                    Some(_) => f32::from(GAP_BREAK),
                 };
                 (
                     self.render_activity_item(palette, cx.reduce_motion(), cx),

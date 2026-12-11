@@ -56,6 +56,7 @@ pub(crate) struct BotChat {
     pub(crate) attach_failures: u8,
     pub(crate) session: Option<Session>,
     pub(crate) outbox: Vec<Outgoing>,
+    pub(crate) stop_generation: Option<u64>,
     pub(crate) draft_attachments: Vec<StagedAttachment>,
 }
 
@@ -87,6 +88,7 @@ impl BotChat {
             attach_failures: 0,
             session: None,
             outbox: Vec::new(),
+            stop_generation: None,
             draft_attachments: Vec::new(),
         }
     }
@@ -124,6 +126,7 @@ impl BotChat {
             attach_failures: 0,
             session: Some(session),
             outbox: Vec::new(),
+            stop_generation: None,
             draft_attachments: Vec::new(),
         };
         chat.refresh_preview();

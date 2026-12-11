@@ -651,14 +651,15 @@ impl Client {
         let queued = active
             .and_then(|chat| chat.session.as_ref())
             .into_iter()
-            .flat_map(Session::pending)
-            .map(|prompt| {
-                (
-                    prompt.input_id.clone(),
-                    prompt.text.clone(),
-                    Vec::new(),
-                    None,
-                )
+            .flat_map(|session| {
+                session.pending().iter().map(|prompt| {
+                    (
+                        prompt.input_id.clone(),
+                        prompt.text.clone(),
+                        Vec::new(),
+                        session.submitted_at(&prompt.input_id),
+                    )
+                })
             });
         let outbox = match active {
             Some(chat) => chat.outbox.as_slice(),
@@ -1182,10 +1183,17 @@ impl Client {
         let mut submits = Vec::new();
         for outgoing in chat.outbox.iter_mut().filter(|outgoing| !outgoing.sent) {
             outgoing.sent = true;
-            session
-                .register_attachments(outgoing.submission_id.clone(), outgoing.attachments.clone());
+            session.register_submission(
+                outgoing.submission_id.clone(),
+                outgoing.attachments.clone(),
+                outgoing.at_unix,
+            );
             submits.push(outgoing.clone());
         }
+        chat.stop_generation = chat
+            .stop_generation
+            .filter(|stopped| session.is_running() && session.generation() == *stopped);
+        let stop = chat.stop_generation;
         for outgoing in submits {
             let call = build_submit_call(profile, session_id, &outgoing);
             self.call(
@@ -1195,6 +1203,16 @@ impl Client {
                     submission_id: outgoing.submission_id,
                 },
                 call,
+            );
+        }
+        if let Some(generation) = stop {
+            self.call(
+                Purpose::Fire,
+                Call::SessionInterrupt(SessionInterruptParams {
+                    profile: profile.to_owned(),
+                    session_id: session_id.to_owned(),
+                    execution_generation: generation,
+                }),
             );
         }
     }
@@ -2191,12 +2209,11 @@ impl Client {
         let Some((profile, session_id)) = self.selected_chat_pair() else {
             return;
         };
-        let Some(generation) = self
-            .chat_ref(&profile, &session_id)
-            .map(BotChat::generation)
-        else {
+        let Some(chat) = self.chat_mut(&profile, &session_id) else {
             return;
         };
+        let generation = chat.generation();
+        chat.stop_generation = Some(generation);
         self.call(
             Purpose::Fire,
             Call::SessionInterrupt(SessionInterruptParams {

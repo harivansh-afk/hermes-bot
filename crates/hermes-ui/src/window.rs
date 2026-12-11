@@ -1708,8 +1708,12 @@ impl BotWindow {
             transcript.set_bottom_inset(composer_inset, cx);
         });
 
+        let history_pending = self
+            .chats
+            .iter()
+            .any(|chat| self.selected_chat.as_ref() == Some(&chat.id) && !chat.preview.is_empty());
         let body = match active_bot.as_ref() {
-            Some(bot) if self.transcript.read(cx).is_empty() => {
+            Some(bot) if self.transcript.read(cx).is_empty() && !history_pending => {
                 chat_empty(bot, self.avatar_t, self.appearance, palette).into_any_element()
             }
             Some(_) => self.transcript.clone().into_any_element(),
@@ -1783,29 +1787,35 @@ impl BotWindow {
             )
             .child(body)
             .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        let rows = f32::from(bounds.size.height).ceil();
-                        let pane: Hsla = rgb(palette.bg_pane).into();
-                        for row in 0..rows as usize {
-                            let top = bounds.top() + gpui_kit::px(row as f32);
-                            let strip = Bounds::new(
-                                point(bounds.left(), top),
-                                size(bounds.size.width, gpui_kit::px(1.0)),
-                            );
-                            window.paint_quad(fill(
-                                strip,
-                                pane.opacity(1.0 - (row as f32 + 0.5) / rows),
-                            ));
-                        }
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(tokens::TRANSCRIPT_TOP_FADE)),
+                div()
+                    .id("transcript-top-fade")
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(tokens::TRANSCRIPT_TOP_FADE))
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                let rows = f32::from(bounds.size.height).ceil();
+                                let pane: Hsla = rgb(palette.bg_pane).into();
+                                for row in 0..rows as usize {
+                                    let top = bounds.top() + gpui_kit::px(row as f32);
+                                    let strip = Bounds::new(
+                                        point(bounds.left(), top),
+                                        size(bounds.size.width, gpui_kit::px(1.0)),
+                                    );
+                                    window.paint_quad(fill(
+                                        strip,
+                                        pane.opacity(1.0 - (row as f32 + 0.5) / rows),
+                                    ));
+                                }
+                            },
+                        )
+                        .size_full(),
+                    ),
             )
             .when(active_bot.is_some(), |d| {
                 d.child(
