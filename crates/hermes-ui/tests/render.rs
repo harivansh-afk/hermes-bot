@@ -1798,8 +1798,8 @@ fn assert_scroll_to_bottom_and_motion(cx: &mut HeadlessAppContext) {
         assert_eq!(btn.center().x, composer.center().x);
         assert_eq!(
             composer.top() - btn.bottom(),
-            px(16.0),
-            "16 above the capsule"
+            px(8.0),
+            "8 above the capsule"
         );
         let settled_y: f32 = btn.origin.y.into();
         assert!(
@@ -2605,6 +2605,9 @@ fn assert_wide_table_card_and_scroll(cx: &mut HeadlessAppContext) {
         );
         let copy = window.find("block-table-copy").bounds();
         assert_eq!(copy.size, size(px(24.0), px(24.0)));
+        let parts = [0usize, 2].map(|i| window.find(("transcript-assistant-part", i)).bounds());
+        assert_eq!(card.top() - parts[0].bottom(), px(12.0), "bubble to card");
+        assert_eq!(parts[1].top() - card.bottom(), px(12.0), "card to bubble");
         window.simulate_mouse_move(card.center(), cx);
         window.render_frame(cx);
         let tray = window.find("tray-more").bounds();
@@ -2676,6 +2679,84 @@ fn assert_wide_table_card_and_scroll(cx: &mut HeadlessAppContext) {
     save(cx, handle, &view, BotWindow::set_appearance, "table-card");
 }
 
+const CODE_REPLY: &str = "Here is a snippet.\n\n```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\nThat prints a greeting.";
+
+fn assert_code_block_card(cx: &mut HeadlessAppContext) {
+    let (handle, view) = open_table_window(cx, CODE_REPLY, tokens::WINDOW_HEIGHT);
+    cx.simulate_window_scale_factor_change(handle, 1.0);
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_appearance(Appearance::Dark, cx));
+    });
+    advance(cx, handle, 300);
+    let (bubble, block, copy, text) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("block-code-header").is_none());
+            assert_eq!(window.find("block-code").label(), Some("rust"));
+            let bubble = window
+                .find_all("transcript-assistant")
+                .last()
+                .unwrap()
+                .bounds();
+            let block = window.find("block-code").bounds();
+            let copy = window.find("block-code-copy").bounds();
+            let text = window.find(("block-code-text", 1usize)).bounds();
+            (bubble, block, copy, text)
+        })
+        .unwrap();
+    assert_eq!(bubble.size.width, px(tokens::BUBBLE_MAX_WIDTH));
+    assert_eq!(block.left(), bubble.left() + px(tokens::BUBBLE_PAD_X));
+    assert_eq!(block.right(), bubble.right() - px(tokens::BUBBLE_PAD_X));
+    assert_eq!(copy.size, size(px(20.0), px(20.0)));
+    assert_eq!(
+        block.right() - copy.right(),
+        px(tokens::CODE_COPY_INSET + 1.0)
+    );
+    assert_eq!(copy.top() - block.top(), px(tokens::CODE_COPY_INSET + 1.0));
+
+    let palette = tokens::palette(Appearance::Dark);
+    let code_rgb = [16, 8, 0].map(|shift| ((palette.bg_code >> shift) & 0xff) as i32);
+    let shot = Shot::take(cx, handle);
+    let at = |shot: &Shot, x: Pixels, y: Pixels| {
+        shot.pixel(f32::from(x) as usize, f32::from(y) as usize)
+    };
+    assert_eq!(
+        at(&shot, block.left() + px(4.0), block.center().y),
+        code_rgb,
+        "the code block has the darker inset fill"
+    );
+    assert_ne!(
+        at(&shot, block.left() + px(1.0), block.top() + px(1.0)),
+        code_rgb,
+        "the code block corners are rounded"
+    );
+    let ink = |shot: &Shot| {
+        (f32::from(copy.top()) as usize..f32::from(copy.bottom()) as usize).any(|y| {
+            (f32::from(copy.left()) as usize..f32::from(copy.right()) as usize)
+                .any(|x| shot.pixel(x, y) != code_rgb)
+        })
+    };
+    assert!(
+        !ink(&shot),
+        "the copy button hides until the block is hovered"
+    );
+    assert_eq!(
+        text.top() - block.top(),
+        px(tokens::CODE_BLOCK_PAD_Y + 1.0),
+        "code text starts 5 inside the block like the reference"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.simulate_mouse_move(block.center(), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    advance(cx, handle, 100);
+    assert!(
+        ink(&Shot::take(cx, handle)),
+        "hovering the block shows copy"
+    );
+}
+
 const TWELVE_COLUMNS: &str = "Columns.\n\n| First col | Second col | Third col | Fourth col | Fifth col | Sixth col | Seventh col | Eighth col | Ninth col | Tenth col | Eleventh col | Twelfth col |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| one value | two value | three value | four value | five value | six value | seven value | eight value | nine value | ten value | eleven value | twelve value |";
 
 fn assert_many_columns_scroll(cx: &mut HeadlessAppContext) {
@@ -2720,7 +2801,7 @@ fn assert_many_columns_scroll(cx: &mut HeadlessAppContext) {
 }
 
 fn assert_top_fade_over_table(cx: &mut HeadlessAppContext) {
-    let (handle, view) = open_table_window(cx, WIDE_TABLE, 340.0);
+    let (handle, view) = open_table_window(cx, WIDE_TABLE, 300.0);
     drive(cx, handle, |_, cx| {
         view.update(cx, |this, cx| this.set_appearance(Appearance::Dark, cx));
     });
@@ -2920,9 +3001,8 @@ fn assert_bubbles_and_banners_fit_at_all_widths(cx: &mut HeadlessAppContext) {
                 .iter()
                 .map(|table| table.bounds())
                 .collect();
-            let parts = window
-                .find_all("transcript-assistant-part")
-                .into_iter()
+            let parts = (0..3usize)
+                .flat_map(|i| window.find_all(("transcript-assistant-part", i)))
                 .map(|part| part.bounds());
             for bubble in bubbles.into_iter().chain(parts) {
                 let hosts_table = tables.iter().any(|table| bubble.contains(&table.origin));
@@ -2968,11 +3048,11 @@ fn assert_bubbles_and_banners_fit_at_all_widths(cx: &mut HeadlessAppContext) {
             .iter()
             .map(|table| table.bounds())
             .collect();
-        for id in [
-            "transcript-user",
-            "transcript-assistant",
-            "transcript-assistant-part",
-        ] {
+        let ids = ["transcript-user", "transcript-assistant"]
+            .map(ElementId::from)
+            .into_iter()
+            .chain((0..3usize).map(|i| ElementId::from(("transcript-assistant-part", i))));
+        for id in ids {
             for bubble in window.find_all(id) {
                 let b = bubble.bounds();
                 let hosts_table = tables.iter().any(|table| b.contains(&table.origin));
@@ -3773,12 +3853,6 @@ fn assert_chrome_inline_and_code_bounds(window: &mut Window) {
     assert!(window.try_find("inline-citation-chip").is_some());
     assert!(window.try_find("inline-file-chip").is_some());
 
-    let code_headers = window.find_all("block-code-header");
-    assert_eq!(code_headers.len(), 2);
-    assert_eq!(
-        code_headers[0].bounds().size.height,
-        px(tokens::CODE_HEADER_HEIGHT)
-    );
     let codes = window.find_all("block-code");
     assert_eq!(codes.len(), 2);
     assert_eq!(codes[0].label(), Some("rust"));
@@ -6380,6 +6454,7 @@ fn main() {
     assert_selection_spans_blocks(&mut cx);
     assert_icons_centred(&mut cx);
     assert_wide_table_card_and_scroll(&mut cx);
+    assert_code_block_card(&mut cx);
     assert_many_columns_scroll(&mut cx);
     assert_top_fade_over_table(&mut cx);
     assert_bubbles_and_banners_fit_at_all_widths(&mut cx);

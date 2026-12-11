@@ -33,6 +33,7 @@ const MERMAID_INLINE_SCALE: f32 = 1.0;
 const MERMAID_MODAL_SCALE: f32 = 2.0;
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0100_0000_01b3;
+const CODE_GROUP: &str = "block-code-group";
 
 #[derive(Clone)]
 pub(crate) enum MermaidEntry {
@@ -534,50 +535,27 @@ fn render_code_block(
         .test_support()
         .role(Role::Button)
         .aria_label(if copied { "Copied" } else { "Copy code" })
-        .cursor_pointer()
+        .absolute()
+        .top(px(tokens::CODE_COPY_INSET))
+        .right(px(tokens::CODE_COPY_INSET))
+        .size(px(tokens::CODE_COPY_SIZE))
         .rounded(px(tokens::RADIUS_SM))
-        .px(px(6.0))
-        .py(px(3.0))
+        .cursor_pointer()
+        .bg(rgb(palette.bg_code))
         .hover(|s| s.bg(rgba(palette.bg_hover)))
+        .when(!copied, |d| {
+            d.opacity(0.0).group_hover(CODE_GROUP, |s| s.opacity(1.0))
+        })
         .flex()
-        .flex_row()
         .items_center()
-        .gap(px(4.0))
-        .text_size(px(tokens::FONT_SIZE_XS))
-        .line_height(px(tokens::LINE_HEIGHT_XS))
-        .text_color(rgba(palette.text_secondary))
+        .justify_center()
         .on_click(move |_, window, cx| copy_handler(key, copy_text.clone(), window, cx))
         .child(icon(
             if copied { Icon::Check } else { Icon::Copy },
-            12.0,
-            12.0,
+            tokens::CODE_COPY_ICON_SIZE,
+            tokens::CODE_COPY_ICON_SIZE,
             rgba(palette.icon_secondary),
-        ))
-        .child(if copied { "Copied" } else { "Copy" });
-
-    let header = div()
-        .id("block-code-header")
-        .test_support()
-        .h(px(tokens::CODE_HEADER_HEIGHT))
-        .w_full()
-        .px(px(tokens::CODE_PAD_X))
-        .border_b(px(tokens::BORDER_HAIRLINE))
-        .border_color(rgba(palette.border_tertiary))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .child(
-            div()
-                .id("block-code-lang")
-                .test_support()
-                .text_size(px(tokens::FONT_SIZE_XS))
-                .line_height(px(tokens::LINE_HEIGHT_XS))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgba(palette.text_secondary))
-                .child(language.to_owned()),
-        )
-        .child(copy_btn);
+        ));
 
     let longest_ticks = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest_ticks.max(2) + 1);
@@ -600,8 +578,8 @@ fn render_code_block(
         .when(collapsible && !expanded, |d| {
             d.max_h(px(tokens::CODE_MAX_HEIGHT)).overflow_y_hidden()
         })
-        .px(px(tokens::CODE_PAD_X))
-        .py(px(tokens::CODE_PAD_Y))
+        .px(px(tokens::CODE_BLOCK_PAD_X))
+        .py(px(tokens::CODE_BLOCK_PAD_Y))
         .flex()
         .child(
             div()
@@ -625,15 +603,16 @@ fn render_code_block(
         .test_support()
         .role(Role::Group)
         .aria_label(language.to_owned())
+        .group(CODE_GROUP)
+        .relative()
         .w_full()
-        .rounded(px(tokens::BLOCK_RADIUS))
-        .bg(rgb(palette.bg_elevated))
+        .rounded(px(tokens::CODE_BLOCK_RADIUS))
+        .bg(rgb(palette.bg_code))
         .border(px(tokens::BORDER_HAIRLINE))
         .border_color(rgba(palette.border_secondary))
         .overflow_hidden()
         .flex()
         .flex_col()
-        .child(header)
         .child(body)
         .when(collapsible, |d| {
             d.child(
@@ -658,6 +637,7 @@ fn render_code_block(
                     .child(if expanded { "Show less" } else { "Show more" }),
             )
         })
+        .child(copy_btn)
         .into_any_element()
 }
 

@@ -90,6 +90,9 @@ fn main() {
         );
         assert_eq!(window.find("block-code").label(), Some("rust"));
         assert_eq!(window.find("block-code-copy").label(), Some("Copy code"));
+        let block = window.find("block-code").bounds();
+        window.simulate_mouse_move(block.center(), cx);
+        window.render_frame(cx);
         window.click("block-code-copy", cx);
         window.render_frame(cx);
         assert_eq!(window.find("block-code-copy").label(), Some("Copied"));

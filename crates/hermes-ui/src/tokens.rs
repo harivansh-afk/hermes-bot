@@ -71,6 +71,7 @@ pub struct Palette {
     pub bg_sidebar: u32,
     pub bg_elevated: u32,
     pub bg_elevated_hover: u32,
+    pub bg_code: u32,
     pub bg_scrim: u32,
     pub bg_hover: u32,
     pub bg_active: u32,
@@ -128,6 +129,7 @@ pub const LIGHT: Palette = Palette {
     bg_sidebar: 0xf5f5f5,
     bg_elevated: 0xffffff,
     bg_elevated_hover: 0xf1f1f1,
+    bg_code: 0xfafafa,
     bg_scrim: 0x00000080,
     bg_hover: 0x1c1c1c0f,
     bg_active: 0x1c1c1c14,
@@ -177,6 +179,7 @@ pub const DARK: Palette = Palette {
     bg_sidebar: 0x0e0e0e,
     bg_elevated: 0x1f1f1f,
     bg_elevated_hover: 0x2c2c2c,
+    bg_code: 0x161616,
     bg_scrim: 0x000000b2,
     bg_hover: 0xf5f5f50f,
     bg_active: 0xf5f5f514,
@@ -530,7 +533,7 @@ pub const DELIVERED_CAPTION_GAP: f32 = 4.0;
 pub const SCROLL_BTN_SIZE: f32 = 32.0;
 pub const SCROLL_BTN_ICON_SIZE: f32 = 16.0;
 pub const SCROLL_BTN_THRESHOLD: f32 = 80.0;
-pub const SCROLL_BTN_GAP: f32 = 16.0;
+pub const SCROLL_BTN_GAP: f32 = 8.0;
 pub const SCROLL_BTN_RISE: f32 = 6.0;
 
 pub const FOLD_ROW_PAD_X: f32 = 10.0;
@@ -864,8 +867,14 @@ pub const STEP_ROW_GAP: f32 = 8.0;
 pub const STEP_ICON_SIZE: f32 = 14.0;
 
 pub const BLOCK_GAP: f32 = 10.0;
+pub const MESSAGE_SEGMENT_GAP: f32 = 12.0;
 pub const BLOCK_RADIUS: f32 = 12.0;
-pub const CODE_HEADER_HEIGHT: f32 = 32.0;
+pub const CODE_BLOCK_RADIUS: f32 = 10.0;
+pub const CODE_BLOCK_PAD_X: f32 = 10.0;
+pub const CODE_BLOCK_PAD_Y: f32 = 5.0;
+pub const CODE_COPY_SIZE: f32 = 20.0;
+pub const CODE_COPY_INSET: f32 = 6.0;
+pub const CODE_COPY_ICON_SIZE: f32 = 12.0;
 pub const CODE_PAD_X: f32 = 12.0;
 pub const CODE_PAD_Y: f32 = 10.0;
 pub const CODE_MAX_HEIGHT: f32 = 320.0;

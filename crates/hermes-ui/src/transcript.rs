@@ -1190,7 +1190,16 @@ impl Transcript {
                 rendered_blocks,
                 args.corners,
                 args.max_w,
-                media_only,
+                if media_only {
+                    BubbleFit::Media
+                } else if parsed_blocks
+                    .iter()
+                    .any(|block| matches!(block.kind, BlockKind::Code { .. }))
+                {
+                    BubbleFit::Fill
+                } else {
+                    BubbleFit::Hug
+                },
                 args.palette,
             )
         };
@@ -1704,13 +1713,20 @@ fn render_user_bubble(
         .into_any_element()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BubbleFit {
+    Hug,
+    Media,
+    Fill,
+}
+
 fn render_assistant_bubble(
-    id: &'static str,
+    id: impl Into<ElementId>,
     text: &str,
     rendered_blocks: Vec<AnyElement>,
     corners: Corners,
     max_w: f32,
-    media_only: bool,
+    fit: BubbleFit,
     palette: Palette,
 ) -> AnyElement {
     div()
@@ -1720,7 +1736,8 @@ fn render_assistant_bubble(
         .aria_label(text.to_owned())
         .min_w_0()
         .max_w(px(max_w))
-        .when(!media_only, |d| {
+        .when(fit == BubbleFit::Fill, |d| d.w(px(max_w)))
+        .when(fit != BubbleFit::Media, |d| {
             d.rounded_tl(px(f32::from(corners.top_left)))
                 .rounded_tr(px(f32::from(corners.top_right)))
                 .rounded_bl(px(f32::from(corners.bottom_left)))
@@ -1748,29 +1765,38 @@ fn render_assistant_with_tables(
 ) -> AnyElement {
     let mut parts: Vec<AnyElement> = Vec::new();
     let mut prose: Vec<AnyElement> = Vec::new();
-    let bubble_of = |children: Vec<AnyElement>| {
+    let mut prose_fit = BubbleFit::Hug;
+    let bubble_of = |children: Vec<AnyElement>, fit: BubbleFit, part: usize| {
         render_assistant_bubble(
-            "transcript-assistant-part",
+            ("transcript-assistant-part", part),
             "",
             children,
             args.corners,
             args.max_w,
-            false,
+            fit,
             args.palette,
         )
     };
     for (block, element) in parsed_blocks.iter().zip(rendered_blocks) {
         if matches!(block.kind, BlockKind::Table { .. }) {
             if !prose.is_empty() {
-                parts.push(bubble_of(std::mem::take(&mut prose)));
+                parts.push(bubble_of(
+                    std::mem::take(&mut prose),
+                    prose_fit,
+                    parts.len(),
+                ));
             }
+            prose_fit = BubbleFit::Hug;
             parts.push(element);
         } else {
+            if matches!(block.kind, BlockKind::Code { .. }) {
+                prose_fit = BubbleFit::Fill;
+            }
             prose.push(element);
         }
     }
     if !prose.is_empty() {
-        parts.push(bubble_of(prose));
+        parts.push(bubble_of(prose, prose_fit, parts.len()));
     }
     div()
         .id("transcript-assistant")
@@ -1781,7 +1807,7 @@ fn render_assistant_with_tables(
         .flex()
         .flex_col()
         .items_start()
-        .gap(px(tokens::BLOCK_GAP))
+        .gap(px(tokens::MESSAGE_SEGMENT_GAP))
         .children(parts)
         .into_any_element()
 }
