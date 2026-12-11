@@ -2017,6 +2017,13 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
     drive(cx, handle, |window, _| {
         assert!(newest_reply_is_in_view(window));
     });
+    let shrunk = other_chat[..1].to_vec();
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |view, cx| view.set_rows(&shrunk, cx));
+    });
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find_by_label(NEWEST_REPLY).is_none());
+    });
 }
 
 fn newest_reply_is_in_view(window: &Window) -> bool {
@@ -4908,8 +4915,7 @@ fn assert_composer_states_picker_attachments_reply_drafts_slash(cx: &mut Headles
     });
     advance(cx, handle, 350);
     drive(cx, handle, |window, cx| {
-        assert_eq!(window.find("composer-reply").bounds().size.height, px(36.0));
-        assert_eq!(
+        assert_eq!(window.find("composer-reply").bounds().size.height, px(36.0));        assert_eq!(
             window
                 .find(("composer-attachment-thumb", 0usize))
                 .bounds()
