@@ -671,7 +671,8 @@ fn render_table_block(
     ctx: &BlockRenderContext<'_>,
 ) -> AnyElement {
     let style = text_view_style(ctx.appearance, ctx.bot_color);
-    let widths = table_column_widths(header, rows, ctx);
+    let avail = ctx.card_max_w - 2.0 * tokens::BORDER_HAIRLINE;
+    let widths = table_column_widths(header, rows, avail, ctx);
     let inner_w: f32 = widths.iter().sum();
     let row_of = |id: ElementId, cells: &[String], is_header: bool| {
         div()
@@ -722,7 +723,7 @@ fn render_table_block(
         .role(Role::Group)
         .aria_label("Table")
         .relative()
-        .w(px(ctx.card_max_w.min(inner_w)))
+        .w(px(inner_w.min(avail) + 2.0 * tokens::BORDER_HAIRLINE))
         .rounded(px(tokens::TABLE_CARD_RADIUS))
         .bg(rgb(palette.bg_elevated))
         .border(px(tokens::BORDER_HAIRLINE))
@@ -733,8 +734,9 @@ fn render_table_block(
                 .id(("block-table-scroll", idx))
                 .test_support()
                 .w_full()
-                .overflow_x_scroll()
-                .restrict_scroll_to_axis()
+                .when(inner_w.round() > avail.round(), |d| {
+                    d.overflow_x_scroll().restrict_scroll_to_axis()
+                })
                 .child(
                     div()
                         .id(("block-table-inner", idx))
@@ -779,6 +781,7 @@ fn render_table_block(
 fn table_column_widths(
     header: &[String],
     rows: &[Vec<String>],
+    avail: f32,
     ctx: &BlockRenderContext<'_>,
 ) -> Vec<f32> {
     let regular = ctx.text_system.resolve_font(&ctx.font);
@@ -793,24 +796,53 @@ fn table_column_widths(
             .map(|ch| tokens::unzoom(ctx.text_system.layout_width(font_id, size, ch)))
             .sum();
         (ink + 2.0 * tokens::TABLE_CELL_PAD_X)
-            .clamp(tokens::TABLE_COL_MIN_WIDTH, tokens::TABLE_COL_MAX_WIDTH)
+            .max(tokens::TABLE_COL_MIN_WIDTH)
+            .min(avail)
     };
-    let mut widths: Vec<f32> = header.iter().map(|cell| natural(medium, cell)).collect();
+    let wraps = |text: &str| text.trim().contains(char::is_whitespace);
+    let mut columns: Vec<(f32, bool)> = header
+        .iter()
+        .map(|cell| (natural(medium, cell), wraps(cell)))
+        .collect();
     for cells in rows {
         for (col, cell) in cells.iter().enumerate() {
-            let width = natural(regular, cell);
-            match widths.get_mut(col) {
-                Some(existing) => *existing = existing.max(width),
-                None => widths.push(width),
+            let column = (natural(regular, cell), wraps(cell));
+            match columns.get_mut(col) {
+                Some((width, wrappable)) => {
+                    *width = width.max(column.0);
+                    *wrappable |= column.1;
+                }
+                None => columns.push(column),
             }
         }
     }
-    let total: f32 = widths.iter().sum();
-    if total > 0.0 && total < ctx.card_max_w {
-        let scale = ctx.card_max_w / total;
-        widths.iter_mut().for_each(|width| *width *= scale);
-    }
-    widths
+    let total: f32 = columns.iter().map(|(width, _)| width).sum();
+    let slack: f32 = columns
+        .iter()
+        .filter(|(_, wrappable)| *wrappable)
+        .map(|(width, _)| width - tokens::TABLE_COL_MIN_WIDTH)
+        .sum();
+    let shrink = if slack > 0.0 {
+        ((total - avail) / slack).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let grow = if total > 0.0 && total < avail {
+        avail / total
+    } else {
+        1.0
+    };
+    columns
+        .into_iter()
+        .map(|(width, wrappable)| {
+            let shrunk = if wrappable {
+                width - (width - tokens::TABLE_COL_MIN_WIDTH) * shrink
+            } else {
+                width
+            };
+            shrunk * grow
+        })
+        .collect()
 }
 
 fn render_mermaid_block(
