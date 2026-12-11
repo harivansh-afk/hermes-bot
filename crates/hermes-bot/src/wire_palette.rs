@@ -472,7 +472,7 @@ mod tests {
             bot("alpha", "Alpha", Activity::Idle, Attention::None),
             bot("beta", "Beta", Activity::Blocked, Attention::NeedsAnswer),
         ];
-        let mut vcx = gpui_kit::VisualTestContext::from_window(handle, &mut cx);
+        let mut vcx = gpui_kit::VisualTestContext::from_window(handle, &cx);
         vcx.deactivate_window();
         cx.update(|cx| wire.sync(&client, &bots_asking, &view, handle, cx));
         let shown = cx.shown_system_notifications();
