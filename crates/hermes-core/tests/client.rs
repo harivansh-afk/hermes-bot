@@ -2076,3 +2076,65 @@ fn the_default_bot_is_pinned_unless_a_stored_pin_says_otherwise() {
     );
     assert!(client.bots()[0].pinned);
 }
+
+fn configures(effects: &[Effect]) -> Vec<&Effect> {
+    effects
+        .iter()
+        .filter(|effect| effect.call.method() == "profiles.configure")
+        .collect()
+}
+
+#[test]
+fn a_pin_made_while_not_online_is_sent_once_online_and_survives_the_listing() {
+    let mut warm = Client::new(SEED);
+    let listing = one(warm.step(Input::Conn(ConnState::Ready), NOW));
+    ok(&mut warm, &listing, profiles_with_bot_chat("sid-main"));
+    let mut client = Client::new(SEED);
+    client.restore(warm.saved_roster());
+    client.step(Input::Conn(ConnState::Connecting), NOW);
+    let offline = client.step(
+        Input::UnpinBot {
+            profile: "default".to_owned(),
+        },
+        NOW,
+    );
+    assert!(configures(&offline).is_empty(), "nothing is sent offline");
+    assert!(!client.bots()[0].pinned);
+
+    let listing = one(client.step(Input::Conn(ConnState::Ready), NOW));
+    let after = ok(&mut client, &listing, profiles_with_bot_chat("sid-main"));
+    assert!(
+        !client.bots()[0].pinned,
+        "the server listing does not undo the pending unpin"
+    );
+    let sent = configures(&after);
+    assert_eq!(sent.len(), 1, "the held unpin is sent once online");
+    assert_eq!(
+        sent[0].call.params()["ui_meta"]["hermes-bot"]["pinned"],
+        json!(false)
+    );
+
+    client.step(Input::Conn(ConnState::Backoff), NOW);
+    let listing = one(client.step(Input::Conn(ConnState::Ready), NOW));
+    let resent = ok(&mut client, &listing, profiles_with_bot_chat("sid-main"));
+    let resent = configures(&resent);
+    assert_eq!(
+        resent.len(),
+        1,
+        "a write lost with the connection is sent again"
+    );
+
+    let applied = serde_json::from_value(json!({"ok": true, "applied": {"ui_meta": true}}))
+        .expect("configure decode");
+    ok(&mut client, resent[0], Reply::ProfilesConfigure(applied));
+    let listing = one(client.step(Input::Conn(ConnState::Ready), NOW));
+    let settled = ok(&mut client, &listing, profiles_with_bot_chat("sid-main"));
+    assert!(
+        configures(&settled).is_empty(),
+        "an applied write is not sent again"
+    );
+    assert!(
+        client.bots()[0].pinned,
+        "once applied, the server listing is the truth again"
+    );
+}

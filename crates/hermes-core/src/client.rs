@@ -281,6 +281,7 @@ struct Bot {
     last_active_unix: Option<i64>,
     saved_rows: Vec<Row>,
     pending_bot_outbox: Vec<Outgoing>,
+    pending_meta: Vec<BotMetaPatch>,
     unread: bool,
     routines: Option<Vec<Routine>>,
     mcp_servers: Option<Vec<McpServer>>,
@@ -768,7 +769,10 @@ impl Client {
             return;
         };
         match (purpose, reply) {
-            (Purpose::Profiles, Ok(Reply::ProfilesList(list))) => self.profiles(list),
+            (Purpose::Profiles, Ok(Reply::ProfilesList(list))) => {
+                self.profiles(list);
+                self.send_pending_meta();
+            }
             (
                 Purpose::Attach {
                     profile,
@@ -833,7 +837,7 @@ impl Client {
             ) => self.bot_configured(&profile, patch, retried, reply),
             (Purpose::ReapplyBotMeta { profile, patch }, Ok(Reply::ProfilesList(list))) => {
                 self.profiles(list);
-                self.reapply_bot_meta(&profile, patch);
+                self.send_bot_meta(&profile, patch, true);
             }
             (Purpose::Create { name }, reply) => self.created(name, reply),
             (Purpose::Created { name }, reply) => {
@@ -1940,18 +1944,8 @@ impl Client {
             return;
         };
         bot.apply_meta_patch(&patch);
-        let params = bot.meta.configure_params(profile);
-        if self.link != Link::Online {
-            return;
-        }
-        self.call(
-            Purpose::ConfigureBot {
-                profile: profile.to_owned(),
-                patch,
-                retried: false,
-            },
-            Call::ProfilesConfigure(params),
-        );
+        bot.pending_meta.push(patch.clone());
+        self.send_bot_meta(profile, patch, false);
     }
 
     fn bot_configured(
@@ -1961,20 +1955,13 @@ impl Client {
         retried: bool,
         reply: ProfilesConfigureReply,
     ) {
-        if reply.ok && reply.applied.ui_meta == Some(true) {
-            if let Some(revs) = &reply.applied.ui_meta_revisions
-                && let Some(bot) = self.bot_mut(profile)
-            {
-                bot.meta.update_revisions(revs);
-            }
-            return;
-        }
+        let applied = reply.ok && reply.applied.ui_meta == Some(true);
         let has_conflict = reply
             .applied
             .ui_meta_conflicts
             .as_ref()
             .is_some_and(|conflicts| !conflicts.is_empty());
-        if has_conflict && !retried && self.link == Link::Online {
+        if !applied && has_conflict && !retried && self.link == Link::Online {
             self.call(
                 Purpose::ReapplyBotMeta {
                     profile: profile.to_owned(),
@@ -1982,14 +1969,38 @@ impl Client {
                 },
                 Call::ProfilesList,
             );
+            return;
         }
-    }
-
-    fn reapply_bot_meta(&mut self, profile: &str, patch: BotMetaPatch) {
         let Some(bot) = self.bot_mut(profile) else {
             return;
         };
-        bot.apply_meta_patch(&patch);
+        if let Some(sent) = bot
+            .pending_meta
+            .iter()
+            .position(|pending| *pending == patch)
+        {
+            bot.pending_meta.drain(..=sent);
+        }
+        if applied && let Some(revs) = &reply.applied.ui_meta_revisions {
+            bot.meta.update_revisions(revs);
+        }
+    }
+
+    fn send_pending_meta(&mut self) {
+        let pending: Vec<(String, BotMetaPatch)> = self
+            .bots
+            .iter()
+            .filter_map(|bot| Some((bot.profile.clone(), bot.pending_meta.last()?.clone())))
+            .collect();
+        for (profile, patch) in pending {
+            self.send_bot_meta(&profile, patch, false);
+        }
+    }
+
+    fn send_bot_meta(&mut self, profile: &str, patch: BotMetaPatch, retried: bool) {
+        let Some(bot) = self.bots.iter().find(|bot| bot.profile == profile) else {
+            return;
+        };
         let params = bot.meta.configure_params(profile);
         if self.link != Link::Online {
             return;
@@ -1998,7 +2009,7 @@ impl Client {
             Purpose::ConfigureBot {
                 profile: profile.to_owned(),
                 patch,
-                retried: true,
+                retried,
             },
             Call::ProfilesConfigure(params),
         );
@@ -2677,6 +2688,7 @@ impl Bot {
             last_active_unix: None,
             saved_rows: Vec::new(),
             pending_bot_outbox: Vec::new(),
+            pending_meta: Vec::new(),
             unread: false,
             routines: None,
             mcp_servers: None,
@@ -2708,6 +2720,9 @@ impl Bot {
         bot.model = row.model.unwrap_or_default();
         bot.is_default = row.is_default;
         bot.meta = meta;
+        for patch in bot.pending_meta.clone() {
+            bot.apply_meta_patch(&patch);
+        }
         bot.last_active_unix = bot.last_active_unix.max(listed_active);
         if !preview.is_empty() && bot.bot_chat().and_then(|c| c.session.as_ref()).is_none() {
             bot.preview.clone_from(&preview);
