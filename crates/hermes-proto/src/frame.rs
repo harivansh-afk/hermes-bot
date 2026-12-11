@@ -33,7 +33,7 @@ impl RpcError {
     pub fn stale_generation(&self) -> Option<(u64, u64)> {
         let data = self.data.as_ref()?;
         let reason = data["reason"].as_str()?;
-        if reason != "stale_generation" && reason != "stale_revision" {
+        if reason != "stale_generation" && reason != "revision_conflict" {
             return None;
         }
         let revision = data["revision"].as_u64()?;
