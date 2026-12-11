@@ -72,6 +72,16 @@ fn wait_for_profile(
     }
 }
 
+fn wait_for_history(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, what: &str) {
+    let start = Instant::now();
+    wait_until(cx, handle, what, |window| {
+        window
+            .try_find_by_label("Hello from the end to end test.")
+            .is_some()
+    });
+    eprintln!("{what}: {:?}", start.elapsed());
+}
+
 fn find_side_chat_id(window: &Window, skip: &str) -> Option<String> {
     window
         .find_all_by_role(Role::Button)
@@ -147,6 +157,28 @@ fn e2e_sidebar() {
     let forgotten = Rc::new(Cell::new(false));
 
     let mut cx = headless();
+    let warming = cx.update(|cx| {
+        let ep = endpoint.clone();
+        hermes_bot::open(
+            ep.clone(),
+            setup(&cache1, 10, move || Some(ep.clone()), &forgotten),
+            cx,
+        )
+    });
+    let warm = opened(&mut cx, warming);
+    wait_until(&mut cx, warm, "roster to load", |window| {
+        window.try_find("roster-row-default").is_some() && window.try_find("link-banner").is_none()
+    });
+    send(&mut cx, warm, "say hello");
+    wait_until(&mut cx, warm, "Bot Chat reply", |window| {
+        window
+            .try_find_by_label("Hello from the end to end test.")
+            .is_some()
+    });
+    cx.update_window(warm, |_, window, _| window.remove_window())
+        .expect("close warm-up window");
+    cx.run_until_parked();
+
     let opening = cx.update(|cx| {
         let ep = endpoint.clone();
         hermes_bot::open(
@@ -169,6 +201,11 @@ fn e2e_sidebar() {
         assert!(window.try_find("sidebar-chats-reveal-default").is_none());
     })
     .expect("window open");
+    wait_for_history(
+        &mut cx,
+        handle,
+        "Bot Chat history after restart from cache, no click",
+    );
 
     right_click(&mut cx, handle, "roster-row-default");
     wait_until(&mut cx, handle, "New chat in the bot menu", |window| {
@@ -226,14 +263,8 @@ fn e2e_sidebar() {
 
     send(&mut cx, handle, "say hello");
     wait_until(&mut cx, handle, "side chat reply", |window| {
-        window
-            .try_find_by_label("Hello from the end to end test.")
-            .is_some()
+        counts(window) == (1, 1)
     });
-    cx.update_window(handle, |_, window, _| {
-        assert_eq!(counts(window), (1, 1));
-    })
-    .expect("window open");
 
     right_click(&mut cx, handle, side_row_id.clone());
     wait_until(&mut cx, handle, "side chat context menu", |window| {
@@ -383,6 +414,12 @@ fn e2e_sidebar() {
                     .is_some()
                 && window.try_find("link-banner").is_none()
         },
+    );
+
+    wait_for_history(
+        &mut cx,
+        handle2,
+        "Bot Chat history on a fresh cache, no click",
     );
 
     click(&mut cx, handle2, "sidebar-new-bot");

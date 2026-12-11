@@ -3382,6 +3382,10 @@ fn halo_to_shape_ratio(
             );
         }
     }
+    assert!(
+        fill.0 <= fill.2 && ring.0 <= ring.2,
+        "no {prefix} shape fill or halo found in the selected cell: fill {fill:?}, ring {ring:?}"
+    );
     let span = |a: u32, b: u32| (b + 1).saturating_sub(a) as f32;
     (
         span(ring.0, ring.2) / span(fill.0, fill.2),
@@ -3592,11 +3596,20 @@ fn assert_new_bot_dialog(
         looks.insert(picked_look(window));
     });
     assert_new_bot_geometry(cx, handle);
-    let (ring_w, ring_h) = halo_to_shape_ratio(cx, handle, "new-bot");
-    assert!(
-        (1.18..1.36).contains(&ring_w) && (1.18..1.36).contains(&ring_h),
-        "the selected shape halo follows the outline 1.27x out, got {ring_w}x{ring_h}"
-    );
+    drive(cx, handle, |window, cx| {
+        window.click("new-bot-color-violet", cx)
+    });
+    for shape in Shape::PICKER {
+        let id = SharedString::from(format!("new-bot-shape-{}", shape.as_str()));
+        drive(cx, handle, |window, cx| window.click(id.clone(), cx));
+        advance(cx, handle, 200);
+        let (ring_w, ring_h) = halo_to_shape_ratio(cx, handle, "new-bot");
+        assert!(
+            (1.18..1.36).contains(&ring_w) && (1.18..1.36).contains(&ring_h),
+            "the {} halo follows the outline 1.27x out, got {ring_w}x{ring_h}",
+            shape.as_str()
+        );
+    }
     drive(cx, handle, |window, cx| {
         window.click("new-bot-create", cx);
         window.input("scout", cx);

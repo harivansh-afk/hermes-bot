@@ -1751,3 +1751,116 @@ fn cron_sessions_carry_source_and_are_excluded_from_chats() {
     );
     assert_eq!(client.selected_chat(), Some("search-hit-sid"));
 }
+
+fn bot_chat_with_history() -> (String, Box<SessionSnapshot>) {
+    let reconnect = Recording::new(RECONNECT);
+    let snapshot: SessionSnapshot =
+        serde_json::from_value(reconnect.result("session.resume")).expect("snapshot decodes");
+    (snapshot.session_id.clone(), Box::new(snapshot))
+}
+
+fn profiles_with_bot_chat(sid: &str) -> Reply {
+    Reply::ProfilesList(
+        serde_json::from_value(json!({
+            "profiles": [{
+                "name": "default",
+                "is_default": true,
+                "model": "fake-model",
+                "canonical_session": {"id": sid, "title": "Bot Chat", "message_count": 2},
+            }]
+        }))
+        .expect("profiles decode"),
+    )
+}
+
+fn chat_list(sid: &str, scope: &str) -> Reply {
+    Reply::SessionList(
+        serde_json::from_value(json!({
+            "sessions": [{"session_id": sid, "id": sid, "title": "Bot Chat", "message_count": 2}],
+            "scope": scope,
+            "next_cursor": null,
+        }))
+        .expect("session list decodes"),
+    )
+}
+
+fn resumes(effects: &[Effect], sid: &str) -> usize {
+    effects
+        .iter()
+        .filter(|effect| {
+            matches!(&effect.call, Call::SessionResume(params) if params.session_id == sid)
+        })
+        .count()
+}
+
+fn first_attach_fails(client: &mut Client, sid: &str) {
+    let listing = one(client.step(Input::Conn(ConnState::Ready), NOW));
+    let resume = one(ok(client, &listing, profiles_with_bot_chat(sid)));
+    assert_eq!(resumes(std::slice::from_ref(&resume), sid), 1);
+    assert!(closed(client, &resume).is_empty());
+    assert!(client.rows().is_empty());
+}
+
+#[test]
+fn a_failed_first_attach_retries_once_on_the_next_chat_list_and_shows_the_history() {
+    let (sid, snapshot) = bot_chat_with_history();
+    let mut client = Client::new(SEED);
+    first_attach_fails(&mut client, &sid);
+
+    let lists = client.step(Input::ListChats("default".to_owned()), NOW);
+    assert_eq!(lists.len(), 2);
+    let retry = one(ok(&mut client, &lists[0], chat_list(&sid, "live")));
+    assert_eq!(resumes(std::slice::from_ref(&retry), &sid), 1);
+    assert!(ok(&mut client, &lists[1], chat_list(&sid, "stored")).is_empty());
+
+    ok(&mut client, &retry, Reply::SessionResume(snapshot));
+    let rows = client.rows();
+    assert!(
+        matches!(bodies(&rows)[..], [RowBody::User { text, .. }] if text == "stream across reconnect"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_second_attach_failure_stops_retrying_and_shows_an_error_until_selected() {
+    let (sid, _) = bot_chat_with_history();
+    let mut client = Client::new(SEED);
+    first_attach_fails(&mut client, &sid);
+
+    let listing = one(client.step(Input::RefreshProfiles, NOW));
+    let retry = one(ok(&mut client, &listing, profiles_with_bot_chat(&sid)));
+    assert_eq!(resumes(std::slice::from_ref(&retry), &sid), 1);
+    assert!(closed(&mut client, &retry).is_empty());
+
+    let listing = one(client.step(Input::RefreshProfiles, NOW));
+    assert!(ok(&mut client, &listing, profiles_with_bot_chat(&sid)).is_empty());
+    let lists = client.step(Input::ListChats("default".to_owned()), NOW);
+    assert!(ok(&mut client, &lists[0], chat_list(&sid, "live")).is_empty());
+    assert!(ok(&mut client, &lists[1], chat_list(&sid, "stored")).is_empty());
+    assert!(
+        matches!(bodies(&client.rows())[..], [RowBody::Failed { text }] if text.contains("did not load")),
+        "{:?}",
+        client.rows()
+    );
+
+    let select = client.step(Input::Select("default".to_owned()), NOW);
+    assert_eq!(resumes(&select, &sid), 1);
+}
+
+#[test]
+fn selecting_a_bot_after_its_chat_failed_twice_attaches_it_again() {
+    let (sid, _) = bot_chat_with_history();
+    let mut client = Client::new(SEED);
+    first_attach_fails(&mut client, &sid);
+    let lists = client.step(Input::ListChats("default".to_owned()), NOW);
+    let retry = one(ok(&mut client, &lists[0], chat_list(&sid, "live")));
+    assert!(ok(&mut client, &lists[1], chat_list(&sid, "stored")).is_empty());
+    assert!(closed(&mut client, &retry).is_empty());
+    assert!(matches!(
+        bodies(&client.rows())[..],
+        [RowBody::Failed { .. }]
+    ));
+
+    let select = client.step(Input::Select("default".to_owned()), NOW);
+    assert_eq!(resumes(&select, &sid), 1);
+}
