@@ -234,13 +234,14 @@ fn e2e_palette() {
     press(&mut cx, handle, "cmd-f");
     cx.update_window(handle, |_, window, cx| window.input("def", cx))
         .expect("window is open");
-    wait_until(&mut cx, handle, "cmd-f focuses search", |window| {
-        window.try_find("roster-row-default").is_some()
-            && window.try_find("roster-row-helper").is_none()
+    wait_until(&mut cx, handle, "cmd-f opens the palette", |window| {
+        window.try_find("palette-item-bot-default").is_some()
+            && window.try_find("palette-item-bot-helper").is_none()
+            && window.try_find("roster-row-helper").is_some()
     });
     press(&mut cx, handle, "escape");
-    wait_until(&mut cx, handle, "escape clears search", |window| {
-        window.try_find("roster-row-helper").is_some()
+    wait_until(&mut cx, handle, "escape closes the palette", |window| {
+        window.try_find("palette").is_none()
     });
 
     press(&mut cx, handle, "cmd-1");

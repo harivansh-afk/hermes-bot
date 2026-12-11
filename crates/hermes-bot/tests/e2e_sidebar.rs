@@ -229,22 +229,6 @@ fn e2e_sidebar() {
         window.try_find(unread_id.clone()).is_some()
     });
 
-    cx.update_window(handle, |_, window, cx| {
-        window.click("sidebar-search-input", cx);
-        window.input("hello", cx);
-    })
-    .expect("window open");
-    let hit_id = SharedString::from(format!("search-hit-{side_sid}"));
-    wait_until(&mut cx, handle, "search messages results", |window| {
-        window.try_find("sidebar-message-results").is_some()
-            && window.try_find(hit_id.clone()).is_some()
-    });
-    cx.update_window(handle, |_, window, cx| window.press("escape", cx))
-        .expect("window open");
-    wait_until(&mut cx, handle, "search cleared", |window| {
-        window.try_find("sidebar-message-results").is_none()
-    });
-
     right_click(&mut cx, handle, side_row_id.clone());
     wait_until(&mut cx, handle, "delete option", |window| {
         window.try_find("ctx-chat-delete").is_some()
@@ -260,18 +244,25 @@ fn e2e_sidebar() {
 
     right_click(&mut cx, handle, "roster-row-default");
     wait_until(&mut cx, handle, "bot context menu", |window| {
-        window.try_find("ctx-bot-pin").is_some() && window.try_find("ctx-bot-edit-avatar").is_some()
+        window.try_find("ctx-bot-pin").is_some() && window.try_find("ctx-bot-rename").is_some()
     });
     click(&mut cx, handle, "ctx-bot-pin");
     wait_until(&mut cx, handle, "default bot pinned", |window| {
         window.try_find("sidebar-pinned").is_some()
     });
 
-    right_click(&mut cx, handle, "roster-row-default");
-    wait_until(&mut cx, handle, "edit avatar menu item", |window| {
-        window.try_find("ctx-bot-edit-avatar").is_some()
+    click(&mut cx, handle, "chat-header-inspector");
+    let mut last = None;
+    wait_until(&mut cx, handle, "the details avatar settles", |window| {
+        let bounds = window
+            .try_find("inspector-avatar")
+            .filter(|avatar| avatar.visible())
+            .map(|avatar| avatar.bounds());
+        let settled = bounds.is_some() && bounds == last;
+        last = bounds;
+        settled
     });
-    click(&mut cx, handle, "ctx-bot-edit-avatar");
+    click(&mut cx, handle, "inspector-avatar");
     wait_until(&mut cx, handle, "avatar editor dialog", |window| {
         window.try_find("avatar-editor").is_some()
     });

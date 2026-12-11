@@ -57,7 +57,7 @@ fn register_handlers(cx: &mut App) {
         });
     });
     cx.on_action(|_: &OpenShortcuts, cx| in_active_window(cx, BotWindow::open_shortcuts));
-    cx.on_action(|_: &FocusSearch, cx| in_active_window(cx, BotWindow::focus_search));
+    cx.on_action(|_: &FocusSearch, cx| in_active_window(cx, BotWindow::open_palette));
     cx.on_action(|_: &PreviousBot, cx| {
         in_active_window(cx, |view, window, cx| view.step_bot(-1, window, cx));
     });

@@ -2,11 +2,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use hermes_avatar::{AvatarRig, Color, Identity, Look, Poke, Shape, Theme, still};
+use hermes_avatar::{AvatarRig, Color, Identity, Look, Poke, Pose, Shape, Theme, Vec2, still};
 use hermes_core::BotSummary;
 
 use crate::avatar::Avatar;
-use crate::form::{ButtonKind, CardButton, card_button};
 use crate::icon::{Icon, icon};
 use crate::sidebar::{ClickHandler, SaveLookHandler};
 use crate::tokens::{self, Appearance, Palette};
@@ -29,6 +28,52 @@ pub(crate) fn bot_identity(bot: &BotSummary) -> Identity {
     bot_look(bot).into_identity(&bot.profile)
 }
 
+fn halo_path(pose: &Pose, bounds: Bounds<Pixels>) -> Option<Path> {
+    let w: f32 = bounds.size.width.into();
+    let h: f32 = bounds.size.height.into();
+    let map = |v: Vec2| {
+        let x = 0.5 + (v.x - 0.5) * tokens::PICKER_HALO_SCALE;
+        let y = 0.5 + (v.y - 0.5) * tokens::PICKER_HALO_SCALE;
+        point(bounds.origin.x + px(x * w), bounds.origin.y + px(y * h))
+    };
+    let mut builder = PathBuilder::stroke(px(tokens::PICKER_RING_WIDTH));
+    builder.move_to(map(pose.body.start));
+    for seg in &pose.body.segments {
+        builder.cubic_bezier_to(map(seg.to), map(seg.c1), map(seg.c2));
+    }
+    builder.close();
+    builder.build().ok()
+}
+
+fn shape_halo(pose: Pose, color: u32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let avatar = Bounds::centered_at(
+                bounds.center(),
+                size(
+                    px(tokens::PICKER_SHAPE_AVATAR),
+                    px(tokens::PICKER_SHAPE_AVATAR),
+                ),
+            );
+            if let Some(path) = halo_path(&pose, avatar) {
+                window.paint_path(path, rgba(color));
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+fn grid_rows(rows: impl Iterator<Item = Div>, gap: f32) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(gap))
+        .children(rows)
+}
+
 pub(crate) fn shape_picker_grid(
     id_prefix: &'static str,
     selected: Look,
@@ -36,15 +81,16 @@ pub(crate) fn shape_picker_grid(
     palette: Palette,
     on_pick: PickShapeHandler,
 ) -> impl IntoElement {
+    let gap = tokens::PICKER_SHAPE_PITCH - tokens::PICKER_SHAPE_CELL;
     let rows = SHAPE_ROWS.iter().map(|range| {
         let cells = Shape::PICKER[range.clone()].iter().map(|&shape| {
             let active = shape == selected.shape;
             let on_pick = on_pick.clone();
-            let id = Identity {
+            let pose = still(Identity {
                 shape,
                 color: selected.color,
                 seed: 0,
-            };
+            });
             div()
                 .id(SharedString::from(format!(
                     "{id_prefix}-shape-{}",
@@ -54,43 +100,31 @@ pub(crate) fn shape_picker_grid(
                 .role(Role::Button)
                 .aria_label(shape.as_str())
                 .aria_selected(active)
+                .relative()
                 .w(px(tokens::PICKER_SHAPE_CELL))
                 .h(px(tokens::PICKER_SHAPE_CELL))
-                .rounded(px(tokens::RADIUS_ROW))
+                .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .when(active, |d| {
-                    d.border(px(tokens::PICKER_RING_WIDTH))
-                        .border_color(rgba(palette.border_primary))
-                        .bg(rgba(palette.bg_active))
-                })
                 .when(!active, |d| d.hover(|s| s.bg(rgba(palette.bg_hover))))
                 .on_click(move |_, window, cx| on_pick(shape, window, cx))
                 .child(Avatar::themed(
-                    still(id),
+                    pose.clone(),
                     px(tokens::PICKER_SHAPE_AVATAR),
                     appearance,
                 ))
+                .when(active, |d| {
+                    d.child(shape_halo(pose, palette.border_primary))
+                })
         });
-        div()
-            .flex()
-            .flex_row()
-            .justify_center()
-            .gap(px(tokens::PICKER_SHAPE_GAP))
-            .children(cells)
+        div().flex().flex_row().gap(px(gap)).children(cells)
     });
 
-    div()
+    grid_rows(rows, gap)
         .id(SharedString::from(format!("{id_prefix}-shapes")))
         .test_support()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(tokens::PICKER_SHAPE_GAP))
-        .children(rows)
 }
 
 pub(crate) fn color_picker_grid(
@@ -104,6 +138,7 @@ pub(crate) fn color_picker_grid(
         Appearance::Light => Theme::Light,
         Appearance::Dark => Theme::Dark,
     };
+    let gap = tokens::PICKER_COLOR_PITCH - tokens::PICKER_COLOR_CELL;
     let rows = COLOR_ROWS.iter().map(|range| {
         let cells = Color::ALL[range.clone()].iter().map(|&color| {
             let active = color == selected_color;
@@ -119,8 +154,8 @@ pub(crate) fn color_picker_grid(
                 .role(Role::Button)
                 .aria_label(color.as_str())
                 .aria_selected(active)
-                .w(px(tokens::PICKER_COLOR_SWATCH))
-                .h(px(tokens::PICKER_COLOR_SWATCH))
+                .w(px(tokens::PICKER_COLOR_CELL))
+                .h(px(tokens::PICKER_COLOR_CELL))
                 .rounded_full()
                 .flex()
                 .items_center()
@@ -134,29 +169,272 @@ pub(crate) fn color_picker_grid(
                 .on_click(move |_, window, cx| on_pick(color, window, cx))
                 .child(
                     div()
-                        .w(px(tokens::PICKER_COLOR_INNER))
-                        .h(px(tokens::PICKER_COLOR_INNER))
+                        .id("swatch")
+                        .test_support()
+                        .w(px(tokens::PICKER_COLOR_SWATCH))
+                        .h(px(tokens::PICKER_COLOR_SWATCH))
                         .rounded_full()
                         .bg(rgb(hex)),
                 )
         });
-        div()
-            .flex()
-            .flex_row()
-            .justify_center()
-            .gap(px(tokens::PICKER_COLOR_GAP))
-            .children(cells)
+        div().flex().flex_row().gap(px(gap)).children(cells)
     });
 
-    div()
+    grid_rows(rows, gap)
         .id(SharedString::from(format!("{id_prefix}-colors")))
         .test_support()
-        .w_full()
+}
+
+pub(crate) struct DialogButton {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub primary: bool,
+    pub enabled: bool,
+    pub on_click: ClickHandler,
+}
+
+fn dialog_button(spec: DialogButton, palette: Palette) -> impl IntoElement {
+    let (fill, hover, ink) = if spec.primary {
+        (
+            rgb(palette.bg_primary),
+            rgb(palette.bg_primary_hover),
+            rgb(palette.text_inverted),
+        )
+    } else {
+        (
+            rgba(palette.bg_secondary),
+            rgba(palette.bg_secondary_hover),
+            rgb(palette.text_primary),
+        )
+    };
+    let on_click = spec.on_click;
+    div()
+        .id(spec.id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(spec.label)
+        .h(px(tokens::DIALOG_BUTTON_HEIGHT))
+        .px(px(tokens::DIALOG_BUTTON_PAD_X))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .bg(fill)
+        .text_color(ink)
+        .text_size(px(tokens::FONT_SIZE_BASE))
+        .line_height(px(tokens::LINE_HEIGHT_BASE))
+        .font_weight(FontWeight::MEDIUM)
+        .when(spec.enabled, |d| {
+            d.cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .on_click(move |_, window, cx| on_click(window, cx))
+        })
+        .when(!spec.enabled, |d| d.opacity(tokens::DISABLED_OPACITY))
+        .child(spec.label)
+}
+
+fn header_link(
+    id: SharedString,
+    label: &'static str,
+    palette: Palette,
+    on_click: ClickHandler,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label)
+        .px(px(tokens::MENU_ROW_PAD_X))
+        .rounded_full()
+        .cursor_pointer()
+        .hover(|s| s.bg(rgba(palette.bg_hover)))
+        .text_size(px(tokens::FONT_SIZE_SM))
+        .line_height(px(tokens::LINE_HEIGHT_BASE))
+        .text_color(rgba(palette.text_secondary))
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(label)
+}
+
+pub(crate) struct LookDialog {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub look: Look,
+    pub appearance: Appearance,
+    pub preview: AnyView,
+    pub field: Option<AnyElement>,
+    pub error: Option<AnyElement>,
+    pub on_poke: ClickHandler,
+    pub on_reset: Option<ClickHandler>,
+    pub on_shape: PickShapeHandler,
+    pub on_color: PickColorHandler,
+    pub on_close: ClickHandler,
+    pub buttons: [DialogButton; 2],
+    pub scale: f32,
+    pub opacity: f32,
+}
+
+pub(crate) fn look_dialog(spec: LookDialog) -> impl IntoElement {
+    let LookDialog {
+        id,
+        title,
+        look,
+        appearance,
+        preview,
+        field,
+        error,
+        on_poke,
+        on_reset,
+        on_shape,
+        on_color,
+        on_close,
+        buttons,
+        scale,
+        opacity,
+    } = spec;
+    let palette = tokens::palette(appearance);
+    let dismiss = on_close.clone();
+    let escape = on_close.clone();
+    let hairline = rgba(palette.border_quaternary);
+
+    let header = div()
+        .h(px(tokens::DIALOG_HEADER_HEIGHT))
+        .pl(px(tokens::DIALOG_PAD_X))
+        .pr(px(tokens::DIALOG_CLOSE_INSET))
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(tokens::MENU_ITEM_GAP))
+        .border_b(px(tokens::BORDER_CONTROL))
+        .border_color(hairline)
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(tokens::FONT_SIZE_LG))
+                .line_height(px(tokens::LINE_HEIGHT_LG))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(palette.text_primary))
+                .child(title),
+        )
+        .when_some(on_reset, |d, on_reset| {
+            d.child(header_link(
+                SharedString::from(format!("{id}-reset")),
+                "Reset",
+                palette,
+                on_reset,
+            ))
+        })
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-close")))
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Close")
+                .w(px(tokens::DIALOG_CLOSE_SIZE))
+                .h(px(tokens::DIALOG_CLOSE_SIZE))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgba(palette.bg_hover)))
+                .on_click(move |_, window, cx| on_close(window, cx))
+                .child(icon(
+                    Icon::Close,
+                    tokens::CLOSE_ICON_SIZE,
+                    tokens::CLOSE_ICON_SIZE,
+                    rgba(palette.icon_secondary),
+                )),
+        );
+
+    let [cancel, confirm] = buttons;
+    let body = div()
+        .px(px(tokens::DIALOG_PAD_X))
+        .pt(px(tokens::DIALOG_PREVIEW_PAD_TOP))
+        .pb(px(tokens::DIALOG_FOOTER_GAP))
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(tokens::PICKER_COLOR_GAP))
-        .children(rows)
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-preview")))
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Poke avatar")
+                .w(px(tokens::DIALOG_PREVIEW_SIZE))
+                .h(px(tokens::DIALOG_PREVIEW_SIZE))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| on_poke(window, cx))
+                .child(preview),
+        )
+        .when_some(field, |d, field| {
+            d.child(div().w_full().mt(px(tokens::DIALOG_FIELD_GAP)).child(field))
+        })
+        .child(
+            div()
+                .mt(px(tokens::DIALOG_SHAPES_GAP))
+                .child(shape_picker_grid(id, look, appearance, palette, on_shape)),
+        )
+        .child(
+            div()
+                .mt(px(tokens::DIALOG_COLORS_GAP))
+                .child(color_picker_grid(
+                    id, look.color, appearance, palette, on_color,
+                )),
+        )
+        .when_some(error, |d, error| {
+            d.child(div().w_full().mt(px(tokens::DIALOG_FIELD_GAP)).child(error))
+        });
+
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Dialog)
+        .aria_label(title)
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(palette.bg_scrim))
+        .opacity(opacity)
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "escape" {
+                escape(window, cx);
+            }
+        })
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| dismiss(window, cx))
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-card")))
+                .test_support()
+                .w(px(tokens::DIALOG_WIDTH * scale))
+                .rounded(px(tokens::RADIUS_DIALOG))
+                .bg(rgb(palette.bg_elevated))
+                .border(px(tokens::BORDER_HAIRLINE))
+                .border_color(rgba(palette.border_secondary))
+                .shadow(tokens::modal_shadows(palette))
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(header)
+                .child(body)
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}-footer")))
+                        .test_support()
+                        .p(px(tokens::DIALOG_FOOTER_PAD))
+                        .border_t(px(tokens::BORDER_CONTROL))
+                        .border_color(hairline)
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(tokens::DIALOG_BUTTON_GAP))
+                        .child(dialog_button(cancel, palette))
+                        .child(dialog_button(confirm, palette)),
+                ),
+        )
 }
 
 pub(crate) struct AvatarEditor {
@@ -182,12 +460,8 @@ impl AvatarEditor {
         let rig = Rc::new(RefCell::new(AvatarRig::new(
             initial.into_identity(&profile),
         )));
-        let preview = Avatar::animated(
-            rig.clone(),
-            px(tokens::AVATAR_EDITOR_PREVIEW_SIZE),
-            appearance,
-            cx,
-        );
+        let preview =
+            Avatar::animated(rig.clone(), px(tokens::DIALOG_PREVIEW_SIZE), appearance, cx);
         Self {
             profile,
             selected: initial,
@@ -245,7 +519,7 @@ impl AvatarEditor {
     fn rebuild_preview(&mut self, cx: &mut Context<Self>) {
         self.preview = Avatar::animated(
             self.rig.clone(),
-            px(tokens::AVATAR_EDITOR_PREVIEW_SIZE),
+            px(tokens::DIALOG_PREVIEW_SIZE),
             self.appearance,
             cx,
         );
@@ -262,13 +536,12 @@ impl AvatarEditor {
 }
 
 impl Render for AvatarEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = tokens::palette(self.appearance);
-        let dismiss = self.on_close.clone();
-        let escape = self.on_close.clone();
-        let close_x = self.on_close.clone();
-
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
+        let act = |f: fn(&mut Self, &mut Window, &mut Context<Self>)| -> ClickHandler {
+            let entity = entity.clone();
+            Rc::new(move |window, cx| entity.update(cx, |this, cx| f(this, window, cx)))
+        };
         let on_shape: PickShapeHandler = Rc::new({
             let entity = entity.clone();
             move |shape, _, cx| entity.update(cx, |this, cx| this.pick_shape(shape, cx))
@@ -277,191 +550,38 @@ impl Render for AvatarEditor {
             let entity = entity.clone();
             move |color, _, cx| entity.update(cx, |this, cx| this.pick_color(color, cx))
         });
-        let on_poke = {
-            let entity = entity.clone();
-            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                entity.update(cx, |this, cx| this.poke(cx));
-            }
-        };
-        let on_reset = {
-            let entity = entity.clone();
-            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                entity.update(cx, |this, cx| this.reset_look(cx));
-            }
-        };
-        let on_save: ClickHandler = Rc::new(move |window, cx| {
-            entity.update(cx, |this, cx| this.save(window, cx));
-        });
 
-        let cancel_btn = card_button(
-            CardButton {
-                id: "avatar-editor-cancel",
-                label: "Cancel",
-                kind: ButtonKind::Quiet,
-                enabled: true,
-                palette,
-                on_click: self.on_close.clone(),
-            },
-            window,
-            cx,
-        );
-        let save_btn = card_button(
-            CardButton {
-                id: "avatar-editor-save",
-                label: "Save",
-                kind: ButtonKind::Primary,
-                enabled: true,
-                palette,
-                on_click: on_save,
-            },
-            window,
-            cx,
-        );
-
-        let header = div()
-            .h(px(tokens::DIALOG_HEADER_HEIGHT))
-            .px(px(tokens::DIALOG_PAD_X))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .border_b(px(tokens::BORDER_HAIRLINE))
-            .border_color(rgba(palette.border_tertiary))
-            .child(
-                div()
-                    .text_size(px(tokens::FONT_SIZE_BASE))
-                    .line_height(px(tokens::LINE_HEIGHT_BASE))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(palette.text_primary))
-                    .child("Edit avatar"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(tokens::DIALOG_BUTTON_GAP))
-                    .child(
-                        div()
-                            .id("avatar-editor-reset")
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label("Reset")
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded(px(tokens::RADIUS_SM))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgba(palette.bg_hover)))
-                            .text_size(px(tokens::FONT_SIZE_XS))
-                            .line_height(px(tokens::LINE_HEIGHT_XS))
-                            .text_color(rgba(palette.text_secondary))
-                            .on_click(on_reset)
-                            .child("Reset"),
-                    )
-                    .child(
-                        div()
-                            .id("avatar-editor-close")
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label("Close")
-                            .w(px(tokens::DIALOG_CLOSE_SIZE))
-                            .h(px(tokens::DIALOG_CLOSE_SIZE))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgba(palette.bg_hover)))
-                            .on_click(move |_, window, cx| close_x(window, cx))
-                            .child(icon(
-                                Icon::Close,
-                                tokens::CLOSE_ICON_SIZE,
-                                tokens::CLOSE_ICON_SIZE,
-                                rgba(palette.icon_secondary),
-                            )),
-                    ),
-            );
-
-        div()
-            .id("avatar-editor")
-            .test_support()
-            .role(Role::Dialog)
-            .aria_label("Edit avatar")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(palette.bg_scrim))
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    escape(window, cx);
-                }
-            })
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| dismiss(window, cx))
-            .child(
-                div()
-                    .id("avatar-editor-card")
-                    .test_support()
-                    .w(px(tokens::CONNECT_CARD_WIDTH))
-                    .rounded(px(tokens::RADIUS_OVERLAY))
-                    .bg(rgb(palette.bg_elevated))
-                    .border(px(tokens::BORDER_HAIRLINE))
-                    .border_color(rgba(palette.border_secondary))
-                    .shadow(tokens::modal_shadows(palette))
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(header)
-                    .child(
-                        div()
-                            .px(px(tokens::DIALOG_PAD_X))
-                            .py(px(tokens::DIALOG_PAD_Y))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(tokens::CONNECT_CARD_GAP))
-                            .child(
-                                div()
-                                    .id("avatar-editor-preview")
-                                    .test_support()
-                                    .role(Role::Button)
-                                    .aria_label("Poke avatar")
-                                    .w(px(tokens::AVATAR_EDITOR_PREVIEW_SIZE))
-                                    .h(px(tokens::AVATAR_EDITOR_PREVIEW_SIZE))
-                                    .cursor_pointer()
-                                    .on_click(on_poke)
-                                    .child(self.preview.clone()),
-                            )
-                            .child(shape_picker_grid(
-                                "avatar-editor",
-                                self.selected,
-                                self.appearance,
-                                palette,
-                                on_shape,
-                            ))
-                            .child(color_picker_grid(
-                                "avatar-editor",
-                                self.selected.color,
-                                self.appearance,
-                                palette,
-                                on_color,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .px(px(tokens::DIALOG_PAD_X))
-                            .py(px(tokens::DIALOG_PAD_Y))
-                            .border_t(px(tokens::BORDER_HAIRLINE))
-                            .border_color(rgba(palette.border_tertiary))
-                            .flex()
-                            .flex_row()
-                            .gap(px(tokens::DIALOG_BUTTON_GAP))
-                            .child(cancel_btn)
-                            .child(save_btn),
-                    ),
-            )
+        look_dialog(LookDialog {
+            id: "avatar-editor",
+            title: "Edit avatar",
+            look: self.selected,
+            appearance: self.appearance,
+            preview: self.preview.clone(),
+            field: None,
+            error: None,
+            on_poke: act(|this, _, cx| this.poke(cx)),
+            on_reset: Some(act(|this, _, cx| this.reset_look(cx))),
+            on_shape,
+            on_color,
+            on_close: self.on_close.clone(),
+            buttons: [
+                DialogButton {
+                    id: "avatar-editor-cancel",
+                    label: "Cancel",
+                    primary: false,
+                    enabled: true,
+                    on_click: self.on_close.clone(),
+                },
+                DialogButton {
+                    id: "avatar-editor-save",
+                    label: "Save",
+                    primary: true,
+                    enabled: true,
+                    on_click: act(Self::save),
+                },
+            ],
+            scale: 1.0,
+            opacity: 1.0,
+        })
     }
 }

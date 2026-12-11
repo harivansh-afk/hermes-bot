@@ -12,7 +12,6 @@ mod inspector;
 mod model_menu;
 mod motion;
 mod new_bot;
-mod pages;
 mod palette;
 mod routine_dialog;
 mod settings;
@@ -37,15 +36,15 @@ pub use icon::Assets;
 pub use inspector::{DetailsTab, SkillItem, SkillSource, StringHandler};
 pub use model_menu::PickModelHandler;
 pub use motion::WindowPrefs;
-pub use new_bot::{CreateBotHandler, CreateBotWithLookHandler};
+pub use new_bot::CreateBotHandler;
 pub use palette::{FuzzyMatch, PaletteAction, fuzzy_match};
 pub use routine_dialog::{RoutineActionHandler, RoutineRunItem};
 pub use settings::{AccentMode, SendKey, SettingsTab, ThemeMode, UserPrefs, UserPrefsHandler};
 pub use sidebar::{
     BotLook, BotProfileHandler, ClickHandler, CreateChatHandler, DeleteChatHandler,
-    MarkBotUnreadHandler, MarkChatUnreadHandler, MessageSearchHandler, MessageSearchHit,
-    MoveBotSectionHandler, PinBotHandler, PinChatHandler, RenameBotHandler, RenameChatHandler,
-    SaveLookHandler, SelectBotHandler, SelectChatHandler, SidebarActions, UnpinBotHandler,
+    MarkBotUnreadHandler, MarkChatUnreadHandler, MoveBotSectionHandler, PinBotHandler,
+    PinChatHandler, RenameBotHandler, RenameChatHandler, SaveLookHandler, SelectBotHandler,
+    SelectChatHandler, SidebarActions, UnpinBotHandler,
 };
 pub use tokens::{Appearance, Palette};
 pub use transcript::{AnswerHandler, ReactHandler, ReplyHandler, Transcript};

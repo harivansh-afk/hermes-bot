@@ -347,29 +347,6 @@ fn details_button(
         .into_any_element()
 }
 
-pub(crate) fn page_header(name: &'static str, palette: Palette) -> impl IntoElement {
-    div()
-        .id("page-header")
-        .test_support()
-        .h(px(tokens::PAGE_HEADER_HEIGHT))
-        .w_full()
-        .px(px(tokens::PAGE_PAD_X))
-        .flex_shrink_0()
-        .flex()
-        .flex_row()
-        .items_center()
-        .child(
-            div()
-                .id("page-header-title")
-                .test_support()
-                .text_size(px(tokens::FONT_SIZE_BASE))
-                .line_height(px(tokens::LINE_HEIGHT_BASE))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(palette.text_primary))
-                .child(name),
-        )
-}
-
 pub(crate) fn panel_header(
     palette: Palette,
     on_close: ClickHandler,

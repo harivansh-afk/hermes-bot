@@ -13,14 +13,14 @@ use gpui_kit::{
 use hermes_avatar::{Color, Identity, Look, Shape, State, pose, still};
 use hermes_core::{
     Activity, ActivityLine, Attachment, Attention, BotSummary, ChatSummary, Creation, Link,
-    McpServer, McpStatus, ModelChoice, Plugin, ReactionTarget, Routine, RoutineState, Row, Session,
+    McpServer, McpStatus, ModelChoice, ReactionTarget, Routine, RoutineState, Row, Session,
     SlashCommand, Step, ToolCall, ToolOutcome,
 };
 use hermes_proto::{Envelope, Event, Inbound, Json, MessageComplete, MessageDelta, decode};
 use hermes_ui::{
-    AccentMode, Appearance, Avatar, BotLook, BotWindow, ConnectView, MessageSearchHit,
-    PaletteAction, RoutineRunItem, SendKey, Shell, SidebarActions, SkillItem, SkillSource,
-    ThemeMode, UserPrefs, WindowPrefs, WindowState, shortcuts::SHORTCUTS, steps, tokens,
+    AccentMode, Appearance, Avatar, BotLook, BotWindow, ConnectView, PaletteAction, RoutineRunItem,
+    SendKey, Shell, SidebarActions, SkillItem, SkillSource, ThemeMode, UserPrefs, WindowPrefs,
+    WindowState, shortcuts::SHORTCUTS, steps, tokens,
 };
 
 const BG_HEX: u32 = 0xf9f8f7;
@@ -399,30 +399,72 @@ fn assert_window_constants() {
     assert_eq!(tokens::TRAFFIC_LIGHT_Y, 15.0);
 }
 
+fn assert_near(actual: Pixels, expected: f32, label: &str) {
+    let actual: f32 = actual.into();
+    assert!(
+        (actual - expected).abs() <= 0.5,
+        "{label}: expected {expected}, got {actual}"
+    );
+}
+
+fn assert_box(window: &Window, id: &str, at: (f32, f32), wh: (f32, f32)) {
+    let bounds = window.find(SharedString::from(id.to_owned())).bounds();
+    assert_near(bounds.origin.x, at.0, &format!("{id} x"));
+    assert_near(bounds.origin.y, at.1, &format!("{id} y"));
+    assert_near(bounds.size.width, wh.0, &format!("{id} width"));
+    assert_near(bounds.size.height, wh.1, &format!("{id} height"));
+}
+
+fn assert_sidebar_header(window: &Window) {
+    assert_box(window, "sidebar-toggle", (107.0, 18.0), (24.0, 24.0));
+    assert_box(window, "sidebar-search", (141.0, 12.0), (36.0, 36.0));
+    assert_box(window, "sidebar-new-bot", (187.0, 12.0), (36.0, 36.0));
+    assert!(window.try_find("sidebar-search-input").is_none());
+}
+
 fn assert_layout_and_roster(window: &mut Window, bots: &[BotSummary], selected: &str) {
     assert_window_constants();
-    assert_eq!(window.find("sidebar").bounds().size.width, px(280.0));
-    assert_eq!(window.find("sidebar-search").bounds().size.height, px(32.0));
+    assert_eq!(window.find("sidebar").bounds().size.width, px(240.0));
+    assert_sidebar_header(window);
+    assert_box(window, "roster-row-kenny", (72.0, 70.0), (95.0, 92.0));
 
-    let mut unpinned_bounds = Vec::new();
+    let mut fills = Vec::new();
     for bot in bots {
         let row_id = format!("roster-row-{}", bot.profile);
         let row = window.find(row_id.clone());
         assert_eq!(row.selected(), Some(bot.profile == selected));
         let avatar = window.within(row_id.clone()).find("roster-avatar").bounds();
-        let expected_av = if bot.pinned { 60.0 } else { 36.0 };
+        let expected_av = if bot.pinned { 56.0 } else { 40.0 };
         assert_eq!(avatar.size, size(px(expected_av), px(expected_av)));
         if !bot.pinned {
-            assert_eq!(row.bounds().size.height, px(49.0));
-            unpinned_bounds.push(row.bounds());
+            let fill = window
+                .within(row_id.clone())
+                .find("roster-row-fill")
+                .bounds();
+            assert_near(fill.origin.x, 12.0, "row x");
+            assert_near(fill.size.width, 215.0, "row width");
+            assert_near(fill.size.height, 54.0, "row height");
+            assert_near(avatar.origin.x, 18.0, "row avatar x");
+            assert_near(
+                avatar.center().y - fill.center().y,
+                0.0,
+                "row avatar centred",
+            );
+            assert_eq!(row.bounds().size.height, px(58.0));
+            fills.push(fill);
         }
         let has_unread = window.within(row_id).try_find("roster-unread").is_some();
         assert_eq!(has_unread, bot.attention != Attention::None);
     }
 
-    for pair in unpinned_bounds.windows(2) {
-        assert_eq!(pair[1].origin.y - pair[0].bottom(), px(2.0));
+    for pair in fills.windows(2) {
+        assert_near(pair[1].origin.y - pair[0].origin.y, 58.0, "row pitch");
     }
+    assert_eq!(
+        window.find("roster-row-tyler").label(),
+        Some("Tyler, Working")
+    );
+    assert_eq!(window.find("roster-row-milo").label(), Some("Milo"));
 }
 
 fn assert_transcript_tools_and_banner(window: &mut Window, view: &Entity<BotWindow>, cx: &mut App) {
@@ -571,12 +613,20 @@ fn assert_sidebar_resize_rail_and_persistence(cx: &mut HeadlessAppContext) {
     );
 
     drive(cx, handle, |window, _| {
-        assert_eq!(window.find("sidebar").bounds().size.width, px(280.0));
-        let toggle = window.find("sidebar-toggle").bounds();
-        let new_bot = window.find("sidebar-new-bot").bounds();
-        assert_eq!(toggle.size, size(px(36.0), px(36.0)));
-        assert_eq!(new_bot.size, size(px(36.0), px(36.0)));
-        assert_eq!(new_bot.origin.x - toggle.right(), px(6.0));
+        assert_eq!(window.find("sidebar").bounds().size.width, px(240.0));
+        assert_sidebar_header(window);
+        let resizer = window.find("sidebar-resizer").bounds();
+        assert_box(window, "sidebar-resizer", (233.0, 0.0), (12.0, 760.0));
+        assert_near(resizer.center().x, 239.0, "splitter centre");
+        let server = window.find("sidebar-server").bounds();
+        assert_eq!(server.origin, point(px(20.0), px(708.0)));
+        assert_eq!(server.size.height, px(36.0));
+        assert_box(window, "sidebar-settings", (187.0, 708.0), (36.0, 36.0));
+        assert!(server.right() <= px(179.0));
+        assert_eq!(
+            window.find("sidebar-server").label(),
+            Some("hermes.example.com")
+        );
     });
 
     drive(cx, handle, |window, cx| {
@@ -611,12 +661,7 @@ fn assert_sidebar_resize_rail_and_persistence(cx: &mut HeadlessAppContext) {
     });
     drive(cx, handle, |window, _| {
         assert_eq!(window.find("sidebar").bounds().size.width, px(88.0));
-        assert!(window.try_find("sidebar-search").is_none());
-        let new_bot = window.find("sidebar-new-bot").bounds();
-        let plugins = window.find("sidebar-plugins").bounds();
-        let account = window.find("sidebar-account").bounds();
-        assert!(new_bot.bottom() < plugins.top());
-        assert!(plugins.bottom() < account.top());
+        assert_rail_layout(window);
     });
     assert!(saved_prefs.borrow().last().unwrap().sidebar_compact);
 
@@ -643,8 +688,14 @@ fn assert_sidebar_resize_rail_and_persistence(cx: &mut HeadlessAppContext) {
         window.drag(resizer, point(px(280.0), resizer.y), cx);
     });
     drive(cx, handle, |window, _| {
-        assert_eq!(window.find("sidebar").bounds().size.width, px(280.0));
-        assert!(window.try_find("sidebar-search").is_some());
+        let sidebar = window.find("sidebar").bounds();
+        assert_eq!(sidebar.size.width, px(280.0));
+        let new_bot = window.find("sidebar-new-bot").bounds();
+        assert_near(
+            sidebar.right() - new_bot.right(),
+            17.0,
+            "new bot right inset",
+        );
     });
 
     drive(cx, handle, |window, cx| {
@@ -684,7 +735,7 @@ fn assert_sidebar_resize_rail_and_persistence(cx: &mut HeadlessAppContext) {
     advance(cx, handle, 220);
     drive(cx, handle, |window, _| {
         assert_eq!(window.find("sidebar").bounds().size.width, px(88.0));
-        assert!(window.try_find("sidebar-search").is_none());
+        assert_box(window, "sidebar-server", (16.0, 698.0), (55.0, 54.0));
     });
     save(cx, handle, &view, BotWindow::set_appearance, "width-512");
 
@@ -727,12 +778,41 @@ fn assert_sidebar_resize_rail_and_persistence(cx: &mut HeadlessAppContext) {
     });
 }
 
+fn assert_rail_layout(window: &mut Window) {
+    assert_box(window, "roster-row-kenny", (16.0, 48.0), (55.0, 54.0));
+    assert_box(window, "sidebar-rail-divider", (16.0, 112.0), (55.0, 1.0));
+    for (index, profile) in ["ada", "tyler", "jenny", "milo"].into_iter().enumerate() {
+        let id = format!("roster-row-{profile}");
+        let fill = window.within(id).find("roster-row-fill").bounds();
+        assert_near(fill.origin.x, 16.0, "rail row x");
+        assert_near(fill.origin.y, 128.0 + 58.0 * index as f32, "rail row y");
+        assert_eq!(fill.size, size(px(55.0), px(55.0)));
+    }
+    for (index, id) in [
+        "sidebar-toggle",
+        "sidebar-search",
+        "sidebar-new-bot",
+        "sidebar-settings",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_box(
+            window,
+            id,
+            (29.0, 562.0 + 34.0 * index as f32),
+            (28.0, 28.0),
+        );
+    }
+    assert_box(window, "sidebar-server", (16.0, 698.0), (55.0, 54.0));
+}
+
 fn assert_pinned_tiles_and_star_badge(cx: &mut HeadlessAppContext) {
     let bots = vec![
         make_bot("p0", "Main", "Hello", true, true),
         make_bot("p1", "Two", "Second", true, false),
         make_bot("p2", "Three", "Third", true, false),
-        make_bot("p3", "Four", "Fourth", true, false),
+        make_bot("p3", "Four", "", true, false),
         make_bot("u0", "Regular", "Plain row", false, false),
     ];
     let (handle, view) = open_window_sync(
@@ -744,7 +824,7 @@ fn assert_pinned_tiles_and_star_badge(cx: &mut HeadlessAppContext) {
                 BotWindow::new(
                     WindowState {
                         bots,
-                        selected: Some("p0".to_owned()),
+                        selected: Some("u0".to_owned()),
                         rows: Vec::new(),
                         link: Link::Online,
                         server: "hermes.example.com".to_owned(),
@@ -760,43 +840,88 @@ fn assert_pinned_tiles_and_star_badge(cx: &mut HeadlessAppContext) {
             })
         },
     );
+    cx.simulate_window_scale_factor_change(handle, SCALE_2X);
 
     drive(cx, handle, |window, _| {
         let pinned = window.find("sidebar-pinned").bounds();
-        let regular = window.find("roster-row-u0").bounds();
-        assert!(pinned.bottom() <= regular.top());
-
-        let t0 = window.find("roster-row-p0").bounds();
-        let t1 = window.find("roster-row-p1").bounds();
-        let t2 = window.find("roster-row-p2").bounds();
-        let t3 = window.find("roster-row-p3").bounds();
-        assert_eq!(t0.origin.y, t1.origin.y);
-        assert_eq!(t1.origin.y, t2.origin.y);
-        assert!(t3.origin.y > t0.bottom());
-
-        for id in [
-            "roster-row-p0",
-            "roster-row-p1",
-            "roster-row-p2",
-            "roster-row-p3",
-        ] {
-            let av = window.within(id).find("roster-avatar").bounds();
-            assert_eq!(av.size, size(px(60.0), px(60.0)));
-        }
-        assert!(
-            window
-                .within("roster-row-p0")
-                .try_find("roster-star-badge")
-                .is_some()
+        let regular = window
+            .within("roster-row-u0")
+            .find("roster-row-fill")
+            .bounds();
+        assert_near(
+            regular.origin.y - pinned.bottom(),
+            18.0,
+            "pinned to rows gap",
         );
+
+        let tiles = ["p0", "p1", "p2", "p3"]
+            .map(|profile| window.find(format!("roster-row-{profile}")).bounds());
+        for tile in tiles {
+            assert_eq!(tile.size, size(px(95.0), px(92.0)));
+        }
+        assert_eq!(tiles[0].origin.y, tiles[1].origin.y);
+        assert_near(tiles[1].origin.x - tiles[0].right(), 4.0, "tile gap");
+        assert_near(tiles[2].origin.y - tiles[0].bottom(), 4.0, "tile row gap");
+        assert_near(
+            (tiles[0].origin.x - px(12.0)) - (px(227.0) - tiles[1].right()),
+            0.0,
+            "tiles centred",
+        );
+
+        for profile in ["p0", "p1", "p2", "p3"] {
+            let id = format!("roster-row-{profile}");
+            let tile = window.find(id.clone()).bounds();
+            let av = window.within(id).find("roster-avatar").bounds();
+            assert_eq!(av.size, size(px(56.0), px(56.0)));
+            assert_near(av.origin.y - tile.origin.y, 8.0, "tile avatar top");
+            assert_near(av.center().x - tile.center().x, 0.0, "tile avatar centred");
+        }
+        let avatar = window
+            .within("roster-row-p0")
+            .find("roster-avatar")
+            .bounds();
+        let badge = window
+            .within("roster-row-p0")
+            .find("roster-star-badge")
+            .bounds();
+        assert_eq!(badge.size, size(px(20.0), px(20.0)));
+        assert_near(badge.right() - avatar.right(), 4.0, "badge overhang x");
+        assert_near(badge.bottom() - avatar.bottom(), 4.0, "badge overhang y");
         assert!(
             window
                 .within("roster-row-p1")
                 .try_find("roster-star-badge")
                 .is_none()
         );
+        assert!(window.try_find("pinned-preview").is_none());
     });
     save(cx, handle, &view, BotWindow::set_appearance, "pinned");
+
+    drive(cx, handle, |window, cx| window.hover("roster-row-p1", cx));
+    let tile = cx
+        .update_window(handle, |_, window, _| {
+            let tile = window.find("roster-row-p1").bounds();
+            let card = window.find("pinned-preview").bounds();
+            assert_near(card.origin.x - tile.right(), 8.0, "preview card gap");
+            assert_near(card.origin.y - tile.origin.y, 6.0, "preview card offset");
+            assert_eq!(card.size.width, px(240.0));
+            assert_eq!(window.find("pinned-preview").label(), Some("Two"));
+            assert!(window.try_find("pinned-preview-text").is_some());
+            tile
+        })
+        .unwrap();
+    assert_ne!(
+        &sample_pixel(cx, handle, point(tile.left() + px(4.0), tile.center().y))[..3],
+        &hex_rgb(tokens::palette(Appearance::Light).bg_sidebar),
+        "pinned tile hover fill"
+    );
+    save(cx, handle, &view, BotWindow::set_appearance, "pinned-hover");
+
+    drive(cx, handle, |window, cx| window.hover("roster-row-p3", cx));
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("pinned-preview").label(), Some("Four"));
+        assert!(window.try_find("pinned-preview-text").is_none());
+    });
 }
 
 fn assert_header_and_details_responsive(cx: &mut HeadlessAppContext) {
@@ -1079,7 +1204,7 @@ fn assert_composer_shape_model_and_keys(cx: &mut HeadlessAppContext) {
     resize_window(cx, handle, 760.0, 760.0);
     advance(cx, handle, 250);
     drive(cx, handle, |window, _| {
-        assert_eq!(window.find("composer").bounds().size.width, px(448.0));
+        assert_eq!(window.find("composer").bounds().size.width, px(488.0));
     });
 
     resize_window(cx, handle, 512.0, 760.0);
@@ -1807,7 +1932,7 @@ fn render_markdown(cx: &mut HeadlessAppContext) {
 
 fn assert_bubbles_and_banners_fit_at_all_widths(cx: &mut HeadlessAppContext) {
     let (handle, view) = open_markdown_window(cx, tokens::WINDOW_WIDTH, 2600.0);
-    for (win_w, expected_max) in [(1040.0, 560.0), (760.0, 358.4), (512.0, 310.0)] {
+    for (win_w, expected_max) in [(1040.0, 560.0), (760.0, 390.4), (512.0, 310.0)] {
         resize_window(cx, handle, win_w, 2600.0);
         advance(cx, handle, 250);
         cx.update_window(handle, |_, window, cx| {
@@ -1855,13 +1980,13 @@ fn assert_bubbles_and_banners_fit_at_all_widths(cx: &mut HeadlessAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         let pane = window.find("transcript").bounds();
-        assert_eq!(pane.size.width, px(440.0));
+        assert_eq!(pane.size.width, px(480.0));
         for id in ["transcript-user", "transcript-assistant"] {
             for bubble in window.find_all(id) {
                 let b = bubble.bounds();
                 assert!(
-                    b.size.width <= px(326.5) && b.right() < pane.right(),
-                    "docked 440px pane bubble exceeded 326px: {b:?}"
+                    b.size.width <= px(358.9) && b.right() < pane.right(),
+                    "docked 480px pane bubble exceeded 358.4px: {b:?}"
                 );
             }
         }
@@ -2016,7 +2141,7 @@ fn labels(window: &Window, id: &'static str) -> Vec<String> {
 
 fn open_details_window(
     cx: &mut HeadlessAppContext,
-    created: &Rc<RefCell<Vec<(String, String)>>>,
+    created: &Rc<RefCell<Vec<(String, BotLook)>>>,
     asked: &Rc<RefCell<Vec<&'static str>>>,
 ) -> (AnyWindowHandle, Entity<BotWindow>) {
     let mut bots = five_bots();
@@ -2046,18 +2171,16 @@ fn open_details_window(
                     window,
                     cx,
                 );
-                view.set_on_create(Rc::new(move |name, description, _, _| {
-                    created
-                        .borrow_mut()
-                        .push((name.to_owned(), description.to_owned()));
+                view.set_on_create(Rc::new(move |name, look, _, _| {
+                    created.borrow_mut().push((name.to_owned(), look));
                 }));
                 for (wire, name) in [
                     (
                         BotWindow::set_on_inspect as fn(&mut BotWindow, _),
                         "inspect",
                     ),
-                    (BotWindow::set_on_plugins, "plugins"),
                     (BotWindow::set_on_sign_out, "sign out"),
+                    (BotWindow::set_on_reconnect, "reconnect"),
                 ] {
                     let asked = asked.clone();
                     wire(
@@ -2074,10 +2197,6 @@ fn open_details_window(
 fn assert_chrome_and_search(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
     drive(cx, handle, |window, cx| {
         assert_eq!(
-            window.find("sidebar-new-bot").bounds().size,
-            size(px(36.0), px(36.0))
-        );
-        assert_eq!(
             window.find("composer-attach").bounds().size,
             size(px(28.0), px(28.0))
         );
@@ -2085,37 +2204,139 @@ fn assert_chrome_and_search(cx: &mut HeadlessAppContext, handle: AnyWindowHandle
             window.find("chat-header-identity").bounds().size.height,
             px(40.0)
         );
-        for row in ["sidebar-plugins", "sidebar-account"] {
-            assert_eq!(window.find(row).bounds().size.height, px(40.0), "{row}");
-        }
-        assert_eq!(
-            window.find("sidebar-account").label(),
-            Some("hermes.example.com")
-        );
-        window.click("sidebar-search-input", cx);
-        window.input("ADA", cx);
+        assert_sidebar_header(window);
+        assert!(window.try_find("palette").is_none());
+        window.click("sidebar-search", cx);
     });
     drive(cx, handle, |window, cx| {
-        assert_eq!(window.find_all_by_role(Role::ListItem).len(), 1);
-        assert!(window.try_find("roster-row-ada").is_some());
-        window.input("zzz", cx);
-    });
-    drive(cx, handle, |window, cx| {
-        assert!(window.find_all_by_role(Role::ListItem).is_empty());
-        assert!(window.try_find("sidebar-no-matches").is_some());
+        assert!(window.try_find("palette").is_some());
         window.press("escape", cx);
     });
-    drive(cx, handle, |window, _| {
-        assert_eq!(window.find_all_by_role(Role::ListItem).len(), 5);
-        assert!(window.try_find("sidebar-no-matches").is_none());
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("palette").is_none());
+        window.hover("sidebar-new-bot", cx);
     });
+    advance(cx, handle, 650);
+    drive(cx, handle, |window, _| {
+        let button = window.find("sidebar-new-bot").bounds();
+        let tip = window.find("sidebar-new-bot-tooltip");
+        assert_eq!(tip.label(), Some("New Bot"));
+        let tip = tip.bounds();
+        assert_near(tip.origin.y - button.bottom(), 7.0, "tooltip gap");
+        assert_near(tip.center().x - button.center().x, 0.0, "tooltip centred");
+        assert_eq!(tip.size.height, px(26.0));
+        assert!(window.try_find("sidebar-search-tooltip").is_none());
+    });
+}
+
+fn assert_offset(card: Bounds<Pixels>, window: &Window, id: &str, at: (f32, f32), wh: (f32, f32)) {
+    let bounds = window.find(SharedString::from(id.to_owned())).bounds();
+    for (actual, expected, what) in [
+        (bounds.origin.x - card.origin.x, at.0, "x"),
+        (bounds.origin.y - card.origin.y, at.1, "y"),
+        (bounds.size.width, wh.0, "width"),
+        (bounds.size.height, wh.1, "height"),
+    ] {
+        let actual: f32 = actual.into();
+        assert!(
+            (actual - expected).abs() <= 1.0,
+            "{id} {what}: expected {expected}, got {actual}"
+        );
+    }
+}
+
+fn assert_look_grids(window: &mut Window, prefix: &str, lift: f32) {
+    let card = window
+        .find(SharedString::from(format!("{prefix}-card")))
+        .bounds();
+    let shapes = Shape::PICKER.map(|shape| format!("{prefix}-shape-{}", shape.as_str()));
+    for (index, id) in shapes.iter().enumerate() {
+        let (row, col) = if index < 10 {
+            (index / 5, index % 5)
+        } else {
+            (2, index - 10)
+        };
+        let row_x = if row < 2 { 84.0 } else { 140.0 };
+        assert_offset(
+            card,
+            window,
+            id,
+            (row_x + 56.0 * col as f32, 237.0 + 56.0 * row as f32 - lift),
+            (48.0, 48.0),
+        );
+    }
+    for (index, color) in Color::ALL.iter().enumerate() {
+        let id = format!("{prefix}-color-{}", color.as_str());
+        let (row, col) = (index / 6, index % 6);
+        assert_offset(
+            card,
+            window,
+            &id,
+            (104.0 + 40.0 * col as f32, 422.0 + 40.0 * row as f32 - lift),
+            (32.0, 32.0),
+        );
+        let swatch = window
+            .within(SharedString::from(id.clone()))
+            .find("swatch")
+            .bounds();
+        assert_eq!(swatch.size, size(px(24.0), px(24.0)));
+    }
+    let selected_shapes = shapes
+        .iter()
+        .filter(|id| window.find(SharedString::from((*id).clone())).selected() == Some(true))
+        .count();
+    assert_eq!(selected_shapes, 1);
+    assert_offset(
+        card,
+        window,
+        &format!("{prefix}-close"),
+        (398.0, 10.0),
+        (32.0, 32.0),
+    );
+    assert_offset(
+        card,
+        window,
+        &format!("{prefix}-preview"),
+        (164.0, 60.0),
+        (112.0, 112.0),
+    );
+}
+
+fn picked_look(window: &Window) -> (String, String) {
+    let shape = Shape::PICKER
+        .iter()
+        .find(|shape| {
+            window
+                .find(SharedString::from(format!(
+                    "new-bot-shape-{}",
+                    shape.as_str()
+                )))
+                .selected()
+                == Some(true)
+        })
+        .map(|shape| shape.as_str().to_owned())
+        .unwrap_or_default();
+    let color = Color::ALL
+        .iter()
+        .find(|color| {
+            window
+                .find(SharedString::from(format!(
+                    "new-bot-color-{}",
+                    color.as_str()
+                )))
+                .selected()
+                == Some(true)
+        })
+        .map(|color| color.as_str().to_owned())
+        .unwrap_or_default();
+    (shape, color)
 }
 
 fn assert_new_bot_dialog(
     cx: &mut HeadlessAppContext,
     handle: AnyWindowHandle,
     view: &Entity<BotWindow>,
-    created: &Rc<RefCell<Vec<(String, String)>>>,
+    created: &Rc<RefCell<Vec<(String, BotLook)>>>,
 ) {
     const TAKEN: &str = "A profile named 'scout' already exists.";
     let settle = |cx: &mut HeadlessAppContext, creation: Creation| {
@@ -2125,6 +2346,13 @@ fn assert_new_bot_dialog(
     };
     let pending = |name: &str| Creation::Pending {
         name: name.to_owned(),
+    };
+    let names = |created: &Rc<RefCell<Vec<(String, BotLook)>>>| -> Vec<String> {
+        created
+            .borrow()
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect()
     };
 
     drive(cx, handle, |window, cx| {
@@ -2137,23 +2365,32 @@ fn assert_new_bot_dialog(
         })
         .unwrap();
     assert!(
-        (enter_start_w - 360.0 * 0.97).abs() <= 1.0,
+        (enter_start_w - 440.0 * 0.97).abs() <= 1.0,
         "dialog should start at scale 0.97, got width {enter_start_w}"
     );
     advance(cx, handle, 220);
+    let mut looks = HashSet::new();
     drive(cx, handle, |window, cx| {
         assert_eq!(window.find("new-bot").role(), Some(Role::Dialog));
-        assert_eq!(window.find("new-bot-card").bounds().size.width, px(360.0));
+        let card = window.find("new-bot-card").bounds();
+        assert_eq!(card.size.width, px(440.0));
+        assert!((f32::from(card.size.height) - 576.0).abs() <= 1.0);
+        assert_look_grids(window, "new-bot", 0.0);
+        assert_offset(card, window, "new-bot-name", (16.0, 180.0), (408.0, 36.0));
+        let create = window.find("new-bot-create").bounds();
+        let cancel = window.find("new-bot-cancel").bounds();
+        assert_near(card.right() - create.right(), 12.0, "create right inset");
+        assert_near(create.origin.x - cancel.right(), 8.0, "button gap");
+        assert_near(create.origin.y - card.origin.y, 532.0, "create y");
+        assert_eq!(create.size.height, px(32.0));
+        assert_eq!(cancel.size.height, px(32.0));
+        assert!(window.try_find("new-bot-description").is_none());
+        looks.insert(picked_look(window));
         window.click("new-bot-create", cx);
         window.input("scout", cx);
-        window.click("new-bot-description", cx);
-        window.input("Finds things", cx);
         window.press("enter", cx);
     });
-    assert_eq!(
-        created.borrow().as_slice(),
-        [("scout".to_owned(), "Finds things".to_owned())]
-    );
+    assert_eq!(names(created), ["scout"]);
 
     settle(cx, pending("scout"));
     drive(cx, handle, |window, cx| {
@@ -2187,14 +2424,14 @@ fn assert_new_bot_dialog(
 
     drive(cx, handle, |window, cx| {
         window.click("new-bot-name", cx);
+        window.press("end", cx);
         window.input("2", cx);
     });
     drive(cx, handle, |window, cx| {
         assert!(window.try_find("new-bot-error").is_none());
         window.press("enter", cx);
     });
-    assert_eq!(created.borrow().len(), 2);
-    assert_eq!(created.borrow()[1].0, "scout2");
+    assert_eq!(names(created), ["scout", "scout2"]);
     settle(cx, pending("scout2"));
     settle(cx, Creation::Idle);
     advance(cx, handle, 200);
@@ -2212,6 +2449,7 @@ fn assert_new_bot_dialog(
         advance(cx, handle, 220);
         drive(cx, handle, |window, cx| {
             assert!(window.try_find("new-bot").is_some());
+            looks.insert(picked_look(window));
             dismiss(window, cx);
         });
         advance(cx, handle, 80);
@@ -2221,7 +2459,7 @@ fn assert_new_bot_dialog(
             })
             .unwrap();
         assert!(
-            exiting_w < 360.0,
+            exiting_w < 440.0,
             "dialog should scale down during 160ms exit, got {exiting_w}"
         );
         advance(cx, handle, 120);
@@ -2230,6 +2468,10 @@ fn assert_new_bot_dialog(
         });
     }
     assert_eq!(created.borrow().len(), 2);
+    assert!(
+        looks.len() > 1,
+        "each open should preselect a random look, got {looks:?}"
+    );
 }
 
 fn assert_details_panel(
@@ -2310,72 +2552,63 @@ fn assert_details_panel(
     });
 }
 
-fn assert_pages(
+fn assert_server_menu(
     cx: &mut HeadlessAppContext,
     handle: AnyWindowHandle,
     view: &Entity<BotWindow>,
     asked: &Rc<RefCell<Vec<&'static str>>>,
 ) {
-    let plugins = [
-        Plugin {
-            name: "browser".to_owned(),
-            version: "1.0.0".to_owned(),
-            enabled: true,
-        },
-        Plugin {
-            name: "disk-cleanup".to_owned(),
-            version: "0.2.0".to_owned(),
-            enabled: false,
-        },
-    ];
     asked.borrow_mut().clear();
-    drive(cx, handle, |window, cx| window.click("sidebar-plugins", cx));
-    assert_eq!(asked.borrow().as_slice(), ["plugins"]);
-    drive(cx, handle, |window, cx| {
-        assert!(window.try_find("chat-pane").is_none());
-        assert!(window.try_find("plugins-page").is_some());
-        assert!(labels(window, "plugin-row").is_empty());
-        view.update(cx, |this, cx| this.set_plugins(Some(&plugins), cx));
-    });
+    drive(cx, handle, |window, cx| window.click("sidebar-server", cx));
     drive(cx, handle, |window, _| {
-        assert_eq!(
-            labels(window, "plugin-row"),
-            ["browser, On", "disk-cleanup, Off"]
+        let pill = window.find("sidebar-server").bounds();
+        let menu = window.find("context-menu").bounds();
+        assert_eq!(menu.origin.x, pill.origin.x);
+        assert_near(pill.origin.y - menu.bottom(), 4.0, "server menu gap");
+        assert_eq!(menu.size.width, px(244.0));
+        let settings = window.find("ctx-server-settings").bounds();
+        let reconnect = window.find("ctx-server-reconnect").bounds();
+        let sign_out = window.find("ctx-server-sign-out").bounds();
+        assert_eq!(settings.size, size(px(232.0), px(32.0)));
+        assert_near(settings.origin.x - menu.origin.x, 6.0, "menu item inset");
+        assert_near(settings.origin.y - menu.origin.y, 6.0, "menu top pad");
+        assert_near(reconnect.origin.y - settings.origin.y, 34.0, "menu pitch");
+        assert_near(
+            sign_out.origin.y - reconnect.bottom(),
+            10.0,
+            "separator block",
         );
+        assert_near(menu.bottom() - sign_out.bottom(), 6.0, "menu bottom pad");
     });
-    save(cx, handle, view, BotWindow::set_appearance, "plugins");
+    save(cx, handle, view, BotWindow::set_appearance, "server-menu");
     drive(cx, handle, |window, cx| {
-        view.update(cx, |this, cx| {
-            this.set_plugins(None, cx);
-            this.set_link(Link::Offline, window, cx);
-        });
+        window.click("ctx-server-reconnect", cx)
     });
     drive(cx, handle, |window, cx| {
-        assert!(window.try_find("plugins-offline").is_some());
-        view.update(cx, |this, cx| this.set_link(Link::Online, window, cx));
+        assert!(window.try_find("context-menu").is_none());
+        window.click("sidebar-server", cx);
     });
-    assert_eq!(asked.borrow().as_slice(), ["plugins", "plugins"]);
-
-    drive(cx, handle, |window, cx| window.click("sidebar-account", cx));
     drive(cx, handle, |window, cx| {
-        assert!(window.try_find("plugins-page").is_none());
-        assert_eq!(
-            window.find("settings-server").label(),
-            Some("hermes.example.com")
-        );
-        assert_eq!(window.find("settings-status").label(), Some("Connected"));
-        window.click("settings-sign-out", cx);
+        window.click("ctx-server-sign-out", cx)
     });
-    assert_eq!(asked.borrow().last(), Some(&"sign out"));
-    save(cx, handle, view, BotWindow::set_appearance, "settings");
+    assert_eq!(asked.borrow().as_slice(), ["reconnect", "sign out"]);
 
     drive(cx, handle, |window, cx| {
-        window.click("roster-row-kenny", cx)
+        window.click("sidebar-settings", cx)
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("settings-modal").is_some());
+        window.press("escape", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("settings-modal").is_none());
+        window.click("sidebar-server", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        window.click("ctx-server-settings", cx)
     });
     drive(cx, handle, |window, _| {
-        assert!(window.try_find("settings-page").is_none());
-        assert!(window.try_find("chat-pane").is_some());
-        assert_eq!(window.find("roster-row-kenny").selected(), Some(true));
+        assert!(window.try_find("settings-modal").is_some());
     });
 }
 
@@ -2387,7 +2620,7 @@ fn assert_dialog_details_and_pages(cx: &mut HeadlessAppContext) {
     assert_chrome_and_search(cx, handle);
     assert_new_bot_dialog(cx, handle, &view, &created);
     assert_details_panel(cx, handle, &view, &asked);
-    assert_pages(cx, handle, &view, &asked);
+    assert_server_menu(cx, handle, &view, &asked);
 }
 
 fn assert_chrome_inline_and_code_bounds(window: &mut Window) {
@@ -3794,8 +4027,7 @@ struct SidebarLog {
     unread_bots: Vec<(String, bool)>,
     deleted_bots: Vec<String>,
     saved_looks: Vec<(String, BotLook)>,
-    searched: Vec<String>,
-    created_with_look: Vec<(String, String, BotLook)>,
+    created_with_look: Vec<(String, BotLook)>,
 }
 
 fn recording_sidebar_actions(log: &Rc<RefCell<SidebarLog>>) -> SidebarActions {
@@ -3889,10 +4121,6 @@ fn recording_sidebar_actions(log: &Rc<RefCell<SidebarLog>>) -> SidebarActions {
         on_save_look: Some(Rc::new({
             let log = log.clone();
             move |p, look, _, _| log.borrow_mut().saved_looks.push((p.to_owned(), look))
-        })),
-        on_message_search: Some(Rc::new({
-            let log = log.clone();
-            move |q, _, _| log.borrow_mut().searched.push(q.to_owned())
         })),
     }
 }
@@ -4041,12 +4269,11 @@ fn open_sidebar_v2_window(
                     cx,
                 );
                 win.set_sidebar_actions(actions);
-                win.set_on_create_with_look(Rc::new(move |name, desc, look, _, _| {
-                    log_create.borrow_mut().created_with_look.push((
-                        name.to_owned(),
-                        desc.to_owned(),
-                        look,
-                    ));
+                win.set_on_create(Rc::new(move |name, look, _, _| {
+                    log_create
+                        .borrow_mut()
+                        .created_with_look
+                        .push((name.to_owned(), look));
                 }));
                 win.set_chats(&chats, cx);
                 win.set_selected_chat(selected_chat, window, cx);
@@ -4059,7 +4286,7 @@ fn open_sidebar_v2_window(
     (handle, view)
 }
 
-fn assert_sidebar_v2_chats_sections_hidden_and_search(cx: &mut HeadlessAppContext) {
+fn assert_sidebar_v2_chats_sections_and_hidden(cx: &mut HeadlessAppContext) {
     let log = Rc::new(RefCell::new(SidebarLog::default()));
     let (handle, view) = open_sidebar_v2_window(
         cx,
@@ -4189,40 +4416,220 @@ fn assert_sidebar_v2_chats_sections_hidden_and_search(cx: &mut HeadlessAppContex
         window.click("roster-unhide-ghost", cx);
     });
     assert_eq!(log.borrow().shown_bots.as_slice(), ["ghost".to_owned()]);
+}
+
+fn raw_mouse(window: &mut Window, cx: &mut App, events: &[PlatformInput]) {
+    for event in events {
+        window.dispatch_event(event.clone(), cx);
+    }
+}
+
+fn mouse_move(position: Point<Pixels>, pressed_button: Option<MouseButton>) -> PlatformInput {
+    MouseMoveEvent {
+        position,
+        pressed_button,
+        modifiers: Modifiers::default(),
+    }
+    .to_platform_input()
+}
+
+fn mouse_down(button: MouseButton, position: Point<Pixels>) -> PlatformInput {
+    MouseDownEvent {
+        button,
+        position,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+        first_mouse: false,
+    }
+    .to_platform_input()
+}
+
+fn mouse_up(button: MouseButton, position: Point<Pixels>) -> PlatformInput {
+    MouseUpEvent {
+        button,
+        position,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+    }
+    .to_platform_input()
+}
+
+fn jitter_click(window: &mut Window, cx: &mut App, at: Point<Pixels>) {
+    let released = point(at.x + px(3.0), at.y + px(1.0));
+    raw_mouse(
+        window,
+        cx,
+        &[
+            mouse_move(at, None),
+            mouse_down(MouseButton::Left, at),
+            mouse_move(released, Some(MouseButton::Left)),
+            mouse_up(MouseButton::Left, released),
+        ],
+    );
+}
+
+fn mac_right_click(window: &mut Window, cx: &mut App, at: Point<Pixels>) {
+    let drift = point(at.x, at.y + px(1.0));
+    raw_mouse(
+        window,
+        cx,
+        &[
+            mouse_move(at, None),
+            mouse_down(MouseButton::Right, at),
+            mouse_move(drift, Some(MouseButton::Right)),
+            mouse_up(MouseButton::Right, drift),
+        ],
+    );
+}
+
+fn row_fill(window: &mut Window, profile: &str) -> Bounds<Pixels> {
+    window
+        .within(SharedString::from(format!("roster-row-{profile}")))
+        .find("roster-row-fill")
+        .bounds()
+}
+
+fn assert_menu_stack(window: &Window, menu: Bounds<Pixels>, sections: &[&[&'static str]]) {
+    let mut expected_top = menu.origin.y + px(6.0);
+    for (index, section) in sections.iter().enumerate() {
+        if index > 0 {
+            expected_top += px(8.0);
+        }
+        for id in *section {
+            let item = window.find(*id).bounds();
+            assert_near(item.origin.y - expected_top, 0.0, id);
+            assert_near(item.origin.x - menu.origin.x, 6.0, id);
+            assert_eq!(item.size.height, px(32.0), "{id}");
+            assert_near(item.size.width, f32::from(menu.size.width) - 12.0, id);
+            expected_top += px(34.0);
+        }
+    }
+    assert_near(menu.bottom() - expected_top, 4.0, "menu bottom pad");
+}
+
+fn assert_row_hover_menus_and_jitter_clicks(cx: &mut HeadlessAppContext) {
+    let log = Rc::new(RefCell::new(SidebarLog::default()));
+    let (handle, view) = open_sidebar_v2_window(cx, five_bots(), "kenny", Vec::new(), None, &log);
+    let sidebar_rgb = hex_rgb(tokens::palette(Appearance::Light).bg_sidebar);
+    let (ada, tyler) = cx
+        .update_window(handle, |_, window, _| {
+            (row_fill(window, "ada"), row_fill(window, "tyler"))
+        })
+        .unwrap();
+    assert_near(tyler.origin.y - ada.bottom(), 4.0, "row gap");
 
     drive(cx, handle, |window, cx| {
-        window.click("sidebar-search-input", cx);
-        window.input("deploy", cx);
+        raw_mouse(
+            window,
+            cx,
+            &[mouse_move(
+                point(ada.left() + px(20.0), ada.bottom() + px(1.0)),
+                None,
+            )],
+        );
     });
-    assert!(!log.borrow().searched.is_empty());
-    drive(cx, handle, |_, cx| {
-        view.update(cx, |win, cx| {
-            win.set_message_search_results(
-                vec![MessageSearchHit {
-                    profile: "main".to_owned(),
-                    session_id: "sid-run".to_owned(),
-                    title: "Deploy check".to_owned(),
-                    snippet: "deploy succeeded on staging".to_owned(),
-                }],
-                cx,
-            );
-        });
+    let ada_left = point(ada.left() + px(4.0), ada.center().y);
+    let tyler_left = point(tyler.left() + px(4.0), tyler.center().y);
+    assert_ne!(
+        &sample_pixel(cx, handle, ada_left)[..3],
+        &sidebar_rgb,
+        "the gap under a row keeps that row hovered"
+    );
+    assert_rgb_close(
+        sample_pixel(cx, handle, tyler_left),
+        sidebar_rgb,
+        "next row idle",
+    );
+    drive(cx, handle, |window, cx| {
+        raw_mouse(
+            window,
+            cx,
+            &[mouse_move(
+                point(tyler.left() + px(20.0), tyler.top() - px(1.0)),
+                None,
+            )],
+        );
     });
+    assert_ne!(
+        &sample_pixel(cx, handle, tyler_left)[..3],
+        &sidebar_rgb,
+        "the gap above a row hovers that row"
+    );
+    assert_rgb_close(
+        sample_pixel(cx, handle, ada_left),
+        sidebar_rgb,
+        "previous row idle",
+    );
     save(
         cx,
         handle,
         &view,
         BotWindow::set_appearance,
-        "sidebar-search-hits",
+        "sidebar-hover",
     );
+
+    let pointer = point(ada.left() + px(60.0), ada.center().y);
     drive(cx, handle, |window, cx| {
-        assert!(window.try_find("sidebar-message-results").is_some());
-        window.click("search-hit-sid-run", cx);
+        mac_right_click(window, cx, pointer)
     });
-    assert_eq!(
-        log.borrow().selected_chats.last(),
-        Some(&("main".to_owned(), "sid-run".to_owned()))
-    );
+    drive(cx, handle, |window, cx| {
+        let menu = window.find("context-menu").bounds();
+        assert_eq!(menu.origin, point(pointer.x + px(8.0), pointer.y + px(1.0)));
+        assert_eq!(menu.size.width, px(200.0));
+        assert_eq!(window.find("ctx-bot-rename").label(), Some("Rename Bot"));
+        assert_eq!(
+            window.find("ctx-bot-hide").label(),
+            Some("Hide from sidebar")
+        );
+        assert_menu_stack(
+            window,
+            menu,
+            &[
+                &["ctx-bot-pin", "ctx-bot-move-section", "ctx-bot-unread"],
+                &["ctx-bot-rename"],
+                &["ctx-bot-hide", "ctx-bot-delete"],
+            ],
+        );
+        window.press("escape", cx);
+    });
+    save(cx, handle, &view, BotWindow::set_appearance, "ctx-row");
+
+    let tile = cx
+        .update_window(handle, |_, window, _| {
+            window.find("roster-row-kenny").bounds()
+        })
+        .unwrap();
+    drive(cx, handle, |window, cx| {
+        mac_right_click(window, cx, tile.center())
+    });
+    drive(cx, handle, |window, cx| {
+        let menu = window.find("context-menu").bounds();
+        assert_eq!(menu.size.width, px(212.0));
+        assert_eq!(window.find("ctx-bot-pin").label(), Some("Unpin"));
+        assert!(window.try_find("ctx-bot-rename").is_none());
+        assert!(window.try_find("ctx-bot-delete").is_none());
+        assert_menu_stack(
+            window,
+            menu,
+            &[&["ctx-bot-pin", "ctx-bot-unread"], &["ctx-bot-hide"]],
+        );
+        window.press("escape", cx);
+    });
+
+    drive(cx, handle, |window, cx| {
+        jitter_click(window, cx, ada.center())
+    });
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find("roster-row-ada").selected(), Some(true));
+        jitter_click(window, cx, tile.center());
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("roster-row-kenny").selected(), Some(true));
+    });
+    let log = log.borrow();
+    assert!(log.pinned_bots.is_empty(), "{:?}", log.pinned_bots);
+    assert!(log.unpinned_bots.is_empty(), "{:?}", log.unpinned_bots);
+    assert!(log.moved_sections.is_empty(), "{:?}", log.moved_sections);
 }
 
 fn assert_sidebar_v2_context_menus_and_dialogs(cx: &mut HeadlessAppContext) {
@@ -4241,10 +4648,11 @@ fn assert_sidebar_v2_context_menus_and_dialogs(cx: &mut HeadlessAppContext) {
     });
     drive(cx, handle, |window, cx| {
         let menu = window.find("context-menu").bounds();
-        assert!(menu.size.width >= px(tokens::MENU_MIN_WIDTH));
-        assert_eq!(
-            window.find("ctx-chat-rename").bounds().size.height,
-            px(tokens::MENU_ROW_HEIGHT)
+        assert_eq!(menu.size.width, px(200.0));
+        assert_menu_stack(
+            window,
+            menu,
+            &[&["ctx-chat-rename", "ctx-chat-pin", "ctx-chat-unread"]],
         );
         assert!(window.try_find("ctx-chat-pin").is_some());
         assert!(window.try_find("ctx-chat-unread").is_some());
@@ -4317,7 +4725,6 @@ fn assert_sidebar_v2_context_menus_and_dialogs(cx: &mut HeadlessAppContext) {
             "ctx-bot-move-section",
             "ctx-bot-unread",
             "ctx-bot-rename",
-            "ctx-bot-edit-avatar",
             "ctx-bot-hide",
             "ctx-bot-delete",
         ];
@@ -4342,38 +4749,17 @@ fn assert_sidebar_v2_context_menus_and_dialogs(cx: &mut HeadlessAppContext) {
     save(cx, handle, &view, BotWindow::set_appearance, "ctx-bot-menu");
 
     drive(cx, handle, |window, cx| {
-        window.click("ctx-bot-edit-avatar", cx);
+        window.press("escape", cx);
+        view.update(cx, |win, cx| win.open_avatar_editor("dev", window, cx));
     });
     drive(cx, handle, |window, cx| {
         assert_eq!(window.find("avatar-editor").role(), Some(Role::Dialog));
         assert_eq!(
             window.find("avatar-editor-card").bounds().size.width,
-            px(tokens::CONNECT_CARD_WIDTH)
+            px(440.0)
         );
-        assert_eq!(
-            window.find("avatar-editor-preview").bounds().size,
-            size(
-                px(tokens::AVATAR_EDITOR_PREVIEW_SIZE),
-                px(tokens::AVATAR_EDITOR_PREVIEW_SIZE)
-            )
-        );
-        for shape in Shape::PICKER {
-            let id = SharedString::from(format!("avatar-editor-shape-{}", shape.as_str()));
-            assert_eq!(
-                window.find(id).bounds().size,
-                size(px(tokens::PICKER_SHAPE_CELL), px(tokens::PICKER_SHAPE_CELL))
-            );
-        }
-        for color in Color::ALL {
-            let id = SharedString::from(format!("avatar-editor-color-{}", color.as_str()));
-            assert_eq!(
-                window.find(id).bounds().size,
-                size(
-                    px(tokens::PICKER_COLOR_SWATCH),
-                    px(tokens::PICKER_COLOR_SWATCH)
-                )
-            );
-        }
+        assert!(window.try_find("avatar-editor-reset").is_some());
+        assert_look_grids(window, "avatar-editor", 44.0);
         window.click("avatar-editor-preview", cx);
         window.click("avatar-editor-shape-heart", cx);
         window.click("avatar-editor-color-violet", cx);
@@ -4417,10 +4803,7 @@ fn assert_sidebar_v2_context_menus_and_dialogs(cx: &mut HeadlessAppContext) {
     drive(cx, handle, |window, cx| {
         assert_eq!(
             window.find("new-bot-preview").bounds().size,
-            size(
-                px(tokens::NEW_BOT_PREVIEW_SIZE),
-                px(tokens::NEW_BOT_PREVIEW_SIZE)
-            )
+            size(px(112.0), px(112.0))
         );
         for shape in Shape::PICKER {
             let id = SharedString::from(format!("new-bot-shape-{}", shape.as_str()));
@@ -4448,7 +4831,6 @@ fn assert_sidebar_v2_context_menus_and_dialogs(cx: &mut HeadlessAppContext) {
         log.borrow().created_with_look.as_slice(),
         [(
             "planner".to_owned(),
-            String::new(),
             BotLook {
                 shape: "hex".to_owned(),
                 desktop_shape: "hexagon".to_owned(),
@@ -4640,7 +5022,8 @@ fn main() {
     assert_cards_batch_and_form(&mut cx);
     assert_cards_masked_secret_and_sudo(&mut cx);
     assert_cards_subagent_and_checklist(&mut cx);
-    assert_sidebar_v2_chats_sections_hidden_and_search(&mut cx);
+    assert_sidebar_v2_chats_sections_and_hidden(&mut cx);
+    assert_row_hover_menus_and_jitter_clicks(&mut cx);
     assert_sidebar_v2_context_menus_and_dialogs(&mut cx);
     assert_sidebar_v2_rail_popover_and_drag_indicator(&mut cx);
 }
@@ -4905,9 +5288,12 @@ fn assert_shortcuts_sheet_and_bindings(cx: &mut HeadlessAppContext) {
         window.input("tyler", cx);
     });
     drive(cx, handle, |window, cx| {
-        assert!(window.try_find("roster-row-ada").is_none());
-        assert!(window.try_find("roster-row-tyler").is_some());
+        assert!(window.try_find("palette").is_some());
+        assert!(window.try_find("roster-row-ada").is_some());
         window.press("escape", cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("palette").is_none());
     });
 
     drive(cx, handle, |window, cx| window.press("cmd-b", cx));

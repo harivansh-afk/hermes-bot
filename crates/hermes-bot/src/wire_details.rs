@@ -9,7 +9,7 @@ use gpui_kit::*;
 use hermes_core::{Client, Input};
 use hermes_net::{Endpoint, HttpClient};
 use hermes_proto::{RoutineRun, SkillProvenance, SkillRow};
-use hermes_ui::{BotWindow, MessageSearchHit, RoutineRunItem, SkillItem, SkillSource};
+use hermes_ui::{BotWindow, RoutineRunItem, SkillItem, SkillSource};
 
 const REQUEST_CAPACITY: usize = 64;
 const EVENT_CAPACITY: usize = 64;
@@ -18,18 +18,8 @@ const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrst
 
 pub(crate) enum HttpRequest {
     Skills(String),
-    SkillContent {
-        profile: String,
-        name: String,
-    },
-    RoutineRuns {
-        profile: String,
-        job_id: String,
-    },
-    SearchMessages {
-        profiles: Vec<String>,
-        query: String,
-    },
+    SkillContent { profile: String, name: String },
+    RoutineRuns { profile: String, job_id: String },
     DeleteProfile(String),
 }
 
@@ -47,7 +37,6 @@ pub(crate) enum HttpEvent {
         job_id: String,
         runs: Vec<RoutineRunItem>,
     },
-    MessageHits(Vec<MessageSearchHit>),
 }
 
 pub(crate) struct HttpBridge {
@@ -82,20 +71,14 @@ pub(crate) fn spawn_worker(
             })
             .detach();
 
-            let mut search = None;
             while let Ok(req) = request_rx.recv().await {
-                let is_search = matches!(req, HttpRequest::SearchMessages { .. });
-                let task = bg.spawn(handle_request(
+                bg.spawn(handle_request(
                     http.clone(),
                     req,
                     event_tx.clone(),
                     ask.clone(),
-                ));
-                if is_search {
-                    search.replace(task);
-                } else {
-                    task.detach();
-                }
+                ))
+                .detach();
             }
         })
         .detach();
@@ -137,10 +120,6 @@ async fn handle_request(
                 let runs = reply.runs.into_iter().map(convert_run).collect();
                 let _ = tx.send(HttpEvent::RoutineRuns { job_id, runs }).await;
             }
-        }
-        HttpRequest::SearchMessages { profiles, query } => {
-            let hits = crate::wire_sidebar::search_messages(&http, profiles, &query).await;
-            let _ = tx.send(HttpEvent::MessageHits(hits)).await;
         }
         HttpRequest::DeleteProfile(profile) => {
             crate::wire_sidebar::delete_profile(&http, &profile, &ask).await;
@@ -364,7 +343,6 @@ pub(crate) fn apply_event(
         HttpEvent::RoutineRuns { job_id, runs } => {
             view.set_routine_runs(job_id, runs, cx);
         }
-        HttpEvent::MessageHits(hits) => view.set_message_search_results(hits, cx),
     }
 }
 
