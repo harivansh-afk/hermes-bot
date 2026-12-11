@@ -1097,7 +1097,10 @@ fn look_and_sidebar_state_persist_with_cas_mirror_and_conflict_retry() {
         NOW,
     );
     let bot = &client.bots()[0];
-    assert_eq!((bot.hidden, bot.pinned, bot.pin_order), (false, true, None));
+    assert_eq!(
+        (bot.hidden, bot.pinned, bot.pin_order),
+        (false, false, None)
+    );
 }
 
 #[test]
@@ -1863,4 +1866,52 @@ fn selecting_a_bot_after_its_chat_failed_twice_attaches_it_again() {
 
     let select = client.step(Input::Select("default".to_owned()), NOW);
     assert_eq!(resumes(&select, &sid), 1);
+}
+
+fn default_bot_pinned_with(stored: Json) -> bool {
+    let mut client = Client::new(SEED);
+    let listing = one(client.step(Input::Conn(ConnState::Ready), NOW));
+    let reply = serde_json::from_value(json!({
+        "profiles": [{
+            "name": "default",
+            "is_default": true,
+            "model": "fake-model",
+            "ui_meta": {"hermes-bot": stored},
+        }]
+    }))
+    .expect("profiles decode");
+    ok(&mut client, &listing, Reply::ProfilesList(reply));
+    client.bots()[0].pinned
+}
+
+#[test]
+fn the_default_bot_is_pinned_unless_a_stored_pin_says_otherwise() {
+    assert!(default_bot_pinned_with(json!({})));
+    assert!(!default_bot_pinned_with(json!({"pinned": false})));
+    assert!(default_bot_pinned_with(json!({"pinned": true})));
+
+    let mut client = Client::new(SEED);
+    let listing = one(client.step(Input::Conn(ConnState::Ready), NOW));
+    ok(&mut client, &listing, profiles_with_bot_chat("sid-main"));
+    client.step(
+        Input::UnpinBot {
+            profile: "default".to_owned(),
+        },
+        NOW,
+    );
+    assert!(!client.bots()[0].pinned);
+    let mut restored = Client::new(SEED);
+    restored.restore(client.saved_roster());
+    assert!(
+        !restored.bots()[0].pinned,
+        "an unpinned default stays a row from the cache"
+    );
+    client.step(
+        Input::PinBot {
+            profile: "default".to_owned(),
+            pin_order: None,
+        },
+        NOW,
+    );
+    assert!(client.bots()[0].pinned);
 }

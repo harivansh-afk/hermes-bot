@@ -36,7 +36,10 @@ fn halo_path(pose: &Pose, bounds: Bounds<Pixels>) -> Option<Path> {
     let map = |v: Vec2| {
         let x = 0.5 + (v.x - 0.5) * scale;
         let y = 0.5 + (v.y - 0.5) * scale;
-        point(bounds.origin.x + px(x * w), bounds.origin.y + px(y * h))
+        point(
+            bounds.origin.x + gpui_kit::px(x * w),
+            bounds.origin.y + gpui_kit::px(y * h),
+        )
     };
     let mut builder = PathBuilder::stroke(px(tokens::PICKER_RING_WIDTH));
     builder.move_to(map(pose.body.start));

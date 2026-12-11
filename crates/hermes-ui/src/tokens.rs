@@ -356,6 +356,9 @@ pub const fn bot_accent(color: Color, appearance: Appearance) -> BotAccent {
     }
 }
 
+pub const ICON_STROKE: f32 = 1.25;
+pub const ICON_STROKE_BOLD: f32 = 2.0;
+
 pub const WINDOW_WIDTH: f32 = 1040.0;
 pub const WINDOW_HEIGHT: f32 = 760.0;
 pub const WINDOW_MIN_WIDTH: f32 = 512.0;
@@ -875,6 +878,9 @@ pub const STEP_ICON_SIZE: f32 = 14.0;
 
 pub const BLOCK_GAP: f32 = 10.0;
 pub const MESSAGE_SEGMENT_GAP: f32 = 12.0;
+pub const CALLOUT_TITLE_GAP: f32 = 6.0;
+pub const CALLOUT_ICON_GAP: f32 = 8.0;
+pub const CALLOUT_ICON_SIZE: f32 = 16.0;
 pub const BLOCK_RADIUS: f32 = 12.0;
 pub const CODE_BLOCK_RADIUS: f32 = 10.0;
 pub const CODE_BLOCK_PAD_X: f32 = 10.0;
@@ -1064,6 +1070,13 @@ pub const RAIL_POPOVER_PAD: f32 = 8.0;
 
 pub const DROP_INDICATOR_HEIGHT: f32 = 2.0;
 pub const PIN_DROP_ZONE_HEIGHT: f32 = 52.0;
+pub const DRAG_GHOST_WIDTH: f32 = 82.0;
+pub const DRAG_GHOST_HEIGHT: f32 = 80.0;
+pub const DRAG_GHOST_AVATAR: f32 = 48.0;
+pub const DRAG_GHOST_PAD_TOP: f32 = 6.0;
+pub const DRAG_SOURCE_OPACITY: f32 = 0.35;
+pub const HIDDEN_DROP_HEIGHT: f32 = 30.0;
+pub const HIDDEN_DROP_GAP: f32 = 10.0;
 pub const SECTION_CHEVRON_SIZE: f32 = 12.0;
 pub const SECTION_HEADER_GAP: f32 = 4.0;
 
