@@ -27,7 +27,7 @@ pub struct SavedBot {
     #[serde(default)]
     pub look_color: String,
     #[serde(default)]
-    pub pinned: bool,
+    pub pinned: Option<bool>,
     #[serde(default)]
     pub pin_order: Option<u64>,
     #[serde(default)]

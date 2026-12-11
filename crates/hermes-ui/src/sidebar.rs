@@ -384,10 +384,12 @@ pub(crate) fn roster_order<'a>(
         }
     }
     unpinned.sort_by_key(|bot| {
-        bot.section
+        let section = bot
+            .section
             .as_deref()
             .and_then(|section| sections.iter().position(|s| *s == section))
-            .unwrap_or(sections.len())
+            .unwrap_or(sections.len());
+        (section, !bot.is_default)
     });
     (pinned, unpinned)
 }

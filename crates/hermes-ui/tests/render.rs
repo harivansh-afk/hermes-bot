@@ -5868,16 +5868,16 @@ fn assert_row_hover_menus_and_jitter_clicks(cx: &mut HeadlessAppContext) {
     drive(cx, handle, |window, cx| {
         let menu = window.find("context-menu").bounds();
         assert_eq!(menu.size.width, px(212.0));
-        assert!(
-            window.try_find("ctx-bot-pin").is_none(),
-            "the default bot has no Unpin"
-        );
+        assert_eq!(window.find("ctx-bot-pin").label(), Some("Unpin"));
         assert!(window.try_find("ctx-bot-rename").is_none());
         assert!(window.try_find("ctx-bot-delete").is_none());
         assert_menu_stack(
             window,
             menu,
-            &[&["ctx-bot-new-chat", "ctx-bot-unread"], &["ctx-bot-hide"]],
+            &[
+                &["ctx-bot-new-chat", "ctx-bot-pin", "ctx-bot-unread"],
+                &["ctx-bot-hide"],
+            ],
         );
         window.press("escape", cx);
     });

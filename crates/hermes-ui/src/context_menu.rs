@@ -802,7 +802,7 @@ static BOT_ITEMS: [BotItem; 10] = [
         icon: Icon::PinOff,
         danger: false,
         kind: BotItemKind::Action(BotAction::Unpin),
-        shown: |bot| bot.pinned && !bot.is_default,
+        shown: |bot| bot.pinned,
     },
     BotItem {
         section: 0,
