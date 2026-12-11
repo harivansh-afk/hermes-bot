@@ -1,7 +1,7 @@
 use hermes_core::{Applied, Row, RowBody, Session};
 use hermes_proto::{Envelope, Inbound, decode};
 
-const RECORDINGS: [&str; 13] = [
+const RECORDINGS: [&str; 18] = [
     include_str!("../../../fixtures/text.jsonl"),
     include_str!("../../../fixtures/reasoning.jsonl"),
     include_str!("../../../fixtures/tool.jsonl"),
@@ -11,6 +11,11 @@ const RECORDINGS: [&str; 13] = [
     include_str!("../../../fixtures/interrupt.jsonl"),
     include_str!("../../../fixtures/parallel_tools.jsonl"),
     include_str!("../../../fixtures/error.jsonl"),
+    include_str!("../../../fixtures/models.jsonl"),
+    include_str!("../../../fixtures/clarify_batch.jsonl"),
+    include_str!("../../../fixtures/masked_prompts.jsonl"),
+    include_str!("../../../fixtures/subagent_todo_react.jsonl"),
+    include_str!("../../../fixtures/attachments.jsonl"),
     include_str!("../../../fixtures/holdout/chain.jsonl"),
     include_str!("../../../fixtures/holdout/failing_tool.jsonl"),
     include_str!("../../../fixtures/holdout/text_before_tool.jsonl"),

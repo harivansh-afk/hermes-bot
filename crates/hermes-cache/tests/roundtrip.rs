@@ -22,6 +22,13 @@ fn roster() -> SavedRoster {
             unread: true,
             description: "Escapes".to_owned(),
             model: "fake-model".to_owned(),
+            look_shape: "star".to_owned(),
+            look_color: "blue".to_owned(),
+            pinned: true,
+            pin_order: Some(0),
+            section_id: Some("sec-1".to_owned()),
+            section_name: Some("Work".to_owned()),
+            hidden: false,
         }],
     }
 }
@@ -39,7 +46,14 @@ fn what_is_stored_is_what_is_read_and_nothing_leaves_the_directory() {
 
     let mut client = Client::new(1);
     client.restore(Cache::open(&dir).expect("reopens").roster().expect("kept"));
-    assert_eq!(client.bots()[0].name, "Escape");
+    let bot = &client.bots()[0];
+    assert_eq!(bot.name, "Escape");
+    assert_eq!(bot.look_shape, "star");
+    assert_eq!(bot.look_color, "blue");
+    assert!(bot.pinned);
+    assert_eq!(bot.pin_order, Some(0));
+    assert_eq!(bot.section.as_deref(), Some("Work"));
+    assert!(!bot.hidden);
 }
 
 #[test]

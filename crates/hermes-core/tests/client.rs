@@ -1,20 +1,35 @@
+use std::collections::BTreeMap;
+
 use hermes_core::{
-    Activity, Attention, Client, Creation, Effect, Input, Link, Row, RowBody, Session,
+    Activity, Attention, ChecklistStatus, Client, Creation, Effect, Input, Link, MaskedKind,
+    Question, ReactionTarget, Row, RowBody, Session, Step, SubagentStatus,
 };
 use hermes_proto::{
-    Call, ConnState, Envelope, Inbound, Json, ProfilesListReply, Reply, RpcError,
-    SessionEventsSinceReply, SessionSnapshot, decode,
+    Call, ConnState, CronManageReply, Envelope, Event, FileAttachReply, ImageAttachReply, Inbound,
+    Json, MessageReactReply, ModelOptionsReply, ProfilesConfigureReply, ProfilesListReply, Reply,
+    RpcError, SessionEventsSinceReply, SessionListReply, SessionMutateReply, SessionSnapshot,
+    SessionTitle, decode,
 };
 use serde_json::json;
 
 const TEXT: &str = include_str!("../../../fixtures/text.jsonl");
+const REASONING: &str = include_str!("../../../fixtures/reasoning.jsonl");
 const TOOL: &str = include_str!("../../../fixtures/tool.jsonl");
+const PARALLEL_TOOLS: &str = include_str!("../../../fixtures/parallel_tools.jsonl");
 const APPROVAL: &str = include_str!("../../../fixtures/approval.jsonl");
 const CLARIFY: &str = include_str!("../../../fixtures/clarify.jsonl");
 const QUEUE: &str = include_str!("../../../fixtures/queue.jsonl");
 const RECONNECT: &str = include_str!("../../../fixtures/reconnect.jsonl");
 const ADMIN: &str = include_str!("../../../fixtures/admin.jsonl");
 const ADMIN_REFUSED: &str = include_str!("../../../fixtures/admin_refused.jsonl");
+const CHATS: &str = include_str!("../../../fixtures/chats.jsonl");
+const MODELS: &str = include_str!("../../../fixtures/models.jsonl");
+const PROFILE_LOOK: &str = include_str!("../../../fixtures/profile_look.jsonl");
+const CLARIFY_BATCH: &str = include_str!("../../../fixtures/clarify_batch.jsonl");
+const MASKED_PROMPTS: &str = include_str!("../../../fixtures/masked_prompts.jsonl");
+const ROUTINES: &str = include_str!("../../../fixtures/routines.jsonl");
+const SUBAGENT_TODO_REACT: &str = include_str!("../../../fixtures/subagent_todo_react.jsonl");
+const ATTACHMENTS: &str = include_str!("../../../fixtures/attachments.jsonl");
 const NOW: i64 = 1_796_930_000;
 const SEED: u64 = 7;
 const FIRST_SUBMISSION: &str = "hb-0000000000000007-1";
@@ -137,6 +152,7 @@ fn closed(client: &mut Client, effect: &Effect) -> Vec<Effect> {
             reply: Err(RpcError {
                 code: -32000,
                 message: "connection closed".to_owned(),
+                data: None,
             }),
         },
         NOW,
@@ -644,5 +660,811 @@ fn previews_are_one_plain_line_from_the_server_and_from_live_rows() {
     assert_eq!(
         client.bots()[0].preview,
         "Hello from the fixture provider. This reply has markdown and two sentences."
+    );
+}
+
+fn open_side_chat(recording: &Recording) -> (Client, String) {
+    let mut client = Client::new(SEED);
+    assert!(list_bots(&mut client, recording).is_empty());
+    let creates = recording.calls("session.create");
+    let side_snap: SessionSnapshot = typed(&creates[1].1);
+    let sid = side_snap.session_id.clone();
+    let call = one(client.step(
+        Input::CreateChat {
+            profile: "default".to_owned(),
+        },
+        NOW,
+    ));
+    assert_eq!(call.call.method(), "session.create");
+    assert_eq!(call.call.params()["source"], json!("gui"));
+    assert!(
+        ok(
+            &mut client,
+            &call,
+            Reply::SessionCreate(Box::new(side_snap))
+        )
+        .is_empty()
+    );
+    assert_eq!(client.selected_chat(), Some(sid.as_str()));
+    (client, sid)
+}
+
+fn server_request_from(recording: &Recording, target_method: &str) -> (String, Json) {
+    recording
+        .lines
+        .iter()
+        .filter(|line| line["dir"] == "in")
+        .find_map(|line| {
+            match decode(&line["frame"].to_string()).expect("recorded frame decodes") {
+                Inbound::ServerRequest { id, method, params } if method == target_method => {
+                    Some((id, params))
+                }
+                _ => None,
+            }
+        })
+        .unwrap_or_else(|| panic!("recording has no {target_method} server request"))
+}
+
+fn all_events(recording: &Recording) -> Vec<Envelope> {
+    recording
+        .lines
+        .iter()
+        .filter(|line| line["dir"] == "in")
+        .filter_map(|line| {
+            match decode(&line["frame"].to_string()).expect("recorded frame decodes") {
+                Inbound::Event(envelope) => Some(*envelope),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn chats_per_bot_merge_live_and_stored_crud_and_protect_bot_chat() {
+    let rec = Recording::new(CHATS);
+    let (mut client, side_sid) = open_side_chat(&rec);
+    let lists = rec.calls("session.list");
+    let live_after_restart: SessionListReply = typed(&lists[2].1);
+    let stored_after_restart: SessionListReply = typed(&lists[3].1);
+    assert!(!stored_after_restart.sessions.is_empty());
+
+    let list_calls = client.step(Input::ListChats("default".to_owned()), NOW);
+    assert_eq!(list_calls.len(), 2);
+    ok(
+        &mut client,
+        &list_calls[0],
+        Reply::SessionList(live_after_restart),
+    );
+    ok(
+        &mut client,
+        &list_calls[1],
+        Reply::SessionList(stored_after_restart),
+    );
+
+    let listed = client.chats("default");
+    assert!(listed.len() >= 3);
+    assert!(listed[0].is_bot_chat);
+    assert_eq!(listed[0].title, "Bot Chat");
+    let bot_chat_id = listed[0].id.clone();
+
+    assert!(
+        client
+            .step(
+                Input::DeleteChat {
+                    profile: "default".to_owned(),
+                    session_id: bot_chat_id.clone(),
+                },
+                NOW,
+            )
+            .is_empty()
+    );
+    assert!(client.chats("default").iter().any(|c| c.id == bot_chat_id));
+
+    let mutates = rec.calls("session.mutate");
+    let rename_call = one(client.step(
+        Input::RenameChat {
+            profile: "default".to_owned(),
+            session_id: side_sid.clone(),
+            title: "Project Notes".to_owned(),
+        },
+        NOW,
+    ));
+    let rename_reply: SessionMutateReply = typed(&mutates[0].1);
+    ok(
+        &mut client,
+        &rename_call,
+        Reply::SessionMutate(rename_reply),
+    );
+    assert_eq!(
+        client
+            .chats("default")
+            .iter()
+            .find(|c| c.id == side_sid)
+            .map(|c| c.title.as_str()),
+        Some("Project Notes")
+    );
+
+    let pin_call = one(client.step(
+        Input::PinChat {
+            profile: "default".to_owned(),
+            session_id: side_sid.clone(),
+            pinned: true,
+        },
+        NOW,
+    ));
+    let sidebar_reply: SessionMutateReply = typed(&mutates[1].1);
+    ok(&mut client, &pin_call, Reply::SessionMutate(sidebar_reply));
+    assert!(
+        client
+            .chats("default")
+            .iter()
+            .find(|c| c.id == side_sid)
+            .is_some_and(|c| c.pinned && c.unread)
+    );
+
+    let select_effects = client.step(
+        Input::SelectChat {
+            profile: "default".to_owned(),
+            session_id: side_sid.clone(),
+        },
+        NOW,
+    );
+    assert!(
+        select_effects
+            .iter()
+            .any(|e| e.call.method() == "session.mutate"
+                && e.call.params()["payload"]["unread"] == json!(false))
+    );
+
+    let title_env = Envelope {
+        session_id: Some(side_sid.clone()),
+        seq: None,
+        replay_epoch: None,
+        execution_generation: None,
+        admission_id: None,
+        event: Event::SessionTitle(SessionTitle {
+            session_id: side_sid.clone(),
+            title: "Auto Titled".to_owned(),
+        }),
+    };
+    client.step(Input::Event(Box::new(title_env)), NOW);
+    assert_eq!(
+        client
+            .chats("default")
+            .iter()
+            .find(|c| c.id == side_sid)
+            .map(|c| c.title.as_str()),
+        Some("Auto Titled")
+    );
+
+    let changed = all_events(&rec)
+        .into_iter()
+        .find(|e| matches!(e.event, Event::SessionsChanged(_)))
+        .expect("sessions.changed recorded");
+    let refreshed = client.step(Input::Event(Box::new(changed)), NOW);
+    assert_eq!(refreshed.len(), 2);
+
+    let del_call = one(client.step(
+        Input::DeleteChat {
+            profile: "default".to_owned(),
+            session_id: side_sid.clone(),
+        },
+        NOW,
+    ));
+    let del_reply: SessionMutateReply = typed(&mutates[2].1);
+    ok(&mut client, &del_call, Reply::SessionMutate(del_reply));
+    assert!(!client.chats("default").iter().any(|c| c.id == side_sid));
+    assert_eq!(client.selected_chat(), Some(bot_chat_id.as_str()));
+}
+
+#[test]
+fn side_chat_keeps_outbox_and_resumes_across_reconnect() {
+    let rec = Recording::new(CHATS);
+    let (mut client, side_sid) = open_side_chat(&rec);
+    client.step(Input::Conn(ConnState::Backoff), NOW);
+    assert!(
+        client
+            .step(Input::Send("queued offline".to_owned()), NOW)
+            .is_empty()
+    );
+    assert_eq!(client.rows().len(), 1);
+
+    let resumes = list_bots(&mut client, &rec);
+    let side_resume = resumes
+        .iter()
+        .find(|e| e.call.params()["session_id"] == json!(side_sid))
+        .expect("side chat resumes on reconnect");
+    let mut snap: SessionSnapshot = typed(&rec.calls("session.create")[1].1);
+    snap.last_sequence = 0;
+    let submits = ok(
+        &mut client,
+        side_resume,
+        Reply::SessionResume(Box::new(snap)),
+    );
+    let submit = one(submits);
+    assert_eq!(submit.call.method(), "prompt.submit");
+    assert_eq!(submit.call.params()["session_id"], json!(side_sid));
+    assert_eq!(submit.call.params()["text"], json!("queued offline"));
+}
+
+#[test]
+fn model_picker_orders_user_providers_retries_stale_generation_and_defers() {
+    let rec = Recording::new(MODELS);
+    let (mut client, _sid) = open_side_chat(&rec);
+    let mut aliases = BTreeMap::new();
+    aliases.insert(
+        "fast-fake".to_owned(),
+        ("custom:agents-alpha".to_owned(), "fake-model".to_owned()),
+    );
+    client.set_model_aliases(aliases);
+
+    let opts_call = one(client.step(Input::ListModels, NOW));
+    assert_eq!(opts_call.call.method(), "model.options");
+    let opts_reply: ModelOptionsReply = typed(&rec.calls("model.options")[0].1);
+    ok(&mut client, &opts_call, Reply::ModelOptions(opts_reply));
+
+    let choices = client.models();
+    assert!(!choices.is_empty());
+    assert_eq!(choices[0].provider, "custom:agents-alpha");
+    assert_eq!(choices[0].label, "fast-fake");
+    assert!(
+        choices
+            .iter()
+            .any(|c| c.provider == "openai-api" && c.label == c.model)
+    );
+
+    let mutates = rec.calls("session.mutate");
+    let stale_err = mutates[0].1.clone().expect_err("stale generation recorded");
+    let ok_reply: SessionMutateReply = typed(&mutates[1].1);
+    let deferred_reply: SessionMutateReply = typed(&mutates[2].1);
+
+    let pick = one(client.step(
+        Input::PickModel {
+            model: "alpha-1".to_owned(),
+            provider: Some("custom:agents-alpha".to_owned()),
+        },
+        NOW,
+    ));
+    let retry = one(client.step(
+        Input::Reply {
+            tag: pick.tag,
+            reply: Err(stale_err),
+        },
+        NOW,
+    ));
+    assert_eq!(retry.call.method(), "session.mutate");
+    assert_eq!(retry.call.params()["operation"], json!("model"));
+    assert_eq!(retry.call.params()["expected_generation"], json!(0));
+    ok(&mut client, &retry, Reply::SessionMutate(ok_reply));
+    assert_eq!(client.selected_model(), Some("alpha-1"));
+
+    let pick2 = one(client.step(
+        Input::PickModel {
+            model: "alpha-2".to_owned(),
+            provider: Some("custom:agents-alpha".to_owned()),
+        },
+        NOW,
+    ));
+    ok(&mut client, &pick2, Reply::SessionMutate(deferred_reply));
+    assert_eq!(client.selected_model(), Some("alpha-1"));
+    assert_eq!(client.pending_model(), Some("alpha-2"));
+}
+
+#[test]
+fn look_and_sidebar_state_persist_with_cas_mirror_and_conflict_retry() {
+    let rec = Recording::new(PROFILE_LOOK);
+    let mut client = Client::new(SEED);
+    let mut initial_list = rec.calls("profiles.list")[0].1.clone().expect("profiles");
+    initial_list["profiles"][0]["ui_meta"] = json!({
+        "hermes-bots": { "screenAutoOpen": true, "custom": true }
+    });
+    initial_list["profiles"][0]["ui_meta_revisions"] = json!({ "hermes-bot": 0, "hermes-bots": 0 });
+    let list_call = one(client.step(Input::Conn(ConnState::Ready), NOW));
+    ok(
+        &mut client,
+        &list_call,
+        Reply::ProfilesList(typed(&Ok(initial_list))),
+    );
+
+    let cfg_calls = rec.calls("profiles.configure");
+    let ok_cfg: ProfilesConfigureReply = typed(&cfg_calls[0].1);
+    let conflict_cfg: ProfilesConfigureReply = typed(&cfg_calls[1].1);
+    let final_profiles: ProfilesListReply = typed(&rec.calls("profiles.list")[1].1);
+
+    let look_call = one(client.step(
+        Input::SetLook {
+            profile: "default".to_owned(),
+            shape: "star".to_owned(),
+            desktop_shape: "hexagon".to_owned(),
+            color: "blue".to_owned(),
+        },
+        NOW,
+    ));
+    let sent_meta = &look_call.call.params()["ui_meta"];
+    assert_eq!(sent_meta["hermes-bot"]["shape"], json!("star"));
+    assert_eq!(sent_meta["hermes-bots"]["shape"], json!("hexagon"));
+    assert_eq!(sent_meta["hermes-bots"]["screenAutoOpen"], json!(true));
+    ok(&mut client, &look_call, Reply::ProfilesConfigure(ok_cfg));
+
+    let pin_call = one(client.step(
+        Input::PinBot {
+            profile: "default".to_owned(),
+            pin_order: Some(0),
+        },
+        NOW,
+    ));
+    assert_eq!(
+        pin_call.call.params()["ui_meta_expected_revisions"]["hermes-bot"],
+        json!(1)
+    );
+    let reread = one(ok(
+        &mut client,
+        &pin_call,
+        Reply::ProfilesConfigure(conflict_cfg),
+    ));
+    assert_eq!(reread.call, Call::ProfilesList);
+    let after_reread = ok(&mut client, &reread, Reply::ProfilesList(final_profiles));
+    let reapplied = after_reread
+        .into_iter()
+        .find(|e| e.call.method() == "profiles.configure")
+        .expect("reapplied profiles.configure");
+    assert_eq!(
+        reapplied.call.params()["ui_meta"]["hermes-bot"]["pinned"],
+        json!(true)
+    );
+    assert_eq!(
+        reapplied.call.params()["ui_meta"]["hermes-bot"]["pin_order"],
+        json!(0)
+    );
+    assert_eq!(
+        reapplied.call.params()["ui_meta_expected_revisions"]["hermes-bot"],
+        json!(1)
+    );
+
+    client.step(
+        Input::MoveBotToSection {
+            profile: "default".to_owned(),
+            section_id: Some("sec-work".to_owned()),
+            section_name: Some("Work".to_owned()),
+        },
+        NOW,
+    );
+    client.step(
+        Input::HideBot {
+            profile: "default".to_owned(),
+        },
+        NOW,
+    );
+    client.step(
+        Input::RenameBot {
+            profile: "default".to_owned(),
+            display_name: "Scout".to_owned(),
+        },
+        NOW,
+    );
+    let bot = &client.bots()[0];
+    assert_eq!(
+        (
+            bot.look_shape.as_str(),
+            bot.look_color.as_str(),
+            bot.pinned,
+            bot.pin_order,
+            bot.section.as_deref(),
+            bot.hidden,
+            bot.name.as_str(),
+        ),
+        ("star", "blue", true, Some(0), Some("Work"), true, "Scout")
+    );
+
+    client.step(
+        Input::ShowBot {
+            profile: "default".to_owned(),
+        },
+        NOW,
+    );
+    client.step(
+        Input::UnpinBot {
+            profile: "default".to_owned(),
+        },
+        NOW,
+    );
+    let bot = &client.bots()[0];
+    assert_eq!(
+        (bot.hidden, bot.pinned, bot.pin_order),
+        (false, false, None)
+    );
+}
+
+#[test]
+fn every_row_carries_at_unix_from_live_events_and_snapshots() {
+    let rec = Recording::new(TOOL);
+    let mut client = open_chat(&rec);
+    assert_eq!(client.rows()[0].at_unix, Some(NOW));
+    feed(&mut client, &rec.events());
+    assert!(client.rows().iter().all(|row| row.at_unix == Some(NOW)));
+
+    let mut snap = rec.snapshot(0);
+    let tr_rows = rec.result("session.transcript")["rows"].clone();
+    snap.display_messages = Some(serde_json::from_value(tr_rows).expect("transcript rows"));
+    let session = Session::from_snapshot(&snap);
+    assert!(session.rows().iter().all(|row| row.at_unix.is_some()));
+}
+
+#[test]
+fn steps_and_activity_line_dwell_800ms_and_hide_steps() {
+    let rec = Recording::new(PARALLEL_TOOLS);
+    let mut client = open_chat(&rec);
+    let mut now_ms = NOW * 1000;
+    let mut saw_initial_thinking = false;
+    let mut held_during_dwell = false;
+    let mut switched_after_dwell = false;
+
+    for envelope in rec.events() {
+        now_ms += 100;
+        let is_tool_start = matches!(envelope.event, Event::ToolStart(_));
+        client.step_ms(Input::Event(Box::new(envelope)), now_ms);
+        if let Some(line) = client.activity() {
+            if line.label == "Thinking" {
+                saw_initial_thinking = true;
+            }
+            if is_tool_start && !held_during_dwell && line.label == "Thinking" {
+                held_during_dwell = true;
+                now_ms += 800;
+                client.step_ms(Input::Tick, now_ms);
+                if let Some(after) = client.activity()
+                    && after.label.contains("terminal")
+                {
+                    switched_after_dwell = true;
+                }
+            }
+        }
+    }
+    assert!(saw_initial_thinking && held_during_dwell && switched_after_dwell);
+    assert_eq!(client.activity(), None);
+    assert!(
+        client
+            .rows()
+            .iter()
+            .any(|r| matches!(r.body, RowBody::Tools { .. }))
+    );
+    assert!(
+        client
+            .rows_without_steps()
+            .iter()
+            .all(|r| !matches!(r.body, RowBody::Tools { .. } | RowBody::Reasoning { .. }))
+    );
+    let turn_id = client
+        .rows()
+        .iter()
+        .find_map(|r| match &r.body {
+            RowBody::Assistant { turn_id, .. } => Some(turn_id.clone()),
+            _ => None,
+        })
+        .expect("assistant row has turn id");
+    let steps = client.steps(&turn_id);
+    assert_eq!(steps.len(), 2);
+    assert!(steps.iter().all(|s| matches!(s, Step::Tool(_))));
+
+    let reasoning = Recording::new(REASONING);
+    let mut rclient = open_chat(&reasoning);
+    feed(&mut rclient, &reasoning.events());
+    assert!(
+        rclient
+            .rows_without_steps()
+            .iter()
+            .all(|r| !matches!(r.body, RowBody::Reasoning { .. }))
+    );
+    let rturn = rclient
+        .rows()
+        .iter()
+        .find_map(|r| match &r.body {
+            RowBody::Assistant { turn_id, .. } => Some(turn_id.clone()),
+            _ => None,
+        })
+        .expect("reasoning assistant turn");
+    assert!(
+        rclient
+            .steps(&rturn)
+            .iter()
+            .any(|s| matches!(s, Step::Reasoning { .. }))
+    );
+}
+
+#[test]
+fn clarify_batch_and_masked_secret_and_sudo_server_requests() {
+    let batch = Recording::new(CLARIFY_BATCH);
+    let (mut client, _sid) = open_side_chat(&batch);
+    client.set_clarify_batch(true);
+    let submit = one(client.step(Input::Send("configure options".to_owned()), NOW));
+    assert_eq!(submit.call.params()["clarify_batch"], json!(true));
+
+    let (srq_id, srq_params) = server_request_from(&batch, "clarify");
+    client.step(
+        Input::ServerRequest {
+            id: srq_id.clone(),
+            method: "clarify".to_owned(),
+            params: srq_params,
+        },
+        NOW,
+    );
+    assert!(client.rows().iter().any(|r| {
+        matches!(
+            &r.body,
+            RowBody::Ask {
+                prompt_id,
+                question: Question::ClarifyBatch { questions, .. },
+                settled: false,
+                ..
+            } if prompt_id == &srq_id && questions.len() == 2
+        )
+    }));
+    let mut answers = BTreeMap::new();
+    answers.insert("q0".to_owned(), Some("Blue".to_owned()));
+    answers.insert("q1".to_owned(), Some("Large".to_owned()));
+    client.step(
+        Input::AnswerBatch {
+            prompt_id: srq_id.clone(),
+            answers,
+        },
+        NOW,
+    );
+    let replies = client.take_server_replies();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].id, srq_id);
+    assert_eq!(
+        replies[0].outcome.as_ref().expect("batch reply")["outcome"],
+        json!("submitted")
+    );
+
+    let masked = Recording::new(MASKED_PROMPTS);
+    let (mut mclient, _msid) = open_side_chat(&masked);
+    for (method, expected_kind, value) in [
+        ("sudo", MaskedKind::Sudo, ""),
+        ("secret", MaskedKind::Secret, "fixture-secret-value"),
+    ] {
+        let (id, params) = server_request_from(&masked, method);
+        mclient.step(
+            Input::ServerRequest {
+                id: id.clone(),
+                method: method.to_owned(),
+                params,
+            },
+            NOW,
+        );
+        assert!(mclient.rows().iter().any(|r| {
+            matches!(
+                &r.body,
+                RowBody::Ask {
+                    prompt_id,
+                    question: Question::Masked { kind, .. },
+                    settled: false,
+                    ..
+                } if prompt_id == &id && *kind == expected_kind
+            )
+        }));
+        mclient.step(
+            Input::Answer {
+                prompt_id: id.clone(),
+                choice: value.to_owned(),
+            },
+            NOW,
+        );
+        let out = mclient.take_server_replies();
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            out[0].outcome.as_ref().expect("masked")["value"],
+            json!(value)
+        );
+    }
+
+    mclient.step(
+        Input::ServerRequest {
+            id: "srq-unsupported".to_owned(),
+            method: "vault.unlock_prompt".to_owned(),
+            params: json!({}),
+        },
+        NOW,
+    );
+    let unsupported = mclient.take_server_replies();
+    assert_eq!(
+        unsupported[0].outcome.as_ref().expect_err("rejected").code,
+        -32601
+    );
+}
+
+#[test]
+fn routines_pause_resume_delete_run_now_and_refresh_on_cron_changed() {
+    let rec = Recording::new(ROUTINES);
+    let mut client = Client::new(SEED);
+    list_bots(&mut client, &rec);
+    let crons = rec.calls("cron.manage");
+    let inspect = one(client.step(Input::Inspect, NOW));
+    ok(&mut client, &inspect, Reply::CronList(typed(&crons[0].1)));
+
+    let list = client.routines().expect("routines loaded");
+    assert_eq!(
+        (
+            list.len(),
+            list[0].state.as_str(),
+            list[0].prompt_preview.as_str()
+        ),
+        (1, "scheduled", "Write daily digest.")
+    );
+    let job_id = list[0].id.clone();
+
+    let pause = one(client.step(
+        Input::PauseRoutine {
+            job_id: job_id.clone(),
+        },
+        NOW,
+    ));
+    assert_eq!(pause.call.params(), *crons[1].0);
+    let refresh = one(ok(
+        &mut client,
+        &pause,
+        Reply::CronManage(typed::<CronManageReply>(&crons[1].1)),
+    ));
+    ok(&mut client, &refresh, Reply::CronList(typed(&crons[2].1)));
+    assert_eq!(client.routines().expect("paused")[0].state, "paused");
+
+    let resume = one(client.step(
+        Input::ResumeRoutine {
+            job_id: job_id.clone(),
+        },
+        NOW,
+    ));
+    assert_eq!(resume.call.params(), *crons[3].0);
+    one(ok(
+        &mut client,
+        &resume,
+        Reply::CronManage(typed::<CronManageReply>(&crons[3].1)),
+    ));
+
+    let run = one(client.step(
+        Input::RunRoutine {
+            job_id: job_id.clone(),
+        },
+        NOW,
+    ));
+    assert_eq!(
+        (
+            run.call.method(),
+            run.call.params()["job_id"].clone(),
+            run.call.params()["extra_prompt"].clone(),
+            run.call.params().get("profile").is_none(),
+        ),
+        ("cron.submit", json!(job_id), json!(""), true)
+    );
+
+    let changed = all_events(&rec)
+        .into_iter()
+        .find(|e| matches!(e.event, Event::CronChanged))
+        .expect("cron.changed recorded");
+    let refreshed = one(client.step(Input::Event(Box::new(changed)), NOW));
+    assert_eq!(
+        (
+            refreshed.call.method(),
+            refreshed.call.params()["action"].clone()
+        ),
+        ("cron.manage", json!("list"))
+    );
+
+    let delete = one(client.step(Input::DeleteRoutine { job_id }, NOW));
+    assert_eq!(delete.call.params(), *crons[4].0);
+    let after_del = one(ok(
+        &mut client,
+        &delete,
+        Reply::CronManage(typed::<CronManageReply>(&crons[4].1)),
+    ));
+    ok(&mut client, &after_del, Reply::CronList(typed(&crons[5].1)));
+    assert!(client.routines().expect("empty").is_empty());
+}
+
+#[test]
+fn subagents_checklists_and_message_reactions() {
+    let rec = Recording::new(SUBAGENT_TODO_REACT);
+    let (mut client, _sid) = open_side_chat(&rec);
+    feed(&mut client, &rec.events());
+
+    assert!(client.rows().iter().any(|r| {
+        matches!(
+            &r.body,
+            RowBody::Checklist { revision: 1, items }
+                if items.len() == 2 && items[0].status == ChecklistStatus::Completed
+        )
+    }));
+    assert!(client.rows().iter().any(|r| {
+        matches!(
+            &r.body,
+            RowBody::Subagent { title, status: SubagentStatus::Completed, .. }
+                if title == "Check build status"
+        )
+    }));
+    assert!(client.rows().iter().any(|r| {
+        matches!(&r.body, RowBody::User { .. })
+            && r.reactions
+                .iter()
+                .any(|rx| rx.emoji == "👍" && rx.author == "agent")
+    }));
+
+    let react_calls = rec.calls("message.react");
+    let call = one(client.step(
+        Input::React {
+            target: ReactionTarget::LatestAssistant,
+            emoji: Some("🔥".to_owned()),
+        },
+        NOW,
+    ));
+    assert_eq!(call.call.method(), "message.react");
+    assert_eq!(call.call.params(), *react_calls[0].0);
+    let reply: MessageReactReply = typed(&react_calls[0].1);
+    ok(&mut client, &call, Reply::MessageReact(reply));
+    assert!(client.rows().iter().any(|r| {
+        matches!(&r.body, RowBody::Assistant { .. })
+            && r.reactions
+                .iter()
+                .any(|rx| rx.emoji == "🔥" && rx.author == "user")
+    }));
+}
+
+#[test]
+fn attachments_stage_submit_and_appear_on_user_row() {
+    let rec = Recording::new(ATTACHMENTS);
+    let (mut client, _sid) = open_side_chat(&rec);
+    let img_calls = rec.calls("image.attach_bytes");
+    let file_calls = rec.calls("file.attach");
+
+    let img_call = one(client.step(
+        Input::AttachImage {
+            content_base64: img_calls[0].0["content_base64"]
+                .as_str()
+                .expect("b64")
+                .to_owned(),
+            filename: "dot.png".to_owned(),
+        },
+        NOW,
+    ));
+    assert_eq!(img_call.call.params(), *img_calls[0].0);
+    let img_reply: ImageAttachReply = typed(&img_calls[0].1);
+    ok(&mut client, &img_call, Reply::ImageAttachBytes(img_reply));
+
+    let file_call = one(client.step(
+        Input::AttachFile {
+            path: None,
+            data_url: file_calls[0].0["data_url"].as_str().map(str::to_owned),
+            name: "notes.txt".to_owned(),
+            mime: "text/plain".to_owned(),
+        },
+        NOW,
+    ));
+    assert_eq!(file_call.call.params(), *file_calls[0].0);
+    let file_reply: FileAttachReply = typed(&file_calls[0].1);
+    ok(&mut client, &file_call, Reply::FileAttach(file_reply));
+    assert_eq!(client.draft_attachments().len(), 2);
+
+    let submit = one(client.step(Input::Send("check these attachments".to_owned()), NOW));
+    assert_eq!(submit.call.method(), "prompt.submit");
+    assert_eq!(submit.call.params(), rec.sent("prompt.submit")["params"]);
+    assert!(client.draft_attachments().is_empty());
+
+    feed(&mut client, &rec.events());
+    let user_attachments = client
+        .rows()
+        .iter()
+        .find_map(|r| match &r.body {
+            RowBody::User { attachments, .. } => Some(attachments.clone()),
+            _ => None,
+        })
+        .expect("user row present");
+    assert_eq!(user_attachments.len(), 2);
+    assert!(
+        user_attachments
+            .iter()
+            .any(|a| a.mime == "image/png" && !a.path.is_empty())
+    );
+    assert!(
+        user_attachments
+            .iter()
+            .any(|a| a.name == "notes.txt" && a.mime == "text/plain")
     );
 }

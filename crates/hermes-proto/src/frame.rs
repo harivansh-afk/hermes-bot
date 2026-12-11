@@ -25,6 +25,21 @@ pub enum Inbound {
 pub struct RpcError {
     pub code: i64,
     pub message: String,
+    #[serde(default)]
+    pub data: Option<Value>,
+}
+
+impl RpcError {
+    pub fn stale_generation(&self) -> Option<(u64, u64)> {
+        let data = self.data.as_ref()?;
+        let reason = data["reason"].as_str()?;
+        if reason != "stale_generation" && reason != "stale_revision" {
+            return None;
+        }
+        let revision = data["revision"].as_u64()?;
+        let generation = data["execution_generation"].as_u64()?;
+        Some((revision, generation))
+    }
 }
 
 #[derive(Debug, Error)]

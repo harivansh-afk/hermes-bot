@@ -56,6 +56,7 @@ fn injected_user_rows_never_read_as_the_users_words() {
             RowBody::User {
                 submission_id: "hb-1".to_owned(),
                 text: "hello".to_owned(),
+                attachments: Vec::new(),
             },
             RowBody::Routine {
                 name: "School 8am brief".to_owned(),
@@ -72,10 +73,12 @@ fn injected_user_rows_never_read_as_the_users_words() {
             RowBody::User {
                 submission_id: String::new(),
                 text: "/deepen".to_owned(),
+                attachments: Vec::new(),
             },
             RowBody::User {
                 submission_id: String::new(),
                 text: "Message from my landlord about rent".to_owned(),
+                attachments: Vec::new(),
             },
         ]
     );

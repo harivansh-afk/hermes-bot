@@ -1,7 +1,7 @@
-use hermes_core::{Activity, Applied, RowBody, Session};
+use hermes_core::{Activity, Applied, ChecklistStatus, RowBody, Session, SubagentStatus};
 use hermes_proto::{Envelope, Inbound, Json, decode};
 
-const RECORDINGS: [&str; 9] = [
+const RECORDINGS: [&str; 12] = [
     include_str!("../../../fixtures/text.jsonl"),
     include_str!("../../../fixtures/reasoning.jsonl"),
     include_str!("../../../fixtures/tool.jsonl"),
@@ -11,7 +11,13 @@ const RECORDINGS: [&str; 9] = [
     include_str!("../../../fixtures/interrupt.jsonl"),
     include_str!("../../../fixtures/parallel_tools.jsonl"),
     include_str!("../../../fixtures/error.jsonl"),
+    include_str!("../../../fixtures/models.jsonl"),
+    include_str!("../../../fixtures/clarify_batch.jsonl"),
+    include_str!("../../../fixtures/masked_prompts.jsonl"),
 ];
+
+const SUBAGENT_TODO_REACT: &str = include_str!("../../../fixtures/subagent_todo_react.jsonl");
+const ATTACHMENTS: &str = include_str!("../../../fixtures/attachments.jsonl");
 
 fn lines(recording: &str) -> Vec<Json> {
     recording
@@ -66,7 +72,10 @@ fn projected(session: &Session) -> Vec<(String, String)> {
                 .iter()
                 .map(|call| ("tool".to_owned(), call.name.clone()))
                 .collect(),
-            RowBody::Reasoning { .. } | RowBody::Ask { .. } => vec![],
+            RowBody::Reasoning { .. }
+            | RowBody::Ask { .. }
+            | RowBody::Subagent { .. }
+            | RowBody::Checklist { .. } => vec![],
         })
         .collect()
 }
@@ -154,6 +163,8 @@ fn kinds(recording: &str) -> Vec<&'static str> {
             RowBody::Relay { .. } => "relay",
             RowBody::Ask { settled: true, .. } => "answered",
             RowBody::Ask { settled: false, .. } => "asking",
+            RowBody::Subagent { .. } => "subagent",
+            RowBody::Checklist { .. } => "checklist",
         })
         .collect()
 }
@@ -208,5 +219,68 @@ fn held_out_recordings_match_the_server_live_and_after_any_drop() {
                 &format!("held-out {index} drop {drop_at}"),
             );
         }
+    }
+}
+
+#[test]
+fn subagent_todo_and_reaction_replay_goldens_and_drops() {
+    let evs = events(SUBAGENT_TODO_REACT);
+    let mut clean = Session::default();
+    for envelope in &evs {
+        assert_eq!(clean.apply(envelope), Applied::Changed);
+    }
+    assert_eq!(clean.activity(), Activity::Idle);
+    assert!(clean.rows().iter().any(|row| {
+        matches!(
+            &row.body,
+            RowBody::Checklist { revision: 1, items }
+                if items.len() == 2
+                    && items[0].status == ChecklistStatus::Completed
+                    && items[1].status == ChecklistStatus::InProgress
+        )
+    }));
+    assert!(clean.rows().iter().any(|row| {
+        matches!(
+            &row.body,
+            RowBody::Subagent { id, title, status }
+                if !id.is_empty() && title == "Check build status" && *status == SubagentStatus::Completed
+        )
+    }));
+    assert!(clean.rows().iter().any(|row| {
+        matches!(&row.body, RowBody::User { .. })
+            && row
+                .reactions
+                .iter()
+                .any(|r| r.emoji == "👍" && r.author == "agent")
+    }));
+    let clean_bodies: Vec<_> = clean.rows().iter().map(|r| r.body.clone()).collect();
+    for drop_at in 0..=evs.len() {
+        let session = replay_after_drop(&evs, drop_at, drop_at.min(3));
+        let got: Vec<_> = session.rows().iter().map(|r| r.body.clone()).collect();
+        assert_eq!(got, clean_bodies, "subagent drop {drop_at}");
+    }
+}
+
+#[test]
+fn attachments_replay_golden_and_drops() {
+    let evs = events(ATTACHMENTS);
+    let mut clean = Session::default();
+    for envelope in &evs {
+        assert_eq!(clean.apply(envelope), Applied::Changed);
+    }
+    assert_eq!(clean.activity(), Activity::Idle);
+    let theirs = server_transcript(ATTACHMENTS);
+    assert_eq!(theirs.len(), 2);
+    let ours = projected(&clean);
+    assert_eq!(ours.len(), 2);
+    assert_eq!(ours[0].0, "user");
+    assert!(theirs[0].1.starts_with(&ours[0].1));
+    assert_eq!(ours[1], theirs[1]);
+
+    let clean_bodies: Vec<_> = clean.rows().iter().map(|r| r.body.clone()).collect();
+    for drop_at in 0..=evs.len() {
+        let session = replay_after_drop(&evs, drop_at, drop_at.min(3));
+        let got: Vec<_> = session.rows().iter().map(|r| r.body.clone()).collect();
+        assert_eq!(got, clean_bodies, "attachments drop {drop_at}");
     }
 }

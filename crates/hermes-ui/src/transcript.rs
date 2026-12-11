@@ -279,6 +279,7 @@ impl Transcript {
                 palette,
             )
             .into_any_element(),
+            RowBody::Subagent { .. } | RowBody::Checklist { .. } => div().into_any_element(),
         }
     }
 }
@@ -482,6 +483,7 @@ fn render_ask_row(
     on_answer: Option<AnswerHandler>,
     palette: Palette,
 ) -> impl IntoElement {
+    let empty = Vec::new();
     let (title, detail, choices) = match question {
         Question::Approval {
             command,
@@ -491,6 +493,14 @@ fn render_ask_row(
         Question::Clarify {
             question, choices, ..
         } => (question.clone(), None, choices),
+        Question::ClarifyBatch { questions, .. } => {
+            let first = questions
+                .first()
+                .map(|q| q.question.clone())
+                .unwrap_or_default();
+            (first, None, &empty)
+        }
+        Question::Masked { label, detail, .. } => (label.clone(), Some(detail.clone()), &empty),
     };
     let is_approval = matches!(question, Question::Approval { .. });
     let buttons = choices.iter().enumerate().map(|(index, choice)| {

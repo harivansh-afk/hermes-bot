@@ -1,4 +1,6 @@
+mod chat;
 mod client;
+mod meta;
 mod partial;
 mod plain;
 mod roster;
@@ -10,7 +12,13 @@ mod spoken;
 pub use client::{Client, Effect, Input, Tag};
 pub use partial::close_open_markdown;
 pub use plain::plain_text;
-pub use roster::{Attention, BotSummary, Creation, Link, Plugin, Routine, SavedBot, SavedRoster};
-pub use row::{Question, Row, RowBody, RowId, ToolCall, ToolOutcome};
+pub use roster::{
+    Attention, BotSummary, ChatSummary, Creation, Link, ModelChoice, Plugin, ReactionTarget,
+    Routine, SavedBot, SavedRoster, ServerReply,
+};
+pub use row::{
+    ActivityLine, Attachment, ChecklistItem, ChecklistStatus, ClarifyItem, MaskedKind, Question,
+    Reaction, Row, RowBody, RowId, Step, SubagentStatus, ToolCall, ToolOutcome,
+};
 pub use schedule::schedule_words;
 pub use session::{Activity, Applied, Session};
