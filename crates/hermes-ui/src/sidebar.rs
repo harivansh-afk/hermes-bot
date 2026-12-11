@@ -884,7 +884,7 @@ fn pinned_tile(
         .gap(px(tokens::PINNED_NAME_GAP))
         .cursor_pointer()
         .when(selected, |d| d.bg(rgb(palette.bg_elevated)))
-        .when(!selected, |d| d.hover(|s| s.bg(rgb(palette.bg_elevated))))
+        .when(!selected, |d| d.hover(|s| s.bg(rgb(palette.bg_row_hover))))
         .on_hover(move |hovered, window, cx| {
             attend(hovered, window, cx);
             track(hovered, window, cx);
@@ -1310,7 +1310,7 @@ fn chat_subrow(
             .gap(px(tokens::CHAT_SUBROW_GAP))
             .cursor_pointer()
             .when(selected, |d| d.bg(rgb(palette.bg_elevated)))
-            .when(!selected, |d| d.hover(|s| s.bg(rgb(palette.bg_elevated))))
+            .when(!selected, |d| d.hover(|s| s.bg(rgb(palette.bg_row_hover))))
             .on_click(move |_, window, cx| on_select(&profile_click, &sid_click, window, cx))
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 cx.stop_propagation();
@@ -1404,7 +1404,7 @@ fn new_chat_row(
         .items_center()
         .gap(px(tokens::CHAT_SUBROW_GAP))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(palette.bg_elevated)))
+        .hover(|s| s.bg(rgb(palette.bg_row_hover)))
         .child(icon(
             Icon::Plus,
             tokens::SECTION_CHEVRON_SIZE,
@@ -1556,7 +1556,7 @@ fn section_label_row(
         .items_center()
         .gap(px(tokens::SECTION_HEADER_GAP))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(palette.bg_elevated)))
+        .hover(|s| s.bg(rgb(palette.bg_row_hover)))
         .child(icon(
             chevron,
             tokens::SECTION_CHEVRON_SIZE,
@@ -1602,7 +1602,7 @@ fn hidden_bot_row(
         .flex_row()
         .items_center()
         .gap(px(tokens::ROSTER_ROW_GAP))
-        .hover(|s| s.bg(rgb(palette.bg_elevated)))
+        .hover(|s| s.bg(rgb(palette.bg_row_hover)))
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             cx.stop_propagation();
             on_ctx(bot_ctx.clone(), event.position, window, cx);
@@ -1751,7 +1751,7 @@ fn rail_item(
                 .justify_center()
                 .when(selected, |d| d.bg(rgb(palette.bg_elevated)))
                 .when(!selected, |d| {
-                    d.group_hover(group, |s| s.bg(rgb(palette.bg_elevated)))
+                    d.group_hover(group, |s| s.bg(rgb(palette.bg_row_hover)))
                 })
                 .child(
                     div()
@@ -2239,7 +2239,7 @@ fn roster_row(
                 .gap(px(tokens::ROSTER_ROW_GAP))
                 .when(selected, |d| d.bg(rgb(palette.bg_elevated)))
                 .when(!selected, |d| {
-                    d.group_hover(group, |s| s.bg(rgb(palette.bg_elevated)))
+                    d.group_hover(group, |s| s.bg(rgb(palette.bg_row_hover)))
                 })
                 .child(
                     div()

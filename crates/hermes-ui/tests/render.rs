@@ -5942,6 +5942,7 @@ fn assert_avatar_attend_and_fill_shape(cx: &mut HeadlessAppContext) {
     let (handle, view) = open_sidebar_v2_window(cx, five_bots(), "kenny", Vec::new(), None, &log);
     let elevated = hex_rgb(tokens::palette(Appearance::Light).bg_elevated);
     let sidebar_rgb = hex_rgb(tokens::palette(Appearance::Light).bg_sidebar);
+    let row_hover = hex_rgb(tokens::palette(Appearance::Light).bg_row_hover);
     let (ada, tyler) = cx
         .update_window(handle, |_, window, _| {
             assert_avatar_boxes_and_fills(window);
@@ -5968,8 +5969,8 @@ fn assert_avatar_attend_and_fill_shape(cx: &mut HeadlessAppContext) {
     );
     assert_rgb_close(
         sample_pixel(cx, handle, point(ada.left() + px(4.0), ada.center().y)),
-        elevated,
-        "hover fill",
+        row_hover,
+        "hover fill is dimmer than the selected fill",
     );
     drive(cx, handle, |window, _| {
         assert_eq!(row_fill(window, "ada"), ada, "hover keeps the fill shape");
@@ -6021,6 +6022,22 @@ fn assert_avatar_attend_and_fill_shape(cx: &mut HeadlessAppContext) {
         ),
         sidebar_rgb,
         "selected corner",
+    );
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |win, cx| win.set_appearance(Appearance::Dark, cx));
+    });
+    hover_at(cx, handle, point(tyler.left() + px(20.0), tyler.center().y));
+    let dark =
+        |cx: &mut HeadlessAppContext, at: Point<Pixels>| sample_pixel(cx, handle, at)[..3].to_vec();
+    assert_eq!(
+        dark(cx, point(tyler.left() + px(4.0), tyler.center().y)),
+        hex_rgb(0x1b1b1b),
+        "dark hover fill"
+    );
+    assert_eq!(
+        dark(cx, point(selected.left() + px(4.0), selected.center().y)),
+        hex_rgb(0x1f1f1f),
+        "dark selected fill"
     );
 }
 
