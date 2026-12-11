@@ -56,6 +56,7 @@ pub struct Composer {
     height_motion: TransitionState<f32>,
     radius_motion: TransitionState<f32>,
     stop_fade: TransitionState<f32>,
+    ready_fade: TransitionState<f32>,
     on_send: SendHandler,
     on_send_with_attachments: Option<SendAttachmentsHandler>,
     on_interrupt: Option<InterruptHandler>,
@@ -128,6 +129,7 @@ impl Composer {
             height_motion: TransitionState::default(),
             radius_motion: TransitionState::default(),
             stop_fade: TransitionState::default(),
+            ready_fade: TransitionState::default(),
             on_send: Box::new(on_send),
             on_send_with_attachments: None,
             on_interrupt: None,
@@ -790,6 +792,16 @@ impl Render for Composer {
             )
             .value
             .clamp(0.0, 1.0);
+        let ready_alpha = self
+            .ready_fade
+            .sample(
+                if has_payload { 1.0 } else { 0.0 },
+                Transition::new(tokens::DURATION_SEND_FILL).easing(Easing::EaseOut),
+                window,
+                cx,
+            )
+            .value
+            .clamp(0.0, 1.0);
 
         let entity = cx.entity();
         let attach_entity = entity.clone();
@@ -822,6 +834,7 @@ impl Render for Composer {
                 has_payload,
                 running: self.running,
                 stop_alpha,
+                ready_alpha,
                 palette,
                 accent,
             },
@@ -938,6 +951,7 @@ struct ActionButtonSpec {
     has_payload: bool,
     running: bool,
     stop_alpha: f32,
+    ready_alpha: f32,
     palette: Palette,
     accent: BotAccent,
 }
@@ -948,16 +962,18 @@ fn action_button(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let send_bg: Hsla = if spec.has_payload {
-        rgb(spec.accent.cta_bg).into()
-    } else {
-        rgba(spec.accent.cta_bg_disabled).into()
-    };
-    let send_hover: Hsla = if spec.has_payload {
-        rgb(spec.accent.cta_bg_hover).into()
-    } else {
-        rgba(spec.accent.cta_bg_disabled).into()
-    };
+    let idle_fill: Hsla = rgb(tokens::COMPOSER_SEND_IDLE_FILL).into();
+    let send_bg = lerp_hsla(idle_fill, rgb(spec.accent.cta_bg).into(), spec.ready_alpha);
+    let send_hover = lerp_hsla(
+        idle_fill,
+        rgb(spec.accent.cta_bg_hover).into(),
+        spec.ready_alpha,
+    );
+    let arrow = Rgba::from(lerp_hsla(
+        rgba(tokens::COMPOSER_SEND_IDLE_ICON).into(),
+        rgb(spec.palette.text_on_primary).into(),
+        spec.ready_alpha,
+    ));
     let stop_bg: Hsla = rgb(spec.palette.danger_primary).into();
     let stop_hover: Hsla = rgb(spec.palette.danger_primary_hover).into();
     let bg = lerp_hsla(send_bg, stop_bg, spec.stop_alpha);
@@ -991,7 +1007,7 @@ fn action_button(
                         Icon::ArrowUp,
                         tokens::COMPOSER_SEND_ICON_SIZE,
                         tokens::COMPOSER_SEND_ICON_SIZE,
-                        rgb(spec.palette.text_on_primary),
+                        arrow,
                     )),
             )
         })
@@ -1028,7 +1044,8 @@ fn action_button(
             size: tokens::COMPOSER_BUTTON_SIZE,
             bg,
             hover_bg,
-            border: None,
+            border: (spec.ready_alpha < 0.5 && spec.stop_alpha < 0.5)
+                .then(|| rgba(spec.palette.border_tertiary).into()),
             shadows: Vec::new(),
             enabled,
         },

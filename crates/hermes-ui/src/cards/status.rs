@@ -97,10 +97,10 @@ impl RenderOnce for SubagentCard {
                             div()
                                 .id("card-subagent-avatar")
                                 .test_support()
-                                .w(px(tokens::SUBAGENT_AVATAR_SIZE))
-                                .h(px(tokens::SUBAGENT_AVATAR_SIZE))
+                                .w(px(tokens::MESSAGE_AVATAR_SIZE))
+                                .h(px(tokens::MESSAGE_AVATAR_SIZE))
                                 .flex_shrink_0()
-                                .child(Avatar::new(avatar_pose, px(tokens::SUBAGENT_AVATAR_SIZE))),
+                                .child(Avatar::new(avatar_pose, px(tokens::MESSAGE_AVATAR_SIZE))),
                         )
                         .child(
                             div()
