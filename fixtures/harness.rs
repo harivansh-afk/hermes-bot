@@ -3,7 +3,7 @@ use std::io::{BufRead as _, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command as ProcessCommand, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender, bounded};
 use async_net::{TcpListener, TcpStream};
@@ -20,14 +20,24 @@ pub(crate) struct Hermes {
 impl Drop for Hermes {
     fn drop(&mut self) {
         drop(self.child.stdin.take());
-        for _ in 0..20 {
-            if self.child.try_wait().ok().flatten().is_some() {
-                return;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("poll the fixture launcher") {
+                break Some(status);
+            }
+            if Instant::now() >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                break None;
             }
             thread::sleep(Duration::from_millis(100));
+        };
+        if !thread::panicking() {
+            assert!(
+                status.is_some_and(|status| status.success()),
+                "the Hermes fixture did not stop cleanly: {status:?}"
+            );
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
