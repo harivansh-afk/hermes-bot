@@ -60,7 +60,7 @@ pub(crate) struct ContextMenuState {
 }
 
 fn stack_height(rows: usize, separators: usize) -> f32 {
-    tokens::MENU_PAD * 2.0
+    (tokens::MENU_PAD + tokens::BORDER_CONTROL) * 2.0
         + rows as f32 * tokens::MENU_ROW_HEIGHT
         + separators as f32 * tokens::MENU_SEPARATOR_HEIGHT
         + (rows + separators).saturating_sub(1) as f32 * tokens::MENU_ITEM_GAP
@@ -114,7 +114,8 @@ impl ContextMenuState {
                 if let MenuEntry::Submenu { id, items, .. } = entry
                     && id == target
                 {
-                    let offset = stack_height(rows, index) - tokens::MENU_PAD;
+                    let offset =
+                        stack_height(rows, index) - tokens::MENU_PAD - tokens::BORDER_CONTROL;
                     let gap = if rows + index > 0 {
                         tokens::MENU_ITEM_GAP
                     } else {
@@ -202,7 +203,7 @@ fn menu_surface(
         .test_support()
         .role(Role::Menu)
         .w(px(width))
-        .p(px(tokens::MENU_PAD - tokens::BORDER_CONTROL))
+        .p(px(tokens::MENU_PAD))
         .rounded(px(tokens::RADIUS_MENU))
         .bg(rgb(palette.bg_elevated))
         .border(px(tokens::BORDER_CONTROL))
@@ -250,7 +251,7 @@ fn menu_row(
         .flex_shrink_0()
         .h(px(tokens::MENU_ROW_HEIGHT))
         .px(px(tokens::MENU_ROW_PAD_X))
-        .rounded(px(tokens::RADIUS_SM))
+        .rounded(px(tokens::RADIUS_MENU_ITEM))
         .flex()
         .flex_row()
         .items_center()
@@ -406,7 +407,8 @@ fn submenu_panel(
         };
     let max_y =
         (viewport.height - height - tokens::MENU_VIEWPORT_MARGIN).max(tokens::MENU_VIEWPORT_MARGIN);
-    let top = (anchor_top - tokens::MENU_PAD).clamp(tokens::MENU_VIEWPORT_MARGIN, max_y);
+    let top = (anchor_top - tokens::MENU_PAD - tokens::BORDER_CONTROL)
+        .clamp(tokens::MENU_VIEWPORT_MARGIN, max_y);
 
     let rows = items
         .iter()

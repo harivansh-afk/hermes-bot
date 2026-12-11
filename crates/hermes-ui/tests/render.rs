@@ -3855,16 +3855,16 @@ fn assert_server_menu(
         let settings = window.find("ctx-server-settings").bounds();
         let reconnect = window.find("ctx-server-reconnect").bounds();
         let sign_out = window.find("ctx-server-sign-out").bounds();
-        assert_eq!(settings.size, size(px(232.0), px(32.0)));
-        assert_near(settings.origin.x - menu.origin.x, 6.0, "menu item inset");
-        assert_near(settings.origin.y - menu.origin.y, 6.0, "menu top pad");
+        assert_eq!(settings.size, size(px(230.0), px(32.0)));
+        assert_near(settings.origin.x - menu.origin.x, 7.0, "menu item inset");
+        assert_near(settings.origin.y - menu.origin.y, 7.0, "menu top pad");
         assert_near(reconnect.origin.y - settings.origin.y, 34.0, "menu pitch");
         assert_near(
             sign_out.origin.y - reconnect.bottom(),
-            10.0,
+            15.0,
             "separator block",
         );
-        assert_near(menu.bottom() - sign_out.bottom(), 6.0, "menu bottom pad");
+        assert_near(menu.bottom() - sign_out.bottom(), 7.0, "menu bottom pad");
     });
     save(cx, handle, view, BotWindow::set_appearance, "server-menu");
     drive(cx, handle, |window, cx| {
@@ -5793,21 +5793,21 @@ fn row_fill(window: &mut Window, profile: &str) -> Bounds<Pixels> {
 }
 
 fn assert_menu_stack(window: &Window, menu: Bounds<Pixels>, sections: &[&[&'static str]]) {
-    let mut expected_top = menu.origin.y + px(6.0);
+    let mut expected_top = menu.origin.y + px(7.0);
     for (index, section) in sections.iter().enumerate() {
         if index > 0 {
-            expected_top += px(8.0);
+            expected_top += px(13.0);
         }
         for id in *section {
             let item = window.find(*id).bounds();
             assert_near(item.origin.y - expected_top, 0.0, id);
-            assert_near(item.origin.x - menu.origin.x, 6.0, id);
+            assert_near(item.origin.x - menu.origin.x, 7.0, id);
             assert_eq!(item.size.height, px(32.0), "{id}");
-            assert_near(item.size.width, f32::from(menu.size.width) - 12.0, id);
+            assert_near(item.size.width, f32::from(menu.size.width) - 14.0, id);
             expected_top += px(34.0);
         }
     }
-    assert_near(menu.bottom() - expected_top, 4.0, "menu bottom pad");
+    assert_near(menu.bottom() - expected_top, 5.0, "menu bottom pad");
 }
 
 fn assert_row_hover_menus_and_jitter_clicks(cx: &mut HeadlessAppContext) {
@@ -5877,8 +5877,12 @@ fn assert_row_hover_menus_and_jitter_clicks(cx: &mut HeadlessAppContext) {
     });
     drive(cx, handle, |window, cx| {
         let menu = window.find("context-menu").bounds();
-        assert_eq!(menu.origin, point(pointer.x + px(8.0), pointer.y + px(1.0)));
-        assert_eq!(menu.size.width, px(200.0));
+        assert_eq!(menu.origin, point(pointer.x + px(1.0), pointer.y - px(6.0)));
+        assert_eq!(menu.size.width, px(202.0));
+        assert_eq!(
+            window.find("ctx-bot-new-chat").bounds().top(),
+            pointer.y + px(1.0)
+        );
         let pin = window.find("ctx-bot-pin").bounds();
         let move_to = window.find("ctx-bot-move-section").bounds();
         assert_eq!(pin.size, size(px(188.0), px(32.0)));
@@ -5905,6 +5909,7 @@ fn assert_row_hover_menus_and_jitter_clicks(cx: &mut HeadlessAppContext) {
         window.press("escape", cx);
     });
     save(cx, handle, &view, BotWindow::set_appearance, "ctx-row");
+    assert_menu_corner_and_second_pointer(cx, handle, &view, tyler);
 
     let tile = cx
         .update_window(handle, |_, window, _| {
@@ -6153,7 +6158,7 @@ fn assert_sidebar_v2_context_menus_and_dialogs(cx: &mut HeadlessAppContext) {
     });
     drive(cx, handle, |window, cx| {
         let menu = window.find("context-menu").bounds();
-        assert_eq!(menu.size.width, px(200.0));
+        assert_eq!(menu.size.width, px(202.0));
         assert_menu_stack(
             window,
             menu,
@@ -8656,4 +8661,85 @@ fn assert_details_divider(cx: &mut HeadlessAppContext) {
         hex_rgb(tokens::DARK.bg_pane),
         "details pane beside the divider",
     );
+}
+
+fn assert_corner_radius(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    bounds: Bounds<Pixels>,
+    radius: f32,
+    label: &str,
+) {
+    let fill = sample_pixel(
+        cx,
+        handle,
+        point(bounds.right() - px(radius), bounds.center().y),
+    );
+    let at = |t: f32| {
+        point(
+            bounds.left() + px(radius * t),
+            bounds.top() + px(radius * t),
+        )
+    };
+    assert_rgb_close(
+        sample_pixel(cx, handle, at(0.4)),
+        [fill[0], fill[1], fill[2]],
+        &format!("{label} inside the {radius} corner"),
+    );
+    let outside = sample_pixel(cx, handle, at(0.2));
+    assert!(
+        (0..3).any(|c| outside[c].abs_diff(fill[c]) > 6),
+        "{label} corner should be cut at radius {radius}, got {outside:?}"
+    );
+}
+
+fn assert_menu_corner_and_second_pointer(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    view: &Entity<BotWindow>,
+    row: Bounds<Pixels>,
+) {
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_appearance(Appearance::Dark, cx));
+    });
+    let pointer = point(row.left() + px(24.0), row.top() + px(6.0));
+    drive(cx, handle, |window, cx| {
+        mac_right_click(window, cx, pointer)
+    });
+    let menu = cx
+        .update_window(handle, |_, window, _| window.find("context-menu").bounds())
+        .unwrap();
+    assert_eq!(menu.origin, point(pointer.x + px(1.0), pointer.y - px(6.0)));
+    assert_corner_radius(cx, handle, menu, 16.0, "context menu");
+    let item = cx
+        .update_window(handle, |_, window, _| {
+            window.find("ctx-bot-new-chat").bounds()
+        })
+        .unwrap();
+    drive(cx, handle, |window, cx| {
+        raw_mouse(window, cx, &[mouse_move(item.center(), None)]);
+    });
+    assert_corner_radius(cx, handle, item, 10.0, "context menu item");
+    drive(cx, handle, |window, cx| window.press("escape", cx));
+
+    resize_window(
+        cx,
+        handle,
+        tokens::WINDOW_WIDTH,
+        f32::from(row.bottom()) + 40.0,
+    );
+    drive(cx, handle, |window, cx| {
+        mac_right_click(window, cx, row.center())
+    });
+    drive(cx, handle, |window, cx| {
+        let menu = window.find("context-menu").bounds();
+        let bottom = f32::from(row.bottom()) + 40.0 - tokens::MENU_VIEWPORT_MARGIN;
+        assert_eq!(menu.bottom(), px(bottom));
+        assert!(menu.top() >= px(tokens::MENU_VIEWPORT_MARGIN));
+        window.press("escape", cx);
+    });
+    resize_window(cx, handle, tokens::WINDOW_WIDTH, tokens::WINDOW_HEIGHT);
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_appearance(Appearance::Light, cx));
+    });
 }
