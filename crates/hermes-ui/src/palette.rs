@@ -17,7 +17,7 @@ use hermes_core::{BotSummary, ChatSummary};
 use crate::avatar::Avatar;
 use crate::avatar_editor::bot_identity;
 use crate::form::field_editor_style;
-use crate::icon::{Icon, icon};
+use crate::icon::{Icon, icon, stroked_icon};
 use crate::settings::{ThemeMode, keycap};
 use crate::sidebar::ClickHandler;
 use crate::tokens::px;
@@ -474,6 +474,9 @@ fn render_search_bar(
         .id("palette-header")
         .test_support()
         .w_full()
+        .h(px(tokens::PALETTE_HEADER_PAD_TOP
+            + tokens::PALETTE_INPUT_HEIGHT
+            + tokens::PALETTE_HEADER_PAD_BOTTOM))
         .pt(px(tokens::PALETTE_HEADER_PAD_TOP))
         .pb(px(tokens::PALETTE_HEADER_PAD_BOTTOM))
         .pl(px(tokens::PALETTE_HEADER_PAD_LEFT))
@@ -483,10 +486,11 @@ fn render_search_bar(
         .flex_row()
         .items_center()
         .gap(px(tokens::PALETTE_SEARCH_GAP))
-        .child(icon(
+        .child(stroked_icon(
             Icon::Search,
             tokens::PALETTE_SEARCH_ICON_SIZE,
             tokens::PALETTE_SEARCH_ICON_SIZE,
+            tokens::ICON_STROKE_BOLD,
             rgba(palette.icon_tertiary),
         ))
         .child(

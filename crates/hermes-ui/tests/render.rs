@@ -7189,6 +7189,12 @@ fn assert_command_palette(cx: &mut HeadlessAppContext) {
         assert_eq!(label.origin, point(px(248.0), px(112.0)));
         assert_eq!(label.size.height, px(28.0));
     });
+    assert_ink_centred(
+        cx,
+        handle,
+        "palette magnifier",
+        Bounds::centered_at(point(px(268.0), px(86.0)), size(px(24.0), px(24.0))),
+    );
     drive(cx, handle, |window, _| {
         assert!(window.try_find("palette-group-bots").is_some());
         assert!(window.try_find("palette-group-chats").is_some());

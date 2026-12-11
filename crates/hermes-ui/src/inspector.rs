@@ -230,8 +230,8 @@ fn panel_header(
         "Manage Bot",
         icon(
             Icon::Gear,
-            tokens::DETAILS_HEADER_ICON_SIZE,
-            tokens::DETAILS_HEADER_ICON_SIZE,
+            tokens::DETAILS_MANAGE_ICON_SIZE,
+            tokens::DETAILS_MANAGE_ICON_SIZE,
             rgba(palette.icon_primary),
         ),
         palette,
@@ -244,8 +244,8 @@ fn panel_header(
         "Hide Bot details",
         icon(
             Icon::Close,
-            tokens::DETAILS_HEADER_ICON_SIZE,
-            tokens::DETAILS_HEADER_ICON_SIZE,
+            tokens::DETAILS_CLOSE_ICON_SIZE,
+            tokens::DETAILS_CLOSE_ICON_SIZE,
             rgba(palette.icon_primary),
         ),
         palette,
