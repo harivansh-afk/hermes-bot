@@ -99,6 +99,24 @@ fn click(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, id: impl Into<Ele
         .expect("window is open");
 }
 
+fn wait_settled(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    what: &str,
+    id: &'static str,
+) {
+    let mut last = None;
+    wait_until(cx, handle, what, |window| {
+        let bounds = window
+            .try_find(id)
+            .filter(|element| element.visible())
+            .map(|element| element.bounds());
+        let settled = bounds.is_some() && bounds == last;
+        last = bounds;
+        settled
+    });
+}
+
 fn right_click(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, id: impl Into<ElementId>) {
     cx.update_window(handle, |_, window, cx| window.right_click(id, cx))
         .expect("window is open");
@@ -144,6 +162,7 @@ fn e2e_sidebar() {
             && window.try_find("link-banner").is_none()
             && window.try_find("sidebar-new-chat").is_some()
     });
+    wait_settled(&mut cx, handle, "the chat list settles", "sidebar-new-chat");
 
     let bot_chat_id = cx
         .update_window(handle, |_, window, _| find_bot_chat_id(window))
@@ -162,6 +181,9 @@ fn e2e_sidebar() {
         window.press("escape", cx);
     })
     .expect("window open");
+    wait_until(&mut cx, handle, "the menu closes", |window| {
+        window.try_find("context-menu").is_none()
+    });
 
     click(&mut cx, handle, "sidebar-new-chat");
     let mut side_sid = String::new();
@@ -251,17 +273,13 @@ fn e2e_sidebar() {
         window.try_find("sidebar-pinned").is_some()
     });
 
-    click(&mut cx, handle, "chat-header-inspector");
-    let mut last = None;
-    wait_until(&mut cx, handle, "the details avatar settles", |window| {
-        let bounds = window
-            .try_find("inspector-avatar")
-            .filter(|avatar| avatar.visible())
-            .map(|avatar| avatar.bounds());
-        let settled = bounds.is_some() && bounds == last;
-        last = bounds;
-        settled
-    });
+    click(&mut cx, handle, "chat-header-identity");
+    wait_settled(
+        &mut cx,
+        handle,
+        "the details avatar settles",
+        "inspector-avatar",
+    );
     click(&mut cx, handle, "inspector-avatar");
     wait_until(&mut cx, handle, "avatar editor dialog", |window| {
         window.try_find("avatar-editor").is_some()

@@ -195,14 +195,16 @@ pub(crate) struct DialogButton {
 }
 
 fn dialog_button(spec: DialogButton, palette: Palette) -> impl IntoElement {
-    let (fill, hover, ink) = if spec.primary {
+    let (width, fill, hover, ink) = if spec.primary {
         (
+            tokens::DIALOG_PRIMARY_WIDTH,
             rgb(palette.bg_primary),
             rgb(palette.bg_primary_hover),
             rgb(palette.text_inverted),
         )
     } else {
         (
+            tokens::DIALOG_SECONDARY_WIDTH,
             rgba(palette.bg_secondary),
             rgba(palette.bg_secondary_hover),
             rgb(palette.text_primary),
@@ -214,11 +216,12 @@ fn dialog_button(spec: DialogButton, palette: Palette) -> impl IntoElement {
         .test_support()
         .role(Role::Button)
         .aria_label(spec.label)
+        .w(px(width))
         .h(px(tokens::DIALOG_BUTTON_HEIGHT))
-        .px(px(tokens::DIALOG_BUTTON_PAD_X))
         .rounded_full()
         .flex()
         .items_center()
+        .justify_center()
         .bg(fill)
         .text_color(ink)
         .text_size(px(tokens::FONT_SIZE_BASE))
@@ -349,7 +352,7 @@ pub(crate) fn look_dialog(spec: LookDialog) -> impl IntoElement {
 
     let [cancel, confirm] = buttons;
     let body = div()
-        .px(px(tokens::DIALOG_PAD_X))
+        .px(px(tokens::DIALOG_PAD_X - tokens::BORDER_HAIRLINE))
         .pt(px(tokens::DIALOG_PREVIEW_PAD_TOP))
         .pb(px(tokens::DIALOG_FOOTER_GAP))
         .flex()

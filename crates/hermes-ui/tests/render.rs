@@ -461,7 +461,7 @@ fn assert_box(window: &Window, id: &str, at: (f32, f32), wh: (f32, f32)) {
 }
 
 fn assert_sidebar_header(window: &Window) {
-    assert_box(window, "sidebar-toggle", (107.0, 18.0), (24.0, 24.0));
+    assert!(window.try_find("sidebar-toggle").is_none());
     assert_box(window, "sidebar-search", (141.0, 12.0), (36.0, 36.0));
     assert_box(window, "sidebar-new-bot", (187.0, 12.0), (36.0, 36.0));
     assert!(window.try_find("sidebar-search-input").is_none());
@@ -673,8 +673,13 @@ fn assert_sidebar_resize_rail_and_persistence(cx: &mut HeadlessAppContext) {
         let server = window.find("sidebar-server").bounds();
         assert_eq!(server.origin, point(px(20.0), px(708.0)));
         assert_eq!(server.size.height, px(36.0));
+        assert_box(window, "sidebar-server-avatar", (20.0, 708.0), (36.0, 36.0));
+        let name = window.find("sidebar-server-name").bounds();
+        assert_eq!(name.origin.x, px(64.0));
+        assert_eq!(name.center().y, server.center().y);
+        assert_box(window, "sidebar-shortcuts", (143.0, 708.0), (36.0, 36.0));
         assert_box(window, "sidebar-settings", (187.0, 708.0), (36.0, 36.0));
-        assert!(server.right() <= px(179.0));
+        assert!(server.right() <= px(135.0));
         assert_eq!(
             window.find("sidebar-server").label(),
             Some("hermes.example.com")
@@ -751,7 +756,24 @@ fn assert_sidebar_resize_rail_and_persistence(cx: &mut HeadlessAppContext) {
     });
 
     drive(cx, handle, |window, cx| {
-        window.click("sidebar-toggle", cx);
+        let resizer = window.find("sidebar-resizer").bounds().center();
+        window.drag(resizer, point(px(120.0), resizer.y), cx);
+    });
+    advance(cx, handle, 220);
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find("sidebar").bounds().size.width, px(88.0));
+        let resizer = window.find("sidebar-resizer").bounds();
+        assert_eq!(resizer.size.width, px(12.0));
+        assert_near(resizer.center().x, 87.0, "rail splitter centre");
+        window.drag(resizer.center(), point(px(280.0), resizer.center().y), cx);
+    });
+    advance(cx, handle, 220);
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("sidebar").bounds().size.width, px(280.0));
+    });
+
+    drive(cx, handle, |window, cx| {
+        window.press("cmd-b", cx);
     });
     advance(cx, handle, 80);
     let mid_w: f32 = cx
@@ -822,7 +844,7 @@ fn assert_sidebar_resize_rail_and_persistence(cx: &mut HeadlessAppContext) {
     );
     drive(cx, reopened, |window, cx| {
         assert_eq!(window.find("sidebar").bounds().size.width, px(88.0));
-        window.click("sidebar-toggle", cx);
+        window.press("cmd-b", cx);
     });
     advance(cx, reopened, 220);
     drive(cx, reopened, |window, _| {
@@ -841,9 +863,9 @@ fn assert_rail_layout(window: &mut Window) {
         assert_eq!(fill.size, size(px(55.0), px(55.0)));
     }
     for (index, id) in [
-        "sidebar-toggle",
         "sidebar-search",
         "sidebar-new-bot",
+        "sidebar-shortcuts",
         "sidebar-settings",
     ]
     .into_iter()
@@ -2539,15 +2561,15 @@ fn assert_new_bot_geometry(cx: &mut HeadlessAppContext, handle: AnyWindowHandle)
         let card = window.find("new-bot-card").bounds();
         let close = window.find("new-bot-close").bounds();
         assert_eq!(close.size, size(px(32.0), px(32.0)));
-        assert_eq!(card.right() - close.right(), px(10.0));
+        assert_eq!(card.right() - close.right(), px(10.5));
         assert_eq!(close.center().y - card.top(), px(26.0));
         let preview = window.find("new-bot-preview").bounds();
         assert_eq!(preview.size, size(px(112.0), px(112.0)));
-        assert_eq!(preview.top() - card.top(), px(61.0));
+        assert_eq!(preview.top() - card.top(), px(60.5));
         assert_eq!(preview.center().x, card.center().x);
         let field = window.find("new-bot-name").bounds();
         assert_eq!(field.size, size(px(408.0), px(36.0)));
-        assert_eq!(field.top() - preview.bottom(), px(7.0));
+        assert_eq!(field.top() - preview.bottom(), px(8.0));
         assert_eq!(field.center().x, card.center().x);
     });
     drive(cx, handle, |window, _| {
@@ -2587,9 +2609,9 @@ fn assert_new_bot_geometry(cx: &mut HeadlessAppContext, handle: AnyWindowHandle)
         let create = window.find("new-bot-create").bounds();
         assert_eq!(cancel.size, size(px(71.0), px(32.0)));
         assert_eq!(create.size, size(px(68.0), px(32.0)));
-        assert_eq!(card.right() - create.right(), px(12.0));
+        assert_eq!(card.right() - create.right(), px(12.5));
         assert_eq!(create.left() - cancel.right(), px(8.0));
-        assert_eq!(card.bottom() - create.bottom(), px(12.0));
+        assert_eq!(card.bottom() - create.bottom(), px(12.5));
     });
     assert_icon_centred(cx, handle, "new-bot-close");
 }
@@ -4549,6 +4571,7 @@ fn open_sidebar_v2_window(
     );
     cx.simulate_window_scale_factor_change(handle, SCALE_2X);
     drive(cx, handle, |_, _| {});
+    advance(cx, handle, 200);
     (handle, view)
 }
 
@@ -4898,6 +4921,196 @@ fn assert_row_hover_menus_and_jitter_clicks(cx: &mut HeadlessAppContext) {
     assert!(log.moved_sections.is_empty(), "{:?}", log.moved_sections);
 }
 
+fn hover_at(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, at: Point<Pixels>) {
+    drive(cx, handle, |window, cx| {
+        raw_mouse(window, cx, &[mouse_move(at, None)]);
+    });
+    advance(cx, handle, 200);
+}
+
+fn assert_avatar_boxes_and_fills(window: &mut Window) {
+    for profile in ["ada", "tyler", "jenny", "milo"] {
+        let row = SharedString::from(format!("roster-row-{profile}"));
+        let fill = window.within(row.clone()).find("roster-row-fill").bounds();
+        assert_eq!(fill.origin.x, px(12.0), "{profile} fill x");
+        assert_eq!(fill.size, size(px(215.0), px(54.0)), "{profile} fill");
+        let avatar = window.within(row.clone()).find("roster-avatar").bounds();
+        assert_eq!(avatar.size, size(px(40.0), px(40.0)), "{profile} avatar");
+        assert_eq!(avatar.center().x, px(38.0), "{profile} avatar centre x");
+        assert_eq!(
+            avatar.center().y,
+            fill.center().y,
+            "{profile} avatar centre y"
+        );
+        let name = window.within(row).find("roster-name").bounds();
+        assert_eq!(name.origin.x, px(66.0), "{profile} name x");
+    }
+    let tile = window.find("roster-row-kenny").bounds();
+    assert_eq!(tile.origin, point(px(72.0), px(70.0)));
+    assert_eq!(tile.size, size(px(95.0), px(92.0)));
+    let avatar = window
+        .within("roster-row-kenny")
+        .find("roster-avatar")
+        .bounds();
+    assert_eq!(avatar.size, size(px(56.0), px(56.0)));
+    assert_eq!(avatar.center().x, tile.center().x);
+    let badge = window.find("roster-star-badge").bounds();
+    assert_eq!(badge.size, size(px(20.0), px(20.0)));
+    assert_eq!(badge.right() - avatar.right(), px(4.0));
+    assert_eq!(badge.bottom() - avatar.bottom(), px(4.0));
+}
+
+fn assert_attending(
+    cx: &mut HeadlessAppContext,
+    view: &Entity<BotWindow>,
+    expected: &[&str],
+    what: &str,
+) {
+    let attending = view.read_with(cx, |win, _| win.attending_sidebar_avatars());
+    assert_eq!(attending, expected, "{what}");
+}
+
+fn assert_avatar_attend_and_fill_shape(cx: &mut HeadlessAppContext) {
+    let log = Rc::new(RefCell::new(SidebarLog::default()));
+    let (handle, view) = open_sidebar_v2_window(cx, five_bots(), "kenny", Vec::new(), None, &log);
+    let elevated = hex_rgb(tokens::palette(Appearance::Light).bg_elevated);
+    let sidebar_rgb = hex_rgb(tokens::palette(Appearance::Light).bg_sidebar);
+    let (ada, tyler) = cx
+        .update_window(handle, |_, window, _| {
+            assert_avatar_boxes_and_fills(window);
+            (row_fill(window, "ada"), row_fill(window, "tyler"))
+        })
+        .unwrap();
+    let away = point(px(700.0), px(400.0));
+    hover_at(cx, handle, away);
+    assert_attending(cx, &view, &[], "nothing attends at rest");
+
+    for at in [
+        point(ada.left() + px(20.0), ada.center().y),
+        point(ada.left() + px(120.0), ada.top() + px(2.0)),
+        point(ada.right() - px(4.0), ada.bottom() + px(1.0)),
+    ] {
+        hover_at(cx, handle, at);
+        assert_attending(cx, &view, &["ada"], "only the hovered row attends");
+    }
+    let corner = point(ada.left() + px(1.0), ada.top() + px(1.0));
+    assert_rgb_close(
+        sample_pixel(cx, handle, corner),
+        sidebar_rgb,
+        "hover corner",
+    );
+    assert_rgb_close(
+        sample_pixel(cx, handle, point(ada.left() + px(4.0), ada.center().y)),
+        elevated,
+        "hover fill",
+    );
+    drive(cx, handle, |window, _| {
+        assert_eq!(row_fill(window, "ada"), ada, "hover keeps the fill shape");
+    });
+
+    hover_at(cx, handle, point(tyler.left() + px(20.0), tyler.center().y));
+    assert_attending(cx, &view, &["tyler"], "moving rows moves the attention");
+    hover_at(cx, handle, away);
+    assert_attending(cx, &view, &[], "leaving returns to rest");
+
+    let tile = cx
+        .update_window(handle, |_, window, _| {
+            window.find("roster-row-kenny").bounds()
+        })
+        .unwrap();
+    hover_at(
+        cx,
+        handle,
+        point(tile.left() + px(4.0), tile.bottom() - px(4.0)),
+    );
+    assert_attending(cx, &view, &["kenny"], "the hovered tile attends");
+    hover_at(cx, handle, away);
+
+    drive(cx, handle, |window, cx| window.click("roster-row-ada", cx));
+    hover_at(cx, handle, away);
+    assert_attending(cx, &view, &[], "the selected row stays at rest");
+    let selected = cx
+        .update_window(handle, |_, window, _| row_fill(window, "ada"))
+        .unwrap();
+    assert_eq!(selected.size, ada.size, "selection keeps the fill shape");
+    assert_eq!(
+        selected.origin.x, ada.origin.x,
+        "selection keeps the fill inset"
+    );
+    assert_rgb_close(
+        sample_pixel(
+            cx,
+            handle,
+            point(selected.left() + px(4.0), selected.center().y),
+        ),
+        elevated,
+        "selected fill",
+    );
+    assert_rgb_close(
+        sample_pixel(
+            cx,
+            handle,
+            point(selected.left() + px(1.0), selected.top() + px(1.0)),
+        ),
+        sidebar_rgb,
+        "selected corner",
+    );
+}
+
+fn assert_chat_reveal_animates(cx: &mut HeadlessAppContext) {
+    let log = Rc::new(RefCell::new(SidebarLog::default()));
+    let (handle, _) = open_sidebar_v2_window(
+        cx,
+        five_bots(),
+        "kenny",
+        sample_sidebar_v2_chats(),
+        None,
+        &log,
+    );
+    advance(cx, handle, 300);
+    let (full, ada_before) = cx
+        .update_window(handle, |_, window, _| {
+            (
+                window.find("sidebar-chats-reveal-kenny").bounds(),
+                row_fill(window, "ada"),
+            )
+        })
+        .unwrap();
+    drive(cx, handle, |window, cx| window.click("roster-row-ada", cx));
+    advance(cx, handle, 90);
+    drive(cx, handle, |window, _| {
+        let closing = window.find("sidebar-chats-reveal-kenny").bounds();
+        assert!(
+            closing.size.height > px(0.0) && closing.size.height < full.size.height,
+            "the old list collapses over time, got {:?}",
+            closing.size.height
+        );
+        let opening = window.find("sidebar-chats-reveal-ada").bounds();
+        assert!(
+            opening.size.height > px(0.0) && opening.size.height < full.size.height,
+            "the new list grows over time, got {:?}",
+            opening.size.height
+        );
+        let ada = row_fill(window, "ada");
+        assert!(
+            ada.origin.y < ada_before.origin.y
+                && ada.origin.y > ada_before.origin.y - full.size.height,
+            "rows below slide, got {:?}",
+            ada.origin.y
+        );
+    });
+    advance(cx, handle, 200);
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("sidebar-chats-reveal-kenny").is_none());
+        let opened = window.find("sidebar-chats-reveal-ada").bounds();
+        assert_eq!(opened.size.height, full.size.height);
+        assert_eq!(
+            row_fill(window, "ada").origin.y,
+            ada_before.origin.y - full.size.height
+        );
+    });
+}
+
 fn assert_sidebar_v2_context_menus_and_dialogs(cx: &mut HeadlessAppContext) {
     let log = Rc::new(RefCell::new(SidebarLog::default()));
     let (handle, view) = open_sidebar_v2_window(
@@ -5129,7 +5342,7 @@ fn assert_sidebar_v2_rail_popover_and_drag_indicator(cx: &mut HeadlessAppContext
     );
 
     drive(cx, handle, |window, cx| {
-        window.click("sidebar-toggle", cx);
+        window.press("cmd-b", cx);
     });
     advance(cx, handle, 240);
     drive(cx, handle, |window, cx| {
@@ -5162,7 +5375,7 @@ fn assert_sidebar_v2_rail_popover_and_drag_indicator(cx: &mut HeadlessAppContext
     drive(cx, handle, |window, cx| {
         assert!(window.try_find("context-menu").is_some());
         window.press("escape", cx);
-        window.click("sidebar-toggle", cx);
+        window.press("cmd-b", cx);
     });
     advance(cx, handle, 240);
 
@@ -5291,6 +5504,8 @@ fn main() {
     assert_cards_subagent_and_checklist(&mut cx);
     assert_sidebar_v2_chats_sections_and_hidden(&mut cx);
     assert_row_hover_menus_and_jitter_clicks(&mut cx);
+    assert_avatar_attend_and_fill_shape(&mut cx);
+    assert_chat_reveal_animates(&mut cx);
     assert_sidebar_v2_context_menus_and_dialogs(&mut cx);
     assert_sidebar_v2_rail_popover_and_drag_indicator(&mut cx);
 }

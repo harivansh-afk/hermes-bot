@@ -121,7 +121,7 @@ fn create_and_use_a_bot(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
 }
 
 fn details_and_back(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
-    click(cx, handle, "chat-header-inspector");
+    click(cx, handle, "chat-header-identity");
     wait_until(cx, handle, "the routines of a bot without any", |window| {
         window.try_find("inspector-no-routines").is_some()
             && window
