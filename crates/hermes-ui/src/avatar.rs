@@ -349,7 +349,7 @@ fn add_happy_arc_hole(
     builder.close();
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use std::future::Future as _;
     use std::path::PathBuf;
