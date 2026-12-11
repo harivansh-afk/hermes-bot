@@ -757,6 +757,18 @@ fn an_automatic_title_never_replaces_one_the_user_set() {
     );
     client.step(Input::Event(Box::new(auto_title)), NOW);
     assert_eq!(title_of(&client, &side_sid), "Project Notes");
+
+    let lists = rec.calls("session.list");
+    let list_calls = client.step(Input::ListChats("default".to_owned()), NOW);
+    let mut stale: SessionListReply = typed(&lists[2].1);
+    let row = stale
+        .sessions
+        .iter_mut()
+        .find(|row| row.id == side_sid)
+        .expect("side chat is listed");
+    row.title = "Auto Titled".to_owned();
+    ok(&mut client, &list_calls[0], Reply::SessionList(stale));
+    assert_eq!(title_of(&client, &side_sid), "Project Notes");
 }
 
 #[test]
