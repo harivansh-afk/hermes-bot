@@ -2757,6 +2757,55 @@ fn assert_code_block_card(cx: &mut HeadlessAppContext) {
     );
 }
 
+const CALLOUT_REPLY: &str =
+    "Read this first.\n\n> [!TIP]\n> Press the shortcut twice.\n\nThen carry on.";
+
+fn assert_callout_card(cx: &mut HeadlessAppContext) {
+    let (handle, view) = open_table_window(cx, CALLOUT_REPLY, tokens::WINDOW_HEIGHT);
+    cx.simulate_window_scale_factor_change(handle, 1.0);
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_appearance(Appearance::Dark, cx));
+    });
+    advance(cx, handle, 300);
+    let (card, title, parts) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let card = window.find(("block-callout", 1usize));
+            assert_eq!(card.label(), Some("Tip"));
+            let title = window.find(("block-callout-title", 1usize)).bounds();
+            let parts = [0usize, 2].map(|i| window.find(("transcript-assistant-part", i)).bounds());
+            (card.bounds(), title, parts)
+        })
+        .unwrap();
+    assert_eq!(card.size.width, px(tokens::TABLE_CARD_MAX_WIDTH));
+    assert_eq!(
+        card.top() - parts[0].bottom(),
+        px(tokens::MESSAGE_SEGMENT_GAP)
+    );
+    assert_eq!(
+        parts[1].top() - card.bottom(),
+        px(tokens::MESSAGE_SEGMENT_GAP)
+    );
+    assert_eq!(
+        title.left() - card.left(),
+        px(tokens::TABLE_CELL_PAD_X + 1.0)
+    );
+    let palette = tokens::palette(Appearance::Dark);
+    let fill = [16, 8, 0].map(|shift| ((palette.bg_elevated >> shift) & 0xff) as i32);
+    let shot = Shot::take(cx, handle);
+    let at = |x: Pixels, y: Pixels| shot.pixel(f32::from(x) as usize, f32::from(y) as usize);
+    assert_eq!(
+        at(card.right() - px(8.0), card.center().y),
+        fill,
+        "callout fill"
+    );
+    assert_ne!(
+        at(card.left() + px(2.0), card.top() + px(2.0)),
+        fill,
+        "callout corners"
+    );
+}
+
 const TWELVE_COLUMNS: &str = "Columns.\n\n| First col | Second col | Third col | Fourth col | Fifth col | Sixth col | Seventh col | Eighth col | Ninth col | Tenth col | Eleventh col | Twelfth col |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| one value | two value | three value | four value | five value | six value | seven value | eight value | nine value | ten value | eleven value | twelve value |";
 
 fn assert_many_columns_scroll(cx: &mut HeadlessAppContext) {
@@ -6455,6 +6504,7 @@ fn main() {
     assert_icons_centred(&mut cx);
     assert_wide_table_card_and_scroll(&mut cx);
     assert_code_block_card(&mut cx);
+    assert_callout_card(&mut cx);
     assert_many_columns_scroll(&mut cx);
     assert_top_fade_over_table(&mut cx);
     assert_bubbles_and_banners_fit_at_all_widths(&mut cx);
