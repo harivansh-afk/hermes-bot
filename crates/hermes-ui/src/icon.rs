@@ -17,9 +17,14 @@ pub(crate) enum Icon {
     Sidebar,
     ChevronRight,
     Star,
+    Check,
+    ChevronDown,
+    Eye,
+    EyeOff,
+    Lock,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 13] = [
+const ICONS: [(Icon, &str, &[u8]); 18] = [
     (
         Icon::Plus,
         "icons/plus.svg",
@@ -84,6 +89,31 @@ const ICONS: [(Icon, &str, &[u8]); 13] = [
         Icon::Star,
         "icons/star.svg",
         include_bytes!("../assets/icons/star.svg"),
+    ),
+    (
+        Icon::Check,
+        "icons/check.svg",
+        include_bytes!("../assets/icons/check.svg"),
+    ),
+    (
+        Icon::ChevronDown,
+        "icons/chevron-down.svg",
+        include_bytes!("../assets/icons/chevron-down.svg"),
+    ),
+    (
+        Icon::Eye,
+        "icons/eye.svg",
+        include_bytes!("../assets/icons/eye.svg"),
+    ),
+    (
+        Icon::EyeOff,
+        "icons/eye-off.svg",
+        include_bytes!("../assets/icons/eye-off.svg"),
+    ),
+    (
+        Icon::Lock,
+        "icons/lock.svg",
+        include_bytes!("../assets/icons/lock.svg"),
     ),
 ];
 

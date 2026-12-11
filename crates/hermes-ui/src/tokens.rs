@@ -769,3 +769,30 @@ pub fn bubble_shadows(palette: Palette) -> Vec<BoxShadow> {
         inset: true,
     }]
 }
+
+pub const CARD_MAX_WIDTH: f32 = 520.0;
+pub const CARD_PAD_X: f32 = 16.0;
+pub const CARD_PAD_Y: f32 = 14.0;
+pub const CARD_SETTLED_PAD_X: f32 = 12.0;
+pub const CARD_SETTLED_PAD_Y: f32 = 8.0;
+pub const CARD_GAP: f32 = 10.0;
+pub const CARD_SECTION_GAP: f32 = 8.0;
+pub const CARD_BUTTON_HEIGHT: f32 = 32.0;
+pub const CARD_BUTTON_PAD_X: f32 = 12.0;
+pub const CARD_BUTTON_GAP: f32 = 8.0;
+pub const CARD_CHOICE_ICON_GAP: f32 = 6.0;
+pub const CARD_INPUT_HEIGHT: f32 = 34.0;
+pub const CARD_ICON_SIZE: f32 = 16.0;
+pub const CARD_BADGE_ICON_SIZE: f32 = 14.0;
+pub const SUBAGENT_AVATAR_SIZE: f32 = 24.0;
+pub const CHECKLIST_ROW_HEIGHT: f32 = 28.0;
+pub const CHECKLIST_CHECK_SIZE: f32 = 16.0;
+pub const CHECKLIST_GLYPH_SIZE: f32 = 10.0;
+pub const CHECKLIST_CANCEL_GLYPH_SIZE: f32 = 8.0;
+pub const FOCUS_RING_WIDTH: f32 = 2.0;
+pub const FOCUS_RING_LIGHT: u32 = 0x1e86fc;
+pub const FOCUS_RING_DARK: u32 = 0x1884fc;
+pub const SHIMMER_PERIOD_S: f32 = 1.6;
+pub const SHIMMER_MIN_OPACITY: f32 = 0.55;
+pub const CARD_TOGGLE_PAD_X: f32 = 6.0;
+pub const CARD_TOGGLE_PAD_Y: f32 = 4.0;

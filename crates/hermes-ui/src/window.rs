@@ -13,6 +13,7 @@ use hermes_avatar::{Color, Identity, pose};
 use hermes_core::{Activity, BotSummary, Creation, Link, Plugin, Routine, Row};
 
 use crate::avatar::Avatar;
+use crate::cards::AnswerBatchHandler;
 use crate::composer::{Composer, InterruptHandler};
 use crate::form::field_editor_style;
 use crate::header::{ChatHeader, chat_header, page_header, panel_header};
@@ -193,6 +194,10 @@ impl BotWindow {
     pub fn set_on_answer(&mut self, handler: AnswerHandler, cx: &mut Context<Self>) {
         self.transcript
             .update(cx, |transcript, _| transcript.set_on_answer(handler));
+    }
+
+    pub fn set_on_answer_batch(&mut self, handler: AnswerBatchHandler, cx: &mut Context<Self>) {
+        crate::cards::set_batch_handler(self.transcript.entity_id(), handler, cx);
     }
 
     pub fn set_on_interrupt(&mut self, handler: InterruptHandler, cx: &mut Context<Self>) {

@@ -17,7 +17,6 @@ const OUTPUT_CAPACITY: usize = 1024;
 const ACTIVE_FRAME: Duration = Duration::from_millis(33);
 const IDLE_FRAME: Duration = Duration::from_secs(1);
 const RPC_ERR_CLOSED: i64 = -32000;
-const RPC_ERR_METHOD_NOT_FOUND: i64 = -32601;
 
 type Remember = Rc<dyn Fn(&str, &str) -> Result<Endpoint, String>>;
 type Recall = Arc<dyn Fn() -> Option<Endpoint> + Send + Sync>;
@@ -135,6 +134,7 @@ fn show(
 ) -> Task<Result<AnyWindowHandle>> {
     let cache = Cache::open(&setup.cache_dir).ok();
     let mut client = Client::new(setup.seed);
+    crate::wire_cards::configure_client(&mut client);
     if let Some(roster) = cache.as_ref().and_then(Cache::roster) {
         client.restore(roster);
     }
@@ -281,6 +281,7 @@ fn wire(
         }),
         cx,
     );
+    crate::wire_cards::wire_window(view, ask, cx);
     view.set_on_sign_out(Rc::new(move |_, _| {
         let _ = sign_out.try_send(());
     }));
@@ -359,15 +360,11 @@ impl Shell {
             Output::State(state) => self.input(Input::Conn(state), cx),
             Output::Event(envelope) => self.input(Input::Event(envelope), cx),
             Output::Reply { call_id, reply } => self.reply(call_id, reply, cx),
-            Output::ServerRequest { id, method, .. } => {
-                let _ = self.commands.try_send(Command::ReplyServerRequest {
-                    id,
-                    outcome: Err(RpcError {
-                        code: RPC_ERR_METHOD_NOT_FOUND,
-                        message: format!("unsupported server request: {method}"),
-                        data: None,
-                    }),
-                });
+            Output::ServerRequest { id, method, params } => {
+                self.input(
+                    crate::wire_cards::server_request_input(id, method, params),
+                    cx,
+                );
             }
             Output::Open | Output::Send(_) | Output::Close | Output::RetryAfter { .. } => {}
         }
@@ -404,6 +401,7 @@ impl Shell {
             }
             effects = refused;
         }
+        crate::wire_cards::drain_server_replies(&mut self.client, &self.commands);
         self.present(cx);
     }
 

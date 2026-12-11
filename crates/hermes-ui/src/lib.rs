@@ -1,4 +1,5 @@
 mod avatar;
+mod cards;
 mod composer;
 mod connect;
 mod form;
@@ -16,6 +17,7 @@ mod window;
 use gpui_kit::*;
 
 pub use avatar::Avatar;
+pub use cards::AnswerBatchHandler;
 pub use composer::{Composer, InterruptHandler, SendHandler};
 pub use connect::{ConnectHandler, ConnectView};
 pub use icon::Assets;
