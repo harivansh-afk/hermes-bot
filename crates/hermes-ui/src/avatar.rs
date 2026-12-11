@@ -617,7 +617,7 @@ mod tests {
     fn sidebar_rows() -> Vec<Vec<Cell>> {
         let pinned = vec![Cell {
             pose: still(identity(Shape::Blob, Color::Black)),
-            size: 56.0,
+            size: 60.0,
             appearance: Appearance::Dark,
         }];
         let working = rig_frames(
@@ -625,7 +625,7 @@ mod tests {
             |rig| rig.set_state(State::Working),
             &[1.0],
         );
-        let mut rows = vec![pinned, strip(working, 40.0)];
+        let mut rows = vec![pinned, strip(working, 36.0)];
         for (shape, color) in [
             (Shape::Clover, Color::Magenta),
             (Shape::Square, Color::Violet),
@@ -635,7 +635,7 @@ mod tests {
         ] {
             rows.push(vec![Cell {
                 pose: still(identity(shape, color)),
-                size: 40.0,
+                size: 36.0,
                 appearance: Appearance::Dark,
             }]);
         }
@@ -1007,7 +1007,7 @@ mod tests {
         render_sheet(
             &mut cx,
             sidebar_rows(),
-            14.0,
+            18.0,
             SIDEBAR_BG,
             "sidebar-avatars.png",
         );

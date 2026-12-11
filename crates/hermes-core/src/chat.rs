@@ -40,6 +40,7 @@ pub(crate) struct StagedAttachment {
 pub(crate) struct BotChat {
     pub(crate) id: String,
     pub(crate) title: String,
+    pub(crate) titled_by_user: bool,
     pub(crate) preview: String,
     pub(crate) last_active_unix: Option<i64>,
     pub(crate) pinned: bool,
@@ -72,6 +73,7 @@ impl BotChat {
             preview,
             last_active_unix,
             pinned: false,
+            titled_by_user: false,
             unread: false,
             running: false,
             is_bot_chat,
@@ -107,6 +109,7 @@ impl BotChat {
             preview: String::new(),
             last_active_unix: snapshot.info.last_active_at.map(|ts| ts as i64),
             pinned: false,
+            titled_by_user: false,
             unread: false,
             running: snapshot.running,
             is_bot_chat,
@@ -122,6 +125,12 @@ impl BotChat {
         };
         chat.refresh_preview();
         chat
+    }
+
+    pub(crate) fn derived_title(&mut self, title: &str) {
+        if !self.titled_by_user {
+            title.clone_into(&mut self.title);
+        }
     }
 
     pub(crate) fn apply_snapshot_meta(&mut self, snapshot: &SessionSnapshot) {
@@ -193,7 +202,7 @@ impl BotChat {
 
     pub(crate) fn merge_listed(&mut self, row: &SessionListRow, from_live: bool) {
         if !row.title.is_empty() {
-            self.title.clone_from(&row.title);
+            self.derived_title(&row.title);
         }
         if let Some(model) = row.model.as_ref().filter(|m| !m.is_empty()) {
             self.model.clone_from(model);

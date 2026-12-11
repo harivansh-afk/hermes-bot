@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
     base::{
@@ -7,7 +8,6 @@ use gpui_kit::{
         input::{InputBase, InputEvent, InputState},
         motion::{MotionStatus, Transition, TransitionState},
     },
-    prelude::FluentBuilder as _,
     *,
 };
 use hermes_avatar::{AvatarRig, Color, Look, Poke, Shape, State};
@@ -15,22 +15,17 @@ use hermes_core::Creation;
 
 use crate::avatar::Avatar;
 use crate::avatar_editor::{
-    PickColorHandler, PickShapeHandler, color_picker_grid, shape_picker_grid,
+    DialogButton, LookDialog, PickColorHandler, PickShapeHandler, look_dialog,
 };
-use crate::form::{
-    ButtonKind, CardButton, card_button, card_error, field_editor_style, text_field,
-};
-use crate::icon::{Icon, icon};
+use crate::form::{card_error, field_editor_style, text_field};
 use crate::sidebar::{BotLook, ClickHandler};
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
-pub type CreateBotHandler = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
-pub type CreateBotWithLookHandler = Rc<dyn Fn(&str, &str, BotLook, &mut Window, &mut App)>;
+pub type CreateBotHandler = Rc<dyn Fn(&str, BotLook, &mut Window, &mut App)>;
 
 const NAME_PLACEHOLDER: &str = "Name your Bot";
-const DESCRIPTION_PLACEHOLDER: &str = "What this Bot does";
-const DEFAULT_SEED_NAME: &str = "new-bot";
+const PREVIEW_SEED: &str = "new-bot";
 
 struct Refusal {
     name: String,
@@ -39,10 +34,7 @@ struct Refusal {
 
 pub(crate) struct NewBot {
     name: Entity<InputState>,
-    description: Entity<InputState>,
     look: Look,
-    custom_shape: bool,
-    custom_color: bool,
     rig: Rc<RefCell<AvatarRig>>,
     preview: AnyView,
     refusal: Option<Refusal>,
@@ -51,19 +43,25 @@ pub(crate) struct NewBot {
     motion: TransitionState<f32>,
     appearance: Appearance,
     on_create: Option<CreateBotHandler>,
-    on_create_with_look: Option<CreateBotWithLookHandler>,
     on_close: ClickHandler,
     on_exited: ClickHandler,
-    _subscriptions: [Subscription; 2],
+    _subscription: Subscription,
 }
 
 pub(crate) struct NewBotConfig {
     pub pending: bool,
     pub appearance: Appearance,
     pub on_create: Option<CreateBotHandler>,
-    pub on_create_with_look: Option<CreateBotWithLookHandler>,
     pub on_close: ClickHandler,
     pub on_exited: ClickHandler,
+}
+
+fn random_look() -> Look {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    Look::from_id(&nanos.to_string())
 }
 
 impl NewBot {
@@ -72,40 +70,25 @@ impl NewBot {
             pending,
             appearance,
             on_create,
-            on_create_with_look,
             on_close,
             on_exited,
         } = config;
         let name = text_field("Name", NAME_PLACEHOLDER, appearance, window, cx);
-        let description = text_field(
-            "Description",
-            DESCRIPTION_PLACEHOLDER,
-            appearance,
-            window,
-            cx,
-        );
-        let name_events = cx.subscribe_in(&name, window, Self::on_input_event);
-        let description_events = cx.subscribe_in(&description, window, Self::on_input_event);
+        name.update(cx, |state, cx| state.set_text_align(TextAlign::Center, cx));
+        let subscription = cx.subscribe_in(&name, window, Self::on_input_event);
         let focus = name.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         let motion = TransitionState::default();
         let _ = motion.sample(0.0, Transition::new(std::time::Duration::ZERO), window, cx);
-        let look = Look::from_id(DEFAULT_SEED_NAME);
+        let look = random_look();
         let rig = Rc::new(RefCell::new(AvatarRig::new(
-            look.into_identity(DEFAULT_SEED_NAME),
+            look.into_identity(PREVIEW_SEED),
         )));
-        let preview = Avatar::animated(
-            rig.clone(),
-            px(tokens::NEW_BOT_PREVIEW_SIZE),
-            appearance,
-            cx,
-        );
+        let preview =
+            Avatar::animated(rig.clone(), px(tokens::DIALOG_PREVIEW_SIZE), appearance, cx);
         Self {
             name,
-            description,
             look,
-            custom_shape: false,
-            custom_color: false,
             rig,
             preview,
             refusal: None,
@@ -114,10 +97,9 @@ impl NewBot {
             motion,
             appearance,
             on_create,
-            on_create_with_look,
             on_close,
             on_exited,
-            _subscriptions: [name_events, description_events],
+            _subscription: subscription,
         }
     }
 
@@ -142,12 +124,10 @@ impl NewBot {
 
     pub(crate) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         self.appearance = appearance;
-        for field in [&self.name, &self.description] {
-            field.update(cx, |state, cx| {
-                state.set_editor_style(field_editor_style(appearance));
-                cx.notify();
-            });
-        }
+        self.name.update(cx, |state, cx| {
+            state.set_editor_style(field_editor_style(appearance));
+            cx.notify();
+        });
         self.rebuild_preview(cx);
         cx.notify();
     }
@@ -162,66 +142,33 @@ impl NewBot {
         match event {
             InputEvent::PressEnter { .. } => self.submit(window, cx),
             InputEvent::Change => {
-                self.react_to_typing(cx);
+                let state = if self.typed_name(cx).is_empty() {
+                    State::Idle
+                } else {
+                    State::Listening
+                };
+                self.rig.borrow_mut().set_state(state);
+                self.rebuild_preview(cx);
                 cx.notify();
             }
             _ => {}
         }
     }
 
-    fn react_to_typing(&mut self, cx: &mut Context<Self>) {
-        let name = self.typed_name(cx);
-        let seed = if name.is_empty() {
-            DEFAULT_SEED_NAME
-        } else {
-            name.as_str()
-        };
-        let derived = Look::from_id(seed);
-        if !self.custom_shape {
-            self.look.shape = derived.shape;
-        }
-        if !self.custom_color {
-            self.look.color = derived.color;
-        }
-        {
-            let mut rig = self.rig.borrow_mut();
-            rig.set_identity(self.look.into_identity(seed));
-            rig.set_state(if name.is_empty() {
-                State::Idle
-            } else {
-                State::Listening
-            });
-            rig.trigger_poke(Poke::Nod);
-        }
-        self.rebuild_preview(cx);
-    }
-
     fn pick_shape(&mut self, shape: Shape, cx: &mut Context<Self>) {
         self.look.shape = shape;
-        self.custom_shape = true;
         self.sync_preview(Poke::Bounce, cx);
     }
 
     fn pick_color(&mut self, color: Color, cx: &mut Context<Self>) {
         self.look.color = color;
-        self.custom_color = true;
         self.sync_preview(Poke::Nod, cx);
     }
 
-    fn poke_preview(&mut self, cx: &mut Context<Self>) {
-        self.sync_preview(Poke::Spin, cx);
-    }
-
     fn sync_preview(&mut self, poke: Poke, cx: &mut Context<Self>) {
-        let name = self.typed_name(cx);
-        let seed = if name.is_empty() {
-            DEFAULT_SEED_NAME
-        } else {
-            name.as_str()
-        };
         {
             let mut rig = self.rig.borrow_mut();
-            rig.set_identity(self.look.into_identity(seed));
+            rig.set_identity(self.look.into_identity(PREVIEW_SEED));
             rig.trigger_poke(poke);
         }
         self.rebuild_preview(cx);
@@ -231,7 +178,7 @@ impl NewBot {
     fn rebuild_preview(&mut self, cx: &mut Context<Self>) {
         self.preview = Avatar::animated(
             self.rig.clone(),
-            px(tokens::NEW_BOT_PREVIEW_SIZE),
+            px(tokens::DIALOG_PREVIEW_SIZE),
             self.appearance,
             cx,
         );
@@ -246,11 +193,8 @@ impl NewBot {
         if name.is_empty() || self.pending || !self.open {
             return;
         }
-        let description = self.description.read(cx).value().trim().to_owned();
-        if let Some(handler) = self.on_create_with_look.clone() {
-            handler(&name, &description, self.look.into(), window, cx);
-        } else if let Some(handler) = self.on_create.clone() {
-            handler(&name, &description, window, cx);
+        if let Some(handler) = self.on_create.clone() {
+            handler(&name, self.look.into(), window, cx);
         }
     }
 }
@@ -277,18 +221,18 @@ impl Render for NewBot {
         };
         let palette = tokens::palette(self.appearance);
         let name = self.typed_name(cx);
-        let refusal = self
+        let error = self
             .refusal
             .as_ref()
             .filter(|refusal| refusal.name == name)
-            .map(|refusal| refusal.message.clone());
+            .map(|refusal| {
+                card_error("new-bot-error", refusal.message.clone(), palette).into_any_element()
+            });
 
         let entity = cx.entity();
-        let submit = Rc::new({
+        let submit: ClickHandler = Rc::new({
             let entity = entity.clone();
-            move |window: &mut Window, cx: &mut App| {
-                entity.update(cx, |this, cx| this.submit(window, cx));
-            }
+            move |window, cx| entity.update(cx, |this, cx| this.submit(window, cx))
         });
         let on_shape: PickShapeHandler = Rc::new({
             let entity = entity.clone();
@@ -298,185 +242,47 @@ impl Render for NewBot {
             let entity = entity.clone();
             move |color, _, cx| entity.update(cx, |this, cx| this.pick_color(color, cx))
         });
-        let on_poke = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-            entity.update(cx, |this, cx| this.poke_preview(cx));
-        };
+        let on_poke: ClickHandler = Rc::new(move |_, cx| {
+            entity.update(cx, |this, cx| this.sync_preview(Poke::Spin, cx));
+        });
 
-        let close = self.on_close.clone();
-        let close_x = self.on_close.clone();
-        let dismiss = self.on_close.clone();
-        let escape = self.on_close.clone();
-        let cancel_btn = card_button(
-            CardButton {
-                id: "new-bot-cancel",
-                label: "Cancel",
-                kind: ButtonKind::Quiet,
-                enabled: true,
-                palette,
-                on_click: close,
-            },
-            window,
-            cx,
-        );
-        let create_btn = card_button(
-            CardButton {
-                id: "new-bot-create",
-                label: if self.pending { "Creating" } else { "Create" },
-                kind: ButtonKind::Primary,
-                enabled: !name.is_empty() && !self.pending,
-                palette,
-                on_click: submit,
-            },
-            window,
-            cx,
-        );
-
-        let header = div()
-            .h(px(tokens::DIALOG_HEADER_HEIGHT))
-            .px(px(tokens::DIALOG_PAD_X))
-            .flex_shrink_0()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .border_b(px(tokens::BORDER_HAIRLINE))
-            .border_color(rgba(palette.border_tertiary))
-            .child(
-                div()
-                    .text_size(px(tokens::FONT_SIZE_BASE))
-                    .line_height(px(tokens::LINE_HEIGHT_BASE))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(palette.text_primary))
-                    .child("Create new Bot"),
-            )
-            .child(
-                div()
-                    .id("new-bot-close")
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label("Close")
-                    .w(px(tokens::DIALOG_CLOSE_SIZE))
-                    .h(px(tokens::DIALOG_CLOSE_SIZE))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgba(palette.bg_hover)))
-                    .on_click(move |_, window, cx| close_x(window, cx))
-                    .child(icon(
-                        Icon::Close,
-                        tokens::CLOSE_ICON_SIZE,
-                        tokens::CLOSE_ICON_SIZE,
-                        rgba(palette.icon_secondary),
-                    )),
-            );
-
-        div()
-            .id("new-bot")
-            .test_support()
-            .role(Role::Dialog)
-            .aria_label("Create new Bot")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(palette.bg_scrim))
-            .opacity(progress)
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    escape(window, cx);
-                }
-            })
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| dismiss(window, cx))
-            .child(
-                div()
-                    .id("new-bot-card")
-                    .test_support()
-                    .w(px(tokens::CONNECT_CARD_WIDTH * scale))
-                    .rounded(px(tokens::RADIUS_OVERLAY))
-                    .bg(rgb(palette.bg_elevated))
-                    .border(px(tokens::BORDER_HAIRLINE))
-                    .border_color(rgba(palette.border_secondary))
-                    .shadow(tokens::modal_shadows(palette))
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(header)
-                    .child(
-                        div()
-                            .px(px(tokens::DIALOG_PAD_X))
-                            .py(px(tokens::DIALOG_PAD_Y))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .id("new-bot-preview")
-                                    .test_support()
-                                    .role(Role::Button)
-                                    .aria_label("Bot avatar preview")
-                                    .w(px(tokens::NEW_BOT_PREVIEW_SIZE))
-                                    .h(px(tokens::NEW_BOT_PREVIEW_SIZE))
-                                    .cursor_pointer()
-                                    .on_click(on_poke)
-                                    .child(self.preview.clone()),
-                            )
-                            .child(dialog_input(
-                                "new-bot-name",
-                                &self.name,
-                                palette,
-                                window,
-                                cx,
-                            ))
-                            .child(dialog_input(
-                                "new-bot-description",
-                                &self.description,
-                                palette,
-                                window,
-                                cx,
-                            ))
-                            .child(shape_picker_grid(
-                                "new-bot",
-                                self.look,
-                                self.appearance,
-                                palette,
-                                on_shape,
-                            ))
-                            .child(color_picker_grid(
-                                "new-bot",
-                                self.look.color,
-                                self.appearance,
-                                palette,
-                                on_color,
-                            ))
-                            .when_some(refusal, |d, message| {
-                                d.child(card_error("new-bot-error", message, palette))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .px(px(tokens::DIALOG_PAD_X))
-                            .py(px(tokens::DIALOG_PAD_Y))
-                            .border_t(px(tokens::BORDER_HAIRLINE))
-                            .border_color(rgba(palette.border_tertiary))
-                            .flex()
-                            .flex_row()
-                            .gap(px(tokens::DIALOG_BUTTON_GAP))
-                            .child(cancel_btn)
-                            .child(create_btn),
-                    ),
-            )
-            .into_any_element()
+        look_dialog(LookDialog {
+            id: "new-bot",
+            title: "Create new Bot",
+            look: self.look,
+            appearance: self.appearance,
+            preview: self.preview.clone(),
+            field: Some(name_field(&self.name, palette, window, cx).into_any_element()),
+            error,
+            on_poke,
+            on_reset: None,
+            on_shape,
+            on_color,
+            on_close: self.on_close.clone(),
+            buttons: [
+                DialogButton {
+                    id: "new-bot-cancel",
+                    label: "Cancel",
+                    primary: false,
+                    enabled: true,
+                    on_click: self.on_close.clone(),
+                },
+                DialogButton {
+                    id: "new-bot-create",
+                    label: if self.pending { "Creating" } else { "Create" },
+                    primary: true,
+                    enabled: !name.is_empty() && !self.pending,
+                    on_click: submit,
+                },
+            ],
+            scale,
+            opacity: progress,
+        })
+        .into_any_element()
     }
 }
 
-fn dialog_input(
-    id: &'static str,
+fn name_field(
     state: &Entity<InputState>,
     palette: Palette,
     window: &Window,
@@ -484,22 +290,21 @@ fn dialog_input(
 ) -> impl IntoElement {
     let focused = state.read(cx).focus_handle(cx).is_focused(window);
     let input_entity = state.clone();
-    InputBase::new(id)
+    InputBase::new("new-bot-name")
         .semantic_owner(state.entity_id())
         .role(RoleOverride::Presentational)
         .focused(focused)
         .flex()
         .items_center()
         .w_full()
-        .h(px(tokens::CONNECT_FIELD_HEIGHT))
+        .h(px(tokens::DIALOG_FIELD_HEIGHT))
         .px(px(tokens::CONNECT_FIELD_PAD_X))
-        .rounded(px(tokens::RADIUS_MD))
-        .bg(rgba(palette.bg_secondary))
-        .border(px(tokens::BORDER_HAIRLINE))
+        .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
+        .border(px(tokens::BORDER_CONTROL))
         .border_color(rgba(if focused {
             palette.border_primary
         } else {
-            palette.border_secondary
+            palette.border_tertiary
         }))
         .text_size(px(tokens::FONT_SIZE_BASE))
         .line_height(px(tokens::LINE_HEIGHT_BASE))

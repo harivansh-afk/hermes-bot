@@ -11,15 +11,15 @@ use hermes_cache::{Cache, SavedPrefs};
 use hermes_core::{Activity, Client, Effect, Input, Row, SavedRoster, Tag};
 use hermes_net::{Command, Endpoint};
 use hermes_proto::{CallId, ConnState, Output, Reply, RpcError};
-use hermes_ui::{BotWindow, ConnectView, WindowState, tokens};
+use hermes_ui::{BotLook, BotWindow, ConnectView, WindowState, tokens};
 
 use crate::wire_palette::{self, PaletteWire};
 
 use crate::wire_chrome::{self, UnreadTracker};
 
-use crate::wire_details::{self, HttpEvent, HttpRequest};
+use crate::wire_details::{self, HttpEvent};
 
-use crate::wire_sidebar::{self, SidebarEvent, SidebarWiring};
+use crate::wire_sidebar::{self, SidebarWiring};
 
 const COMMAND_CAPACITY: usize = 256;
 const OUTPUT_CAPACITY: usize = 1024;
@@ -97,7 +97,6 @@ struct Shell {
     unread: UnreadTracker,
     palette: PaletteWire,
     details_profile: Rc<RefCell<Option<String>>>,
-    http_requests: Sender<HttpRequest>,
     sidebar: SidebarWiring,
 }
 
@@ -193,7 +192,7 @@ fn show(
         .background_executor()
         .spawn(write(cache.clone(), pending));
     let (sign_out, signed_out) = bounded::<()>(1);
-    let (sidebar_tx, sidebar_rx) = bounded::<SidebarEvent>(COMMAND_CAPACITY);
+    let (sidebar_tx, sidebar_rx) = bounded::<BotLook>(COMMAND_CAPACITY);
     let opening = gpui_kit::open_window(window_options(), cx, {
         let ask = ask.clone();
         let pref_saves = saves.clone();
@@ -270,7 +269,6 @@ fn show(
             unread: UnreadTracker::default(),
             palette: PaletteWire::default(),
             details_profile: http.active_profile,
-            http_requests: http.requests,
             sidebar: SidebarWiring::default(),
         });
         run(
@@ -339,28 +337,10 @@ fn wire(
     view.set_on_sign_out(Rc::new(move |_, _| {
         let _ = sign_out.try_send(());
     }));
-    let create = ask.clone();
-    view.set_on_create(Rc::new(move |name, description, _, _| {
-        let _ = create.try_send(Input::Create {
-            name: name.to_owned(),
-            description: description.to_owned(),
-        });
+    let inspect = ask.clone();
+    view.set_on_inspect(Rc::new(move |_, _| {
+        let _ = inspect.try_send(Input::Inspect);
     }));
-    for (set, input) in [
-        (
-            BotWindow::set_on_inspect as fn(&mut BotWindow, _),
-            Input::Inspect,
-        ),
-        (BotWindow::set_on_plugins, Input::Plugins),
-    ] {
-        let ask = ask.clone();
-        set(
-            view,
-            Rc::new(move |_, _| {
-                let _ = ask.try_send(input.clone());
-            }),
-        );
-    }
     wire_chrome::wire_handlers(view, ask, cx);
 }
 
@@ -370,7 +350,7 @@ fn run(
     asked: Receiver<Input>,
     signed_out: Receiver<()>,
     http_events: Receiver<HttpEvent>,
-    sidebar_events: Receiver<SidebarEvent>,
+    sidebar_events: Receiver<BotLook>,
     cx: &mut AsyncApp,
 ) {
     cx.spawn({
@@ -412,12 +392,8 @@ fn run(
     cx.spawn({
         let shell = shell.clone();
         async move |cx| {
-            while let Ok(event) = sidebar_events.recv().await {
-                shell.update(cx, |shell, _| {
-                    shell
-                        .sidebar
-                        .handle_event(event, &shell.client, &shell.http_requests);
-                });
+            while let Ok(look) = sidebar_events.recv().await {
+                shell.update(cx, |shell, _| shell.sidebar.set_pending_look(look));
             }
         }
     })
@@ -530,7 +506,6 @@ impl Shell {
                 view.set_rows(&rows, cx);
                 view.set_link(link, window, cx);
                 view.set_routines(self.client.routines(), cx);
-                view.set_plugins(self.client.plugins(), cx);
                 view.set_creation(self.client.creation(), window, cx);
                 wire_chrome::present_chrome(&self.client, &mut self.unread, &rows, view, cx);
                 wire_details::present(&self.client, &self.details_profile, view, cx);

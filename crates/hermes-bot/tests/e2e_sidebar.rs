@@ -99,6 +99,24 @@ fn click(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, id: impl Into<Ele
         .expect("window is open");
 }
 
+fn wait_settled(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    what: &str,
+    id: &'static str,
+) {
+    let mut last = None;
+    wait_until(cx, handle, what, |window| {
+        let bounds = window
+            .try_find(id)
+            .filter(|element| element.visible())
+            .map(|element| element.bounds());
+        let settled = bounds.is_some() && bounds == last;
+        last = bounds;
+        settled
+    });
+}
+
 fn right_click(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, id: impl Into<ElementId>) {
     cx.update_window(handle, |_, window, cx| window.right_click(id, cx))
         .expect("window is open");
@@ -144,6 +162,12 @@ fn e2e_sidebar() {
             && window.try_find("link-banner").is_none()
             && window.try_find("sidebar-new-chat").is_some()
     });
+    wait_settled(
+        &mut cx,
+        handle,
+        "the chat list settles",
+        "sidebar-chats-reveal-default",
+    );
 
     let bot_chat_id = cx
         .update_window(handle, |_, window, _| find_bot_chat_id(window))
@@ -162,6 +186,9 @@ fn e2e_sidebar() {
         window.press("escape", cx);
     })
     .expect("window open");
+    wait_until(&mut cx, handle, "the menu closes", |window| {
+        window.try_find("context-menu").is_none()
+    });
 
     click(&mut cx, handle, "sidebar-new-chat");
     let mut side_sid = String::new();
@@ -229,22 +256,6 @@ fn e2e_sidebar() {
         window.try_find(unread_id.clone()).is_some()
     });
 
-    cx.update_window(handle, |_, window, cx| {
-        window.click("sidebar-search-input", cx);
-        window.input("hello", cx);
-    })
-    .expect("window open");
-    let hit_id = SharedString::from(format!("search-hit-{side_sid}"));
-    wait_until(&mut cx, handle, "search messages results", |window| {
-        window.try_find("sidebar-message-results").is_some()
-            && window.try_find(hit_id.clone()).is_some()
-    });
-    cx.update_window(handle, |_, window, cx| window.press("escape", cx))
-        .expect("window open");
-    wait_until(&mut cx, handle, "search cleared", |window| {
-        window.try_find("sidebar-message-results").is_none()
-    });
-
     right_click(&mut cx, handle, side_row_id.clone());
     wait_until(&mut cx, handle, "delete option", |window| {
         window.try_find("ctx-chat-delete").is_some()
@@ -260,18 +271,21 @@ fn e2e_sidebar() {
 
     right_click(&mut cx, handle, "roster-row-default");
     wait_until(&mut cx, handle, "bot context menu", |window| {
-        window.try_find("ctx-bot-pin").is_some() && window.try_find("ctx-bot-edit-avatar").is_some()
+        window.try_find("ctx-bot-pin").is_some() && window.try_find("ctx-bot-rename").is_some()
     });
     click(&mut cx, handle, "ctx-bot-pin");
     wait_until(&mut cx, handle, "default bot pinned", |window| {
         window.try_find("sidebar-pinned").is_some()
     });
 
-    right_click(&mut cx, handle, "roster-row-default");
-    wait_until(&mut cx, handle, "edit avatar menu item", |window| {
-        window.try_find("ctx-bot-edit-avatar").is_some()
-    });
-    click(&mut cx, handle, "ctx-bot-edit-avatar");
+    click(&mut cx, handle, "chat-header-identity");
+    wait_settled(
+        &mut cx,
+        handle,
+        "the details avatar settles",
+        "inspector-avatar",
+    );
+    click(&mut cx, handle, "inspector-avatar");
     wait_until(&mut cx, handle, "avatar editor dialog", |window| {
         window.try_find("avatar-editor").is_some()
     });

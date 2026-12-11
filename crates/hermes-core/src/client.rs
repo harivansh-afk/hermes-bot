@@ -1300,7 +1300,7 @@ impl Client {
         };
         for bot in &mut self.bots {
             if let Some(chat) = bot.chats.iter_mut().find(|chat| chat.id == sid) {
-                chat.title.clone_from(&titled.title);
+                chat.derived_title(&titled.title);
             }
         }
     }
@@ -1566,6 +1566,7 @@ impl Client {
         }
         if let Some(chat) = self.chat_mut(profile, session_id) {
             chat.title.clone_from(&title);
+            chat.titled_by_user = true;
         }
         self.mutate_chat(
             profile,
@@ -2430,7 +2431,7 @@ fn apply_session_info_meta(chat: &mut BotChat, info: &hermes_proto::SessionInfo)
         chat.revision = rev;
     }
     if let Some(title) = info.title.as_ref().filter(|t| !t.is_empty()) {
-        chat.title.clone_from(title);
+        chat.derived_title(title);
     }
     if let Some(model) = info.model.as_ref().filter(|m| !m.is_empty()) {
         chat.model.clone_from(model);

@@ -3,16 +3,9 @@ use std::rc::Rc;
 use async_channel::Sender;
 use hermes_core::{Client, Creation, Input, Link};
 use hermes_net::HttpClient;
-use hermes_ui::{BotLook, BotWindow, MessageSearchHit, SidebarActions};
+use hermes_ui::{BotLook, BotWindow, SidebarActions};
 
 use crate::wire_details::HttpRequest;
-
-const SEARCH_LIMIT: u32 = 10;
-
-pub(crate) enum SidebarEvent {
-    Search(String),
-    PendingLook(BotLook),
-}
 
 #[derive(Default)]
 pub(crate) struct SidebarWiring {
@@ -58,39 +51,24 @@ impl SidebarWiring {
         }
     }
 
-    pub(crate) fn handle_event(
-        &mut self,
-        event: SidebarEvent,
-        client: &Client,
-        requests: &Sender<HttpRequest>,
-    ) {
-        match event {
-            SidebarEvent::PendingLook(look) => {
-                self.pending_look = Some(look);
-            }
-            SidebarEvent::Search(query) => {
-                let _ = requests.try_send(HttpRequest::SearchMessages {
-                    profiles: search_profiles(client),
-                    query,
-                });
-            }
-        }
+    pub(crate) fn set_pending_look(&mut self, look: BotLook) {
+        self.pending_look = Some(look);
     }
 }
 
 pub(crate) fn wire(
     view: &mut BotWindow,
     ask: &Sender<Input>,
-    events: &Sender<SidebarEvent>,
+    looks: &Sender<BotLook>,
     requests: &Sender<HttpRequest>,
 ) {
     let create_ask = ask.clone();
-    let create_events = events.clone();
-    view.set_on_create_with_look(Rc::new(move |name, description, look, _, _| {
-        let _ = create_events.try_send(SidebarEvent::PendingLook(look));
+    let create_looks = looks.clone();
+    view.set_on_create(Rc::new(move |name, look, _, _| {
+        let _ = create_looks.try_send(look);
         let _ = create_ask.try_send(Input::Create {
             name: name.to_owned(),
-            description: description.to_owned(),
+            description: String::new(),
         });
     }));
 
@@ -229,64 +207,11 @@ pub(crate) fn wire(
                 });
             }
         })),
-        on_message_search: Some(Rc::new({
-            let events = events.clone();
-            move |query, _, _| {
-                let _ = events.try_send(SidebarEvent::Search(query.to_owned()));
-            }
-        })),
     });
-}
-
-fn search_profiles(client: &Client) -> Vec<String> {
-    let mut profiles = Vec::new();
-    if let Some(selected) = client.selected() {
-        profiles.push(selected.to_owned());
-    }
-    for bot in client.bots() {
-        if !bot.hidden && !profiles.contains(&bot.profile) {
-            profiles.push(bot.profile);
-        }
-    }
-    profiles
 }
 
 pub(crate) async fn delete_profile(http: &HttpClient, profile: &str, ask: &Sender<Input>) {
     if http.delete_profile(profile).await.is_ok() {
         let _ = ask.send(Input::RefreshProfiles).await;
     }
-}
-
-pub(crate) async fn search_messages(
-    http: &HttpClient,
-    profiles: Vec<String>,
-    query: &str,
-) -> Vec<MessageSearchHit> {
-    let mut hits = Vec::new();
-    for profile in profiles {
-        let Ok(reply) = http.session_search(&profile, query, SEARCH_LIMIT).await else {
-            continue;
-        };
-        for item in reply.results {
-            if matches!(
-                item.source.as_deref(),
-                Some("cron" | "kanban" | "worker" | "subagent")
-            ) {
-                continue;
-            }
-            if hits
-                .iter()
-                .any(|existing: &MessageSearchHit| existing.session_id == item.session_id)
-            {
-                continue;
-            }
-            hits.push(MessageSearchHit {
-                profile: item.profile.unwrap_or_else(|| profile.clone()),
-                session_id: item.session_id,
-                title: item.title.unwrap_or_default(),
-                snippet: item.snippet,
-            });
-        }
-    }
-    hits
 }
