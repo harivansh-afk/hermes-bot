@@ -19,6 +19,13 @@
     "owns": "shape outlines, colours and pose(state, seed, t)",
     "deps": []
   },
+  "hermes-blocks": {
+    "owns": "message text to transcript blocks, links, chrome, dates and collapse rules",
+    "deps": [
+      "markdown",
+      "url"
+    ]
+  },
   "hermes-net": {
     "owns": "the WebSocket pump",
     "deps": [

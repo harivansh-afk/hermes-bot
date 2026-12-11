@@ -3342,6 +3342,14 @@ name = "hermes-avatar"
 version = "0.1.0"
 
 [[package]]
+name = "hermes-blocks"
+version = "0.1.0"
+dependencies = [
+ "markdown",
+ "url",
+]
+
+[[package]]
 name = "hermes-bot"
 version = "0.1.0"
 dependencies = [

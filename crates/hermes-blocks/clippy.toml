@@ -1,0 +1,16 @@
+cognitive-complexity-threshold = 15
+disallowed-methods = [
+  { path = "std::time::Instant::now", reason = "time arrives as input" },
+  { path = "std::time::SystemTime::now", reason = "time arrives as input" },
+  { path = "std::thread::spawn", reason = "this crate is single-threaded and pure" },
+  { path = "std::env::var", reason = "this crate reads no environment" },
+  { path = "std::fs::read", reason = "this crate performs no I/O" },
+  { path = "std::fs::read_to_string", reason = "this crate performs no I/O" },
+  { path = "std::fs::write", reason = "this crate performs no I/O" },
+]
+disallowed-types = [
+  { path = "std::fs::File", reason = "this crate performs no I/O" },
+  { path = "std::net::TcpStream", reason = "this crate performs no I/O" },
+  { path = "std::net::UdpSocket", reason = "this crate performs no I/O" },
+  { path = "std::process::Command", reason = "this crate performs no I/O" },
+]
