@@ -6914,6 +6914,9 @@ fn assert_settings_modal_tabs_and_theme(cx: &mut HeadlessAppContext) {
         assert_eq!(theme.size.height, px(32.0));
         assert_eq!(theme.right(), px(922.0));
         assert_eq!(accent.top() - theme.top(), px(60.0));
+        assert!(window.try_find("settings-panel-general").is_some());
+    });
+    drive(cx, handle, |window, _| {
         let send = window.find("settings-send").bounds();
         assert_eq!(send.size, size(px(40.0), px(24.0)));
         assert_eq!(send.right(), px(922.0));
@@ -6925,7 +6928,6 @@ fn assert_settings_modal_tabs_and_theme(cx: &mut HeadlessAppContext) {
         assert_eq!(cmd.size, size(px(20.0), px(20.0)));
         assert_eq!(enter.left() - cmd.right(), px(4.0));
         assert_eq!(cmd.center().y, send.center().y);
-        assert!(window.try_find("settings-panel-general").is_some());
     });
     assert_icon_centred(cx, handle, "settings-close");
     save(
