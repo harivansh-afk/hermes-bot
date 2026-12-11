@@ -10,6 +10,7 @@ use hermes_core::ModelChoice;
 use crate::form::field_editor_style;
 use crate::icon::{Icon, icon};
 use crate::sidebar::ClickHandler;
+use crate::surface::PopoverSurface as _;
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
@@ -237,10 +238,7 @@ impl Render for ModelMenu {
             .max_h(px(tokens::MODEL_MENU_MAX_HEIGHT))
             .p(px(tokens::MENU_PAD))
             .rounded(px(tokens::RADIUS_OVERLAY))
-            .bg(rgb(palette.bg_elevated))
-            .border(px(tokens::BORDER_HAIRLINE))
-            .border_color(rgba(palette.border_secondary))
-            .shadow(tokens::popover_shadows(palette))
+            .popover_surface(palette)
             .flex()
             .flex_col()
             .gap(px(tokens::MENU_GAP))

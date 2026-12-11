@@ -20,6 +20,7 @@ use crate::model_menu::{ModelMenu, PickModelHandler};
 use crate::motion::{RoundButton, round_button};
 use crate::settings::BusySend;
 use crate::sidebar::ClickHandler;
+use crate::surface::PopoverSurface as _;
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, BotAccent, Palette};
 
@@ -733,7 +734,7 @@ impl Composer {
         };
         div()
             .when_some(attach_popup, |d, popup| {
-                d.child(above(div()).left_0().child(popup))
+                d.child(above(div()).left(px(-tokens::BORDER_CONTROL)).child(popup))
             })
             .when_some(self.model_menu.clone(), |d, menu| {
                 d.child(above(div()).right_0().child(menu))
@@ -1116,12 +1117,9 @@ fn attach_menu(can_attach: bool, palette: Palette, entity: Entity<Composer>) -> 
         .role(Role::Menu)
         .aria_label("Attach")
         .w(px(tokens::COMPOSER_MENU_WIDTH))
-        .p(px(tokens::MENU_PAD - tokens::BORDER_HAIRLINE))
+        .p(px(tokens::MENU_PAD))
         .rounded(px(tokens::RADIUS_OVERLAY))
-        .bg(rgb(palette.bg_elevated))
-        .border(px(tokens::BORDER_HAIRLINE))
-        .border_color(rgba(palette.border_secondary))
-        .shadow(tokens::popover_shadows(palette))
+        .popover_surface(palette)
         .flex()
         .flex_col()
         .gap(px(2.0))
@@ -1388,10 +1386,7 @@ fn slash_menu(
         .overflow_y_scroll()
         .p(px(tokens::MENU_PAD))
         .rounded(px(tokens::RADIUS_OVERLAY))
-        .bg(rgb(palette.bg_elevated))
-        .border(px(tokens::BORDER_HAIRLINE))
-        .border_color(rgba(palette.border_secondary))
-        .shadow(tokens::popover_shadows(palette))
+        .popover_surface(palette)
         .flex()
         .flex_col()
         .gap(px(2.0))

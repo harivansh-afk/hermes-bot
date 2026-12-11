@@ -565,8 +565,8 @@ pub const COMPOSER_TEXT_PAD_X: f32 = 12.0;
 pub const COMPOSER_TEXT_ROW_GAP: f32 = 2.0;
 pub const COMPOSER_BUTTON_SIZE: f32 = 28.0;
 pub const COMPOSER_PLUS_SIZE: f32 = 12.0;
-pub const COMPOSER_MENU_WIDTH: f32 = 200.0;
-pub const COMPOSER_MENU_OFFSET: f32 = 4.0;
+pub const COMPOSER_MENU_WIDTH: f32 = 202.0;
+pub const COMPOSER_MENU_OFFSET: f32 = 3.0;
 pub const COMPOSER_SEND_ICON_SIZE: f32 = 16.0;
 pub const COMPOSER_STOP_ICON_SIZE: f32 = 10.0;
 pub const COMPOSER_STOP_ICON_RADIUS: f32 = 2.0;
@@ -805,13 +805,6 @@ pub fn composer_shadows(palette: Palette) -> Vec<BoxShadow> {
 
 pub fn popover_shadows(palette: Palette) -> Vec<BoxShadow> {
     vec![
-        BoxShadow {
-            color: rgba(palette.shadow_ring).into(),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(1.0),
-            inset: false,
-        },
         BoxShadow {
             color: rgba(palette.shadow_popover_key).into(),
             offset: point(px(0.0), px(4.0)),
@@ -1085,6 +1078,7 @@ pub const DRAG_GHOST_PAD_TOP: f32 = 6.0;
 pub const DRAG_SOURCE_OPACITY: f32 = 0.35;
 pub const HIDDEN_DROP_HEIGHT: f32 = 30.0;
 pub const HIDDEN_DROP_GAP: f32 = 10.0;
+pub const DURATION_DRAG_SLIDE: Duration = Duration::from_millis(220);
 pub const SECTION_CHEVRON_SIZE: f32 = 12.0;
 pub const SECTION_HEADER_GAP: f32 = 4.0;
 

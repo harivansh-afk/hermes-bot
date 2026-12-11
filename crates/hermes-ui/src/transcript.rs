@@ -31,6 +31,7 @@ use crate::blocks::{
 use crate::icon::{Icon, icon};
 use crate::motion::{RoundButton, round_button};
 use crate::steps;
+use crate::surface::PopoverSurface as _;
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, BotAccent, Palette};
 
@@ -1431,10 +1432,7 @@ impl Transcript {
             .role(Role::Toolbar)
             .aria_label("Quick reactions")
             .rounded_full()
-            .bg(rgb(palette.bg_elevated))
-            .border(px(tokens::BORDER_HAIRLINE))
-            .border_color(rgba(palette.border_secondary))
-            .shadow(tokens::popover_shadows(palette))
+            .popover_surface(palette)
             .px(px(6.0))
             .py(px(4.0))
             .flex()
@@ -1545,10 +1543,7 @@ impl Transcript {
                     .top(px(rel_y))
                     .w(px(tokens::CTX_MENU_WIDTH))
                     .rounded(px(tokens::RADIUS_OVERLAY))
-                    .bg(rgb(palette.bg_elevated))
-                    .border(px(tokens::BORDER_HAIRLINE))
-                    .border_color(rgba(palette.border_secondary))
-                    .shadow(tokens::popover_shadows(palette))
+                    .popover_surface(palette)
                     .p(px(tokens::MENU_PAD))
                     .flex()
                     .flex_col()

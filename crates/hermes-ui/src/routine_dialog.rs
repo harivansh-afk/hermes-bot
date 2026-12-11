@@ -208,8 +208,6 @@ impl Render for RoutineDialog {
                     .p(px(tokens::ROUTINE_DIALOG_PAD))
                     .rounded(px(tokens::RADIUS_OVERLAY))
                     .bg(rgb(palette.bg_elevated))
-                    .border(px(tokens::BORDER_HAIRLINE))
-                    .border_color(rgba(palette.border_secondary))
                     .shadow(tokens::modal_shadows(palette))
                     .flex()
                     .flex_col()
