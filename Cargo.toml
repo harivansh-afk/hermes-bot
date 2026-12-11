@@ -42,3 +42,6 @@ unreachable_pub = "warn"
 [workspace.lints.clippy]
 dbg_macro = "deny"
 cognitive_complexity = "deny"
+
+[profile.dev.package."*"]
+opt-level = 2
