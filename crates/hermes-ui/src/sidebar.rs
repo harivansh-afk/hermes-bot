@@ -378,6 +378,32 @@ fn chat_matches_query(chat: &ChatSummary, query: &str) -> bool {
     title.to_lowercase().contains(query) || chat.preview.to_lowercase().contains(query)
 }
 
+pub(crate) fn roster_order<'a>(
+    bots: impl IntoIterator<Item = &'a BotSummary>,
+) -> (Vec<&'a BotSummary>, Vec<&'a BotSummary>) {
+    let (mut pinned, mut unpinned): (Vec<&BotSummary>, Vec<&BotSummary>) =
+        bots.into_iter().partition(|bot| bot.pinned);
+    pinned.sort_by(|a, b| {
+        a.pin_order
+            .unwrap_or(u64::MAX)
+            .cmp(&b.pin_order.unwrap_or(u64::MAX))
+            .then_with(|| a.profile.cmp(&b.profile))
+    });
+    let mut sections: Vec<&str> = Vec::new();
+    for section in unpinned.iter().filter_map(|bot| bot.section.as_deref()) {
+        if !sections.contains(&section) {
+            sections.push(section);
+        }
+    }
+    unpinned.sort_by_key(|bot| {
+        bot.section
+            .as_deref()
+            .and_then(|section| sections.iter().position(|s| *s == section))
+            .unwrap_or(sections.len())
+    });
+    (pinned, unpinned)
+}
+
 pub(crate) fn sidebar(
     mut props: Sidebar<'_>,
     window: &mut Window,
@@ -407,14 +433,7 @@ pub(crate) fn sidebar(
         .cloned()
         .collect();
 
-    let mut pinned: Vec<&BotSummary> = visible_bots.iter().filter(|bot| bot.pinned).collect();
-    pinned.sort_by(|a, b| {
-        a.pin_order
-            .unwrap_or(u64::MAX)
-            .cmp(&b.pin_order.unwrap_or(u64::MAX))
-            .then_with(|| a.profile.cmp(&b.profile))
-    });
-    let unpinned: Vec<&BotSummary> = visible_bots.iter().filter(|bot| !bot.pinned).collect();
+    let (pinned, unpinned) = roster_order(&visible_bots);
     let no_matches = visible_bots.is_empty() && props.message_hits.is_empty() && !query.is_empty();
 
     let header = sidebar_header(
@@ -1348,7 +1367,7 @@ fn message_search_group(
                     .items_center()
                     .gap(px(6.0))
                     .child(icon(
-                        Icon::Message,
+                        Icon::Chat,
                         tokens::SECTION_CHEVRON_SIZE,
                         tokens::SECTION_CHEVRON_SIZE,
                         rgba(palette.icon_tertiary),

@@ -45,10 +45,9 @@ pub(crate) enum Icon {
     Pin,
     PinOff,
     Folder,
-    Message,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 42] = [
+const ICONS: [(Icon, &str, &[u8]); 41] = [
     (
         Icon::Plus,
         "icons/plus.svg",
@@ -253,11 +252,6 @@ const ICONS: [(Icon, &str, &[u8]); 42] = [
         Icon::Folder,
         "icons/folder.svg",
         include_bytes!("../assets/icons/folder.svg"),
-    ),
-    (
-        Icon::Message,
-        "icons/message.svg",
-        include_bytes!("../assets/icons/message.svg"),
     ),
 ];
 

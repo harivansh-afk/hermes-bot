@@ -11,10 +11,11 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use hermes_avatar::{Color, Identity, Look, Shape, still};
+use hermes_avatar::{Identity, still};
 use hermes_core::{BotSummary, ChatSummary};
 
 use crate::avatar::Avatar;
+use crate::avatar_editor::bot_identity;
 use crate::form::field_editor_style;
 use crate::icon::{Icon, icon};
 use crate::settings::ThemeMode;
@@ -743,14 +744,6 @@ fn emphasised_label(text: &str, ranges: &[Range<usize>], palette: Palette) -> St
     };
     let runs = ranges.iter().cloned().map(|range| (range, style));
     StyledText::new(text.to_owned()).with_highlights(runs)
-}
-
-fn bot_identity(bot: &BotSummary) -> Identity {
-    let base = Identity::from_name(&bot.profile);
-    match (Shape::parse(&bot.look_shape), Color::parse(&bot.look_color)) {
-        (Some(shape), Some(color)) => Identity::from_look(Look { shape, color }, base.seed),
-        _ => base,
-    }
 }
 
 fn match_bots(bots: &[BotSummary], query: &str) -> Vec<ResolvedEntry> {

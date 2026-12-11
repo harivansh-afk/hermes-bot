@@ -10,7 +10,7 @@ use gpui_kit::{
     test::{TestQueryExt as _, TestWindowExt as _},
     *,
 };
-use hermes_avatar::{Color, Identity, Shape, State, pose, still};
+use hermes_avatar::{Color, Identity, Look, Shape, State, pose, still};
 use hermes_core::{
     Activity, ActivityLine, Attachment, Attention, BotSummary, ChatSummary, Creation, Link,
     McpServer, McpStatus, ModelChoice, Plugin, ReactionTarget, Routine, RoutineState, Row, Session,
@@ -942,7 +942,7 @@ fn assert_bubbles_tint_emoji_and_grouping(cx: &mut HeadlessAppContext) {
     ]))
     .unwrap();
     let bots = five_bots();
-    let bot_color = Identity::from_name("kenny").color;
+    let bot_color = Look::from_id("kenny").color;
     let (handle, view) = open_window_sync(
         cx,
         tokens::WINDOW_WIDTH,
@@ -2958,7 +2958,7 @@ fn assert_chrome_dates_unread_system_and_grouped_corners(cx: &mut HeadlessAppCon
             (users[1].bounds(), users[2].bounds())
         })
         .unwrap();
-    let bot_color = Identity::from_name("kenny").color;
+    let bot_color = Look::from_id("kenny").color;
     let accent = tokens::bot_accent(bot_color, Appearance::Light);
     let tight_corner_px = sample_pixel(
         cx,
@@ -3129,10 +3129,6 @@ fn assert_details_sections_and_routine_dialog(cx: &mut HeadlessAppContext) {
                     cx,
                 );
                 let e = events.clone();
-                view.set_on_edit_avatar(Rc::new(move |p, _, _| {
-                    e.borrow_mut().push(format!("avatar:{p}"));
-                }));
-                let e = events.clone();
                 view.set_sidebar_actions(SidebarActions {
                     on_rename_bot: Some(Rc::new(move |p, name, _, _| {
                         e.borrow_mut().push(format!("rename:{p}:{name}"));
@@ -3280,12 +3276,18 @@ fn assert_details_sections_and_routine_dialog(cx: &mut HeadlessAppContext) {
         assert!(window.try_find("step-list").is_some());
 
         window.click("inspector-avatar", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("avatar-editor").is_some());
+        window.click("avatar-editor-cancel", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("avatar-editor").is_none());
         window.click(("inspector-routine-switch", 0usize), cx);
         window.click(("inspector-routine-switch", 1usize), cx);
         window.click(("inspector-agent-skill", 0usize), cx);
         window.click("inspector-other-skills-toggle", cx);
     });
-    assert!(events.borrow().iter().any(|e| e == "avatar:kenny"));
     assert!(events.borrow().iter().any(|e| e == "pause:job-1"));
     assert!(events.borrow().iter().any(|e| e == "resume:job-2"));
     assert!(

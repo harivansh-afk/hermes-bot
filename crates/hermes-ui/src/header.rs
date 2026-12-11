@@ -7,8 +7,8 @@ use hermes_avatar::pose;
 use hermes_core::BotSummary;
 
 use crate::avatar::Avatar;
+use crate::avatar_editor::bot_identity;
 use crate::icon::{Icon, icon};
-use crate::inspector::bot_identity;
 use crate::motion::{RoundButton, round_button};
 use crate::sidebar::{ClickHandler, activity_to_avatar_state, elevated_round_button};
 use crate::tokens::{self, Appearance, Palette};

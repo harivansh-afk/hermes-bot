@@ -7,10 +7,11 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use hermes_avatar::{Color, Identity, Look, Shape, pose};
+use hermes_avatar::pose;
 use hermes_core::{BotSummary, McpServer, McpStatus, Routine, RoutineState, Row, RowBody, Step};
 
 use crate::avatar::Avatar;
+use crate::avatar_editor::bot_identity;
 use crate::icon::{Icon, icon};
 use crate::routine_dialog::RoutineActionHandler;
 use crate::sidebar::{ClickHandler, DragStartHandler, activity_to_avatar_state};
@@ -193,13 +194,6 @@ pub(crate) fn inspector(
                 .child(resizer),
         )
         .into_any_element()
-}
-
-pub(crate) fn bot_identity(bot: &BotSummary) -> Identity {
-    let fallback = Identity::from_name(&bot.profile);
-    let shape = Shape::parse(&bot.look_shape).unwrap_or(fallback.shape);
-    let color = Color::parse(&bot.look_color).unwrap_or(fallback.color);
-    Identity::from_look(Look { shape, color }, fallback.seed)
 }
 
 fn resize_handle(on_resize_start: DragStartHandler, on_resize_reset: ClickHandler) -> AnyElement {

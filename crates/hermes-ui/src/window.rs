@@ -18,7 +18,7 @@ use hermes_core::{
 };
 
 use crate::avatar::Avatar;
-use crate::avatar_editor::{AvatarEditor, bot_look};
+use crate::avatar_editor::{AvatarEditor, bot_identity, bot_look};
 use crate::blocks::{OpenFileHandler, OpenUrlHandler};
 use crate::cards::AnswerBatchHandler;
 use crate::composer::{
@@ -33,7 +33,7 @@ use crate::context_menu::{
 use crate::form::field_editor_style;
 use crate::header::{ChatHeader, chat_header, page_header, panel_header};
 use crate::inspector::{
-    DetailsCallbacks, DetailsPanel, DetailsTab, SkillItem, StringHandler, bot_identity, inspector,
+    DetailsCallbacks, DetailsPanel, DetailsTab, SkillItem, StringHandler, inspector,
 };
 use crate::model_menu::PickModelHandler;
 use crate::motion::WindowPrefs;
@@ -55,7 +55,7 @@ use crate::shortcuts::{
 use crate::sidebar::{
     ClickHandler, DraggedBot, DropTarget, FooterRow, InlineRename, InlineRenameTarget,
     MessageSearchHit, RailPopoverSpec, SelectBotHandler, Sidebar, SidebarActions, SidebarAvatars,
-    activity_to_avatar_state, rail_chats_popover, sidebar,
+    activity_to_avatar_state, rail_chats_popover, roster_order, sidebar,
 };
 use crate::tokens::{self, Appearance, Palette};
 use crate::transcript::{AnswerHandler, ReactHandler, ReplyHandler, Transcript};
@@ -162,7 +162,6 @@ pub struct BotWindow {
     on_run_routine: Option<RoutineActionHandler>,
     on_load_routine_runs: Option<RoutineActionHandler>,
     on_load_skill_content: Option<StringHandler>,
-    on_edit_avatar: Option<StringHandler>,
     on_open_file: Option<StringHandler>,
     on_drafts: Option<DraftsHandler>,
     on_drop_paths: Option<PathsHandler>,
@@ -320,7 +319,6 @@ impl BotWindow {
             on_run_routine: None,
             on_load_routine_runs: None,
             on_load_skill_content: None,
-            on_edit_avatar: None,
             on_open_file: None,
             on_drafts: None,
             on_drop_paths: None,
@@ -457,10 +455,6 @@ impl BotWindow {
 
     pub fn set_on_toggle_details(&mut self, handler: ClickHandler) {
         self.on_toggle_details = Some(handler);
-    }
-
-    pub fn set_on_edit_avatar(&mut self, handler: StringHandler) {
-        self.on_edit_avatar = Some(handler);
     }
 
     pub fn set_on_reconnect(&mut self, handler: ClickHandler) {
@@ -702,14 +696,6 @@ impl BotWindow {
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(profile) = self.selected.clone()
             && let Some(handler) = self.sidebar_actions.on_create_chat.clone()
-        {
-            handler(&profile, window, cx);
-        }
-    }
-
-    pub fn edit_avatar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(profile) = self.selected.clone()
-            && let Some(handler) = self.on_edit_avatar.clone()
         {
             handler(&profile, window, cx);
         }
@@ -1507,10 +1493,12 @@ impl BotWindow {
                     });
                 }
             }),
-            on_edit_avatar: self
-                .on_edit_avatar
-                .clone()
-                .unwrap_or_else(|| Rc::new(|_, _, _| {})),
+            on_edit_avatar: Rc::new({
+                let entity = entity.clone();
+                move |profile, window, cx| {
+                    entity.update(cx, |this, cx| this.open_avatar_editor(profile, window, cx));
+                }
+            }),
             on_start_rename: Self::handler(cx, |this, window, cx| {
                 this.start_rename_bot(window, cx);
             }),
@@ -1764,7 +1752,7 @@ impl BotWindow {
 
         let body = match active_bot.as_ref() {
             Some(bot) if self.transcript.read(cx).is_empty() => {
-                chat_empty(bot, self.avatar_t, palette).into_any_element()
+                chat_empty(bot, self.avatar_t, self.appearance, palette).into_any_element()
             }
             Some(_) => self.transcript.clone().into_any_element(),
             None => no_bot(self.link, &self.server, palette).into_any_element(),
@@ -2399,17 +2387,9 @@ impl BotWindow {
                 }
             }
             DropTarget::PinAt(target_index) => {
-                let mut order: Vec<String> = {
-                    let mut pinned: Vec<&BotSummary> =
-                        self.bots.iter().filter(|b| !b.hidden && b.pinned).collect();
-                    pinned.sort_by(|a, b| {
-                        a.pin_order
-                            .unwrap_or(u64::MAX)
-                            .cmp(&b.pin_order.unwrap_or(u64::MAX))
-                            .then_with(|| a.profile.cmp(&b.profile))
-                    });
-                    pinned.into_iter().map(|b| b.profile.clone()).collect()
-                };
+                let (pinned, _) = roster_order(self.bots.iter().filter(|b| !b.hidden));
+                let mut order: Vec<String> =
+                    pinned.into_iter().map(|b| b.profile.clone()).collect();
                 order.retain(|p| p != &drag.profile);
                 let idx = target_index.min(order.len());
                 order.insert(idx, drag.profile);
@@ -2798,15 +2778,12 @@ fn bind_keys_once(cx: &mut App) {
 }
 
 fn ordered_visible_profiles(bots: &[BotSummary]) -> Vec<String> {
-    let visible = bots.iter().filter(|bot| !bot.hidden);
-    let pinned = visible
-        .clone()
-        .filter(|bot| bot.pinned)
-        .map(|bot| bot.profile.clone());
-    let unpinned = visible
-        .filter(|bot| !bot.pinned)
-        .map(|bot| bot.profile.clone());
-    pinned.chain(unpinned).collect()
+    let (pinned, unpinned) = roster_order(bots.iter().filter(|bot| !bot.hidden));
+    pinned
+        .into_iter()
+        .chain(unpinned)
+        .map(|bot| bot.profile.clone())
+        .collect()
 }
 
 fn section_slug(name: &str) -> String {
@@ -2871,9 +2848,14 @@ fn composer_placeholder(bots: &[BotSummary], selected: Option<&str>) -> String {
     }
 }
 
-fn chat_empty(bot: &BotSummary, avatar_t: f32, palette: Palette) -> impl IntoElement {
+fn chat_empty(
+    bot: &BotSummary,
+    avatar_t: f32,
+    appearance: Appearance,
+    palette: Palette,
+) -> impl IntoElement {
     let avatar_pose = pose(
-        Identity::from_name(&bot.profile),
+        bot_identity(bot),
         activity_to_avatar_state(&bot.activity),
         avatar_t,
     );
@@ -2897,7 +2879,11 @@ fn chat_empty(bot: &BotSummary, avatar_t: f32, palette: Palette) -> impl IntoEle
                 .w(px(tokens::EMPTY_AVATAR_SIZE))
                 .h(px(tokens::EMPTY_AVATAR_SIZE))
                 .flex_shrink_0()
-                .child(Avatar::new(avatar_pose, px(tokens::EMPTY_AVATAR_SIZE))),
+                .child(Avatar::themed(
+                    avatar_pose,
+                    px(tokens::EMPTY_AVATAR_SIZE),
+                    appearance,
+                )),
         )
         .child(
             div()
