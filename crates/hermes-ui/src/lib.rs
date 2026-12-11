@@ -1,5 +1,6 @@
 mod avatar;
 mod blocks;
+mod cards;
 mod composer;
 mod connect;
 mod form;
@@ -24,6 +25,7 @@ use gpui_kit::*;
 
 pub use avatar::Avatar;
 pub use blocks::{OpenFileHandler, OpenUrlHandler};
+pub use cards::AnswerBatchHandler;
 pub use composer::{
     Composer, DetachHandler, DraftChangeHandler, InterruptHandler, PasteImageHandler, PathsHandler,
     SendAttachmentsHandler, SendHandler,

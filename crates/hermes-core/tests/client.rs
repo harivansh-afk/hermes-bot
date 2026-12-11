@@ -1549,3 +1549,111 @@ fn mcp_servers_and_commands_catalog_load_from_recorded_fixture() {
             .any(|c| c.name == "/arxiv" && c.category == "Skills")
     );
 }
+
+#[test]
+fn approval_records_choice_batch_skip_cancels_and_masked_never_leaks_to_rows_or_cache() {
+    let approval = Recording::new(APPROVAL);
+    let mut client = open_chat(&approval);
+    let _ = client.step(Input::Send("run risky cleanup".to_owned()), NOW);
+    let request = approval
+        .events()
+        .into_iter()
+        .take_while(|env| !matches!(env.event, Event::ApprovalSettled(_)))
+        .collect::<Vec<_>>();
+    feed(&mut client, &request);
+    let prompt_id = client
+        .rows()
+        .iter()
+        .find_map(|row| match &row.body {
+            RowBody::Ask { prompt_id, .. } => Some(prompt_id.clone()),
+            _ => None,
+        })
+        .expect("approval row present");
+    let reply = one(client.step(
+        Input::Answer {
+            prompt_id: prompt_id.clone(),
+            choice: "session".to_owned(),
+        },
+        NOW,
+    ));
+    assert_eq!(reply.call.method(), "approval.respond");
+    feed(&mut client, &approval.events());
+    let recorded = client.rows().iter().find_map(|row| match &row.body {
+        RowBody::Ask {
+            prompt_id: id,
+            settled: true,
+            answer,
+            ..
+        } if id == &prompt_id => answer.clone(),
+        _ => None,
+    });
+    assert_eq!(recorded.as_deref(), Some("session"));
+
+    let batch = Recording::new(CLARIFY_BATCH);
+    let (mut bclient, _) = open_side_chat(&batch);
+    let (srq_id, srq_params) = server_request_from(&batch, "clarify");
+    bclient.step(
+        Input::ServerRequest {
+            id: srq_id.clone(),
+            method: "clarify".to_owned(),
+            params: srq_params,
+        },
+        NOW,
+    );
+    bclient.step(
+        Input::AnswerBatch {
+            prompt_id: srq_id.clone(),
+            answers: BTreeMap::new(),
+        },
+        NOW,
+    );
+    let replies = bclient.take_server_replies();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        replies[0].outcome.as_ref().expect("cancel reply")["outcome"],
+        json!("cancelled")
+    );
+
+    let masked = Recording::new(MASKED_PROMPTS);
+    let (mut mclient, _) = open_side_chat(&masked);
+    let (secret_id, secret_params) = server_request_from(&masked, "secret");
+    mclient.step(
+        Input::ServerRequest {
+            id: secret_id.clone(),
+            method: "secret".to_owned(),
+            params: secret_params,
+        },
+        NOW,
+    );
+    let secret_value = "never-persist-secret-xyz-999";
+    mclient.step(
+        Input::Answer {
+            prompt_id: secret_id,
+            choice: secret_value.to_owned(),
+        },
+        NOW,
+    );
+    let secret_replies = mclient.take_server_replies();
+    assert_eq!(secret_replies.len(), 1);
+    assert_eq!(
+        secret_replies[0].outcome.as_ref().expect("secret reply")["value"],
+        json!(secret_value)
+    );
+    let rows_debug = format!("{:?}", mclient.rows());
+    assert!(
+        !rows_debug.contains(secret_value),
+        "masked value leaked into row Debug output"
+    );
+    let rows_json = serde_json::to_string(&mclient.rows()).expect("rows serialize");
+    assert!(
+        !rows_json.contains(secret_value),
+        "masked value leaked into serialized rows"
+    );
+    if let Some(saved) = mclient.saved_chat("default") {
+        let saved_json = serde_json::to_string(&saved).expect("saved rows serialize");
+        assert!(
+            !saved_json.contains(secret_value),
+            "masked value leaked into saved_chat"
+        );
+    }
+}

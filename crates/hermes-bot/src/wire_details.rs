@@ -141,7 +141,6 @@ fn wire_composer(
             let _ = send.try_send(Input::SendWithAttachments {
                 text,
                 attachments: Vec::new(),
-                clarify_batch: false,
             });
         }),
         cx,

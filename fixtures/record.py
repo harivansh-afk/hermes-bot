@@ -713,6 +713,30 @@ SCENARIOS = {
         },
         seed_on_serve=True,
     ),
+    "cards_checklist": Scenario(
+        provider=[
+            ToolCall(
+                "todo_list",
+                {
+                    "todos": [
+                        {"id": "1", "content": "Inspect workspace", "status": "completed"},
+                        {"id": "2", "content": "Run checks", "status": "in_progress"},
+                    ]
+                },
+            ),
+            ToolCall(
+                "todo_list",
+                {
+                    "todos": [
+                        {"id": "1", "content": "Inspect workspace", "status": "completed"},
+                        {"id": "2", "content": "Run checks", "status": "completed"},
+                    ]
+                },
+            ),
+            Text("All checklist tasks finished."),
+        ],
+        steps=DEFAULT_STEPS,
+    ),
 }
 
 

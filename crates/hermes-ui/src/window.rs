@@ -19,6 +19,7 @@ use hermes_core::{
 
 use crate::avatar::Avatar;
 use crate::blocks::{OpenFileHandler, OpenUrlHandler};
+use crate::cards::AnswerBatchHandler;
 use crate::composer::{
     Composer, DetachHandler, InterruptHandler, PasteImageHandler, PathsHandler,
     SendAttachmentsHandler,
@@ -379,6 +380,10 @@ impl BotWindow {
         cx.notify();
     }
 
+    pub fn set_on_answer_batch(&mut self, handler: AnswerBatchHandler, cx: &mut Context<Self>) {
+        crate::cards::set_batch_handler(self.transcript.entity_id(), handler, cx);
+    }
+
     pub fn set_on_interrupt(&mut self, handler: InterruptHandler, cx: &mut Context<Self>) {
         self.composer
             .update(cx, |composer, _| composer.set_on_interrupt(handler));
@@ -707,6 +712,8 @@ impl BotWindow {
             self.cancel_rename_bot(cx);
         } else if self.inspector_open {
             self.close_inspector(cx);
+        } else {
+            cx.propagate();
         }
     }
 

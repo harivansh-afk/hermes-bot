@@ -3808,6 +3808,10 @@ fn main() {
     assert_shortcuts_sheet_and_bindings(&mut cx);
     assert_settings_modal_tabs_and_theme(&mut cx);
     assert_banner_retry_and_edit_actions(&mut cx);
+    assert_cards_approval_and_clarify(&mut cx);
+    assert_cards_batch_and_form(&mut cx);
+    assert_cards_masked_secret_and_sudo(&mut cx);
+    assert_cards_subagent_and_checklist(&mut cx);
 }
 
 fn sample_chats() -> Vec<ChatSummary> {
@@ -4362,4 +4366,776 @@ fn assert_banner_retry_and_edit_actions(cx: &mut HeadlessAppContext) {
     drive(cx, handle, |window, _| {
         assert_eq!(window.find("palette-input").value(), Some("hello"));
     });
+}
+
+fn open_cards_window(
+    cx: &mut HeadlessAppContext,
+    rows: Vec<Row>,
+    on_answer: hermes_ui::AnswerHandler,
+    on_batch: hermes_ui::AnswerBatchHandler,
+) -> (AnyWindowHandle, Entity<BotWindow>) {
+    open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                let mut view = BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows,
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+                view.set_on_answer(on_answer, cx);
+                view.set_on_answer_batch(on_batch, cx);
+                view
+            })
+        },
+    )
+}
+
+fn assert_cards_approval_and_clarify(cx: &mut HeadlessAppContext) {
+    let answers: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let capture = answers.clone();
+    let open_rows: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {
+            "id": 10,
+            "body": {
+                "Ask": {
+                    "prompt_id": "p-apr",
+                    "generation": 1,
+                    "question": {
+                        "Approval": {
+                            "command": "rm -rf /tmp/demo",
+                            "description": "Remove temporary build folder",
+                            "choices": ["once", "deny", "session", "always"]
+                        }
+                    },
+                    "settled": false
+                }
+            }
+        }
+    ]))
+    .unwrap();
+    let (handle, view) = open_cards_window(
+        cx,
+        open_rows,
+        Rc::new(move |id, choice, _, _| {
+            capture
+                .borrow_mut()
+                .push((id.to_owned(), choice.to_owned()));
+        }),
+        Rc::new(|_, _, _, _| {}),
+    );
+
+    drive(cx, handle, |window, _| {
+        let card = window.find("transcript-ask").bounds();
+        assert_eq!(card.size.width, px(tokens::CARD_MAX_WIDTH));
+        let b_once = window.find(("transcript-ask-choice", 0usize)).bounds();
+        let b_deny = window.find(("transcript-ask-choice", 1usize)).bounds();
+        let b_session = window.find(("transcript-ask-choice", 2usize)).bounds();
+        let b_always = window.find(("transcript-ask-choice", 3usize)).bounds();
+        for bounds in [b_once, b_session, b_always, b_deny] {
+            assert_eq!(bounds.size.height, px(tokens::CARD_BUTTON_HEIGHT));
+        }
+        assert!(b_once.origin.x < b_session.origin.x);
+        assert!(b_session.origin.x < b_always.origin.x);
+        assert!(b_always.origin.x < b_deny.origin.x);
+    });
+
+    drive(cx, handle, |window, cx| {
+        window.click(("transcript-ask-choice", 0usize), cx);
+        window.press("tab", cx);
+        window.press("enter", cx);
+        window.press("escape", cx);
+    });
+    assert_eq!(
+        answers.borrow().as_slice(),
+        [
+            ("p-apr".to_owned(), "once".to_owned()),
+            ("p-apr".to_owned(), "session".to_owned()),
+            ("p-apr".to_owned(), "deny".to_owned()),
+        ]
+    );
+
+    let settled_rows: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {
+            "id": 10,
+            "body": {
+                "Ask": {
+                    "prompt_id": "p-apr",
+                    "generation": 1,
+                    "question": {
+                        "Approval": {
+                            "command": "rm -rf /tmp/demo",
+                            "description": "Remove temporary build folder",
+                            "choices": ["once", "deny", "session", "always"]
+                        }
+                    },
+                    "settled": true,
+                    "answer": "session"
+                }
+            }
+        }
+    ]))
+    .unwrap();
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_rows(&settled_rows, cx));
+    });
+    drive(cx, handle, |window, _| {
+        let settled = window.find("transcript-ask-settled");
+        assert_eq!(settled.label(), Some("Allowed for this session"));
+        assert!(window.find("transcript-ask").bounds().size.height <= px(40.0));
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "cards-approval-settled",
+    );
+
+    answers.borrow_mut().clear();
+    let clarify_rows: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {
+            "id": 11,
+            "body": {
+                "Ask": {
+                    "prompt_id": "p-clr",
+                    "generation": 1,
+                    "question": {
+                        "Clarify": {
+                            "question": "Which target should we build?",
+                            "choices": ["macOS", "Linux"],
+                            "multi_select": false
+                        }
+                    },
+                    "settled": false
+                }
+            }
+        }
+    ]))
+    .unwrap();
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_rows(&clarify_rows, cx));
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "cards-clarify-open",
+    );
+    drive(cx, handle, |window, cx| {
+        assert_eq!(
+            window.find("card-clarify-input").bounds().size.height,
+            px(tokens::CARD_INPUT_HEIGHT)
+        );
+        window.click("card-clarify-input", cx);
+        window.input("FreeBSD", cx);
+        window.press("enter", cx);
+    });
+    assert_eq!(
+        answers.borrow().as_slice(),
+        [("p-clr".to_owned(), "FreeBSD".to_owned())]
+    );
+
+    let clarify_settled: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {
+            "id": 11,
+            "body": {
+                "Ask": {
+                    "prompt_id": "p-clr",
+                    "generation": 1,
+                    "question": {
+                        "Clarify": {
+                            "question": "Which target should we build?",
+                            "choices": ["macOS", "Linux"],
+                            "multi_select": false
+                        }
+                    },
+                    "settled": true,
+                    "answer": "macOS"
+                }
+            }
+        }
+    ]))
+    .unwrap();
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_rows(&clarify_settled, cx));
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(
+            window.find("transcript-ask-settled").label(),
+            Some("Answered · macOS")
+        );
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "cards-clarify-settled",
+    );
+}
+
+fn assert_cards_batch_and_form(cx: &mut HeadlessAppContext) {
+    type BatchLog = Rc<RefCell<Vec<(String, std::collections::BTreeMap<String, Option<String>>)>>>;
+    let submitted: BatchLog = Rc::new(RefCell::new(Vec::new()));
+    let capture = submitted.clone();
+    let batch_rows: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {
+            "id": 20,
+            "body": {
+                "Ask": {
+                    "prompt_id": "srq-batch-1",
+                    "generation": 1,
+                    "question": {
+                        "ClarifyBatch": {
+                            "questions": [
+                                {"qid": "q0", "question": "Pick a color?", "choices": ["Blue (Recommended)", "Red"], "multi_select": false},
+                                {"qid": "q1", "question": "Pick a size?", "choices": ["Small (Recommended)", "Large"], "multi_select": false}
+                            ],
+                            "answers": {}
+                        }
+                    },
+                    "settled": false
+                }
+            }
+        }
+    ]))
+    .unwrap();
+    let (handle, view) = open_cards_window(
+        cx,
+        batch_rows,
+        Rc::new(|_, _, _, _| {}),
+        Rc::new(move |id, ans, _, _| {
+            capture.borrow_mut().push((id.to_owned(), ans));
+        }),
+    );
+
+    drive(cx, handle, |window, _| {
+        assert!(
+            window.find("transcript-ask").bounds().size.width <= px(tokens::CARD_MAX_WIDTH + 0.5)
+        );
+        assert_eq!(
+            window.find("card-batch-progress").label(),
+            Some("Question 1 of 2")
+        );
+        assert!(window.try_find("card-batch-next").is_some());
+        assert!(window.try_find("card-batch-submit").is_none());
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "cards-batch-open",
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.click(("card-batch-choice", 0usize), cx);
+        window.click("card-batch-next", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert_eq!(
+            window.find("card-batch-progress").label(),
+            Some("Question 2 of 2")
+        );
+        assert!(window.try_find("card-batch-submit").is_some());
+        window.click("card-batch-back", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert_eq!(
+            window.find("card-batch-progress").label(),
+            Some("Question 1 of 2")
+        );
+        assert_eq!(
+            window.find(("card-batch-choice", 0usize)).selected(),
+            Some(true)
+        );
+        window.click("card-batch-next", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        window.click(("card-batch-choice", 1usize), cx);
+        window.click("card-batch-submit", cx);
+    });
+    assert_eq!(submitted.borrow().len(), 1);
+    assert_eq!(submitted.borrow()[0].0, "srq-batch-1");
+    assert_eq!(
+        submitted.borrow()[0].1.get("q0").and_then(|v| v.as_deref()),
+        Some("Blue (Recommended)")
+    );
+    assert_eq!(
+        submitted.borrow()[0].1.get("q1").and_then(|v| v.as_deref()),
+        Some("Large")
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.click("card-batch-skip", cx);
+    });
+    assert_eq!(submitted.borrow().len(), 2);
+    assert!(submitted.borrow()[1].1.is_empty());
+
+    let batch_settled: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {
+            "id": 20,
+            "body": {
+                "Ask": {
+                    "prompt_id": "srq-batch-1",
+                    "generation": 1,
+                    "question": {
+                        "ClarifyBatch": {
+                            "questions": [
+                                {"qid": "q0", "question": "Pick a color?", "choices": ["Blue (Recommended)", "Red"], "multi_select": false},
+                                {"qid": "q1", "question": "Pick a size?", "choices": ["Small (Recommended)", "Large"], "multi_select": false}
+                            ],
+                            "answers": {"q0": "Blue", "q1": "Large"}
+                        }
+                    },
+                    "settled": true
+                }
+            }
+        }
+    ]))
+    .unwrap();
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_rows(&batch_settled, cx));
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(
+            window.find("transcript-ask-settled").label(),
+            Some("Submitted")
+        );
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "cards-batch-settled",
+    );
+
+    submitted.borrow_mut().clear();
+    let form_rows: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {
+            "id": 21,
+            "body": {
+                "Ask": {
+                    "prompt_id": "srq-form-1",
+                    "generation": 1,
+                    "question": {
+                        "ClarifyBatch": {
+                            "questions": [
+                                {"qid": "f0", "question": "Project name", "choices": [], "multi_select": false},
+                                {"qid": "f1", "question": "Owner handle", "choices": [], "multi_select": false}
+                            ],
+                            "answers": {}
+                        }
+                    },
+                    "settled": false
+                }
+            }
+        }
+    ]))
+    .unwrap();
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_rows(&form_rows, cx));
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "cards-form-open",
+    );
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("card-form").is_some());
+        assert!(window.try_find("card-batch").is_none());
+        assert_eq!(
+            window
+                .find(("card-form-input", 0usize))
+                .bounds()
+                .size
+                .height,
+            px(tokens::CARD_INPUT_HEIGHT)
+        );
+        window.click(("card-form-input", 0usize), cx);
+        window.input("apollo", cx);
+        window.press("enter", cx);
+        window.input("hari", cx);
+        window.press("enter", cx);
+    });
+    assert_eq!(submitted.borrow().len(), 1);
+    assert_eq!(
+        submitted.borrow()[0].1.get("f0").and_then(|v| v.as_deref()),
+        Some("apollo")
+    );
+    assert_eq!(
+        submitted.borrow()[0].1.get("f1").and_then(|v| v.as_deref()),
+        Some("hari")
+    );
+
+    let form_settled: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {
+            "id": 21,
+            "body": {
+                "Ask": {
+                    "prompt_id": "srq-form-1",
+                    "generation": 1,
+                    "question": {
+                        "ClarifyBatch": {
+                            "questions": [
+                                {"qid": "f0", "question": "Project name", "choices": [], "multi_select": false},
+                                {"qid": "f1", "question": "Owner handle", "choices": [], "multi_select": false}
+                            ],
+                            "answers": {"f0": "apollo", "f1": "hari"}
+                        }
+                    },
+                    "settled": true
+                }
+            }
+        }
+    ]))
+    .unwrap();
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_rows(&form_settled, cx));
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(
+            window.find("transcript-ask-settled").label(),
+            Some("Submitted form")
+        );
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "cards-form-settled",
+    );
+}
+
+fn assert_cards_masked_secret_and_sudo(cx: &mut HeadlessAppContext) {
+    let answers: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let capture = answers.clone();
+    let secret_rows: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {
+            "id": 30,
+            "body": {
+                "Ask": {
+                    "prompt_id": "srq-sec-1",
+                    "generation": 1,
+                    "question": {
+                        "Masked": {
+                            "kind": "Secret",
+                            "label": "API_TOKEN",
+                            "detail": "Enter token for API access"
+                        }
+                    },
+                    "settled": false
+                }
+            }
+        }
+    ]))
+    .unwrap();
+    let (handle, view) = open_cards_window(
+        cx,
+        secret_rows,
+        Rc::new(move |id, value, _, _| {
+            capture.borrow_mut().push((id.to_owned(), value.to_owned()));
+        }),
+        Rc::new(|_, _, _, _| {}),
+    );
+
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "cards-masked-open",
+    );
+
+    drive(cx, handle, |window, cx| {
+        assert_eq!(
+            window.find("card-masked-input").role(),
+            Some(Role::PasswordInput)
+        );
+        assert_eq!(
+            window.find("card-masked-reveal").label(),
+            Some("Show value")
+        );
+        window.click("card-masked-input", cx);
+        window.input("top-secret-42", cx);
+        assert_eq!(window.find("card-masked-input").value(), None);
+        window.click("card-masked-reveal", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert_eq!(
+            window.find("card-masked-reveal").label(),
+            Some("Hide value")
+        );
+        assert_eq!(window.find("card-masked-input").value(), None);
+        window.click("card-masked-submit", cx);
+    });
+    assert_eq!(
+        answers.borrow().as_slice(),
+        [("srq-sec-1".to_owned(), "top-secret-42".to_owned())]
+    );
+
+    let secret_settled: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {
+            "id": 30,
+            "body": {
+                "Ask": {
+                    "prompt_id": "srq-sec-1",
+                    "generation": 1,
+                    "question": {
+                        "Masked": {
+                            "kind": "Secret",
+                            "label": "API_TOKEN",
+                            "detail": "Enter token for API access"
+                        }
+                    },
+                    "settled": true
+                }
+            }
+        }
+    ]))
+    .unwrap();
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_rows(&secret_settled, cx));
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(
+            window.find("transcript-ask-settled").label(),
+            Some("Secret submitted")
+        );
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "cards-masked-settled",
+    );
+
+    answers.borrow_mut().clear();
+    let sudo_rows: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {
+            "id": 31,
+            "body": {
+                "Ask": {
+                    "prompt_id": "srq-sudo-1",
+                    "generation": 1,
+                    "question": {
+                        "Masked": {
+                            "kind": "Sudo",
+                            "label": "sudo",
+                            "detail": "sudo systemctl restart demo"
+                        }
+                    },
+                    "settled": false
+                }
+            }
+        }
+    ]))
+    .unwrap();
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_rows(&sudo_rows, cx));
+    });
+    drive(cx, handle, |window, cx| {
+        window.click("card-masked-input", cx);
+        window.press("escape", cx);
+    });
+    assert_eq!(
+        answers.borrow().as_slice(),
+        [("srq-sudo-1".to_owned(), String::new())]
+    );
+}
+
+fn assert_cards_subagent_and_checklist(cx: &mut HeadlessAppContext) {
+    let rows_v1: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {
+            "id": 40,
+            "body": {
+                "Subagent": {
+                    "id": "sa-0-build",
+                    "title": "Verify workspace tests",
+                    "status": "Running"
+                }
+            }
+        },
+        {
+            "id": 41,
+            "body": {
+                "Checklist": {
+                    "revision": 1,
+                    "items": [
+                        {"id": "1", "content": "Inspect workspace", "status": "Completed", "parent": null},
+                        {"id": "2", "content": "Run checks", "status": "InProgress", "parent": null},
+                        {"id": "3", "content": "Open PR", "status": "Pending", "parent": null},
+                        {"id": "4", "content": "Old step", "status": "Cancelled", "parent": null}
+                    ]
+                }
+            }
+        }
+    ]))
+    .unwrap();
+    let (handle, view) = open_cards_window(
+        cx,
+        rows_v1,
+        Rc::new(|_, _, _, _| {}),
+        Rc::new(|_, _, _, _| {}),
+    );
+
+    let collapsed_h: f32 = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window.find("card-subagent").bounds().size.width
+                    <= px(tokens::CARD_MAX_WIDTH + 0.5)
+            );
+            assert_eq!(
+                window.find("card-subagent-avatar").bounds().size,
+                size(
+                    px(tokens::SUBAGENT_AVATAR_SIZE),
+                    px(tokens::SUBAGENT_AVATAR_SIZE)
+                )
+            );
+            assert_eq!(window.find("card-subagent-status").label(), Some("Running"));
+            assert_eq!(window.find("card-subagent-toggle").expanded(), Some(false));
+            assert!(window.try_find("card-subagent-detail").is_none());
+            assert_eq!(window.find("card-checklist-count").label(), Some("1 / 3"));
+            assert_eq!(
+                window.find(("card-checklist-item", 0usize)).label(),
+                Some("Inspect workspace, done")
+            );
+            assert_eq!(
+                window.find(("card-checklist-item", 1usize)).label(),
+                Some("Run checks, in progress")
+            );
+            assert_eq!(
+                window.find(("card-checklist-item", 2usize)).label(),
+                Some("Open PR, pending")
+            );
+            assert_eq!(
+                window.find(("card-checklist-item", 3usize)).label(),
+                Some("Old step, cancelled")
+            );
+            window.find("card-subagent").bounds().size.height.into()
+        })
+        .unwrap();
+
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "cards-status-running",
+    );
+
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_clock(NOW_UNIX, 0, 0.0, cx));
+    });
+    let status_bounds = cx
+        .update_window(handle, |_, window, _| {
+            window.find("card-subagent-status").bounds()
+        })
+        .unwrap();
+    let shimmer_a = crop_bounds(cx, handle, status_bounds);
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_clock(NOW_UNIX, 0, 0.4, cx));
+    });
+    let shimmer_b = crop_bounds(cx, handle, status_bounds);
+    assert!(
+        shimmer_a != shimmer_b,
+        "running subagent status must animate shimmer with avatar_t"
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.click("card-subagent-toggle", cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("card-subagent-toggle").expanded(), Some(true));
+        assert!(window.try_find("card-subagent-detail").is_some());
+        let expanded_h: f32 = window.find("card-subagent").bounds().size.height.into();
+        assert!(expanded_h > collapsed_h);
+    });
+
+    let rows_v2: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {
+            "id": 40,
+            "body": {
+                "Subagent": {
+                    "id": "sa-0-build",
+                    "title": "Verify workspace tests",
+                    "status": "Completed"
+                }
+            }
+        },
+        {
+            "id": 41,
+            "body": {
+                "Checklist": {
+                    "revision": 2,
+                    "items": [
+                        {"id": "1", "content": "Inspect workspace", "status": "Completed", "parent": null},
+                        {"id": "2", "content": "Run checks", "status": "Completed", "parent": null},
+                        {"id": "3", "content": "Open PR", "status": "InProgress", "parent": null},
+                        {"id": "4", "content": "Old step", "status": "Cancelled", "parent": null}
+                    ]
+                }
+            }
+        }
+    ]))
+    .unwrap();
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_rows(&rows_v2, cx));
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("card-subagent-status").label(), Some("Done"));
+        assert_eq!(window.find_all("card-checklist").len(), 1);
+        assert_eq!(window.find("card-checklist-count").label(), Some("2 / 3"));
+        assert_eq!(
+            window.find(("card-checklist-item", 1usize)).label(),
+            Some("Run checks, done")
+        );
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "cards-status-done",
+    );
+}
+
+fn crop_bounds(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    bounds: Bounds<Pixels>,
+) -> Vec<[u8; 4]> {
+    let shot = cx.capture_screenshot(handle).unwrap();
+    let x0 = (f32::from(bounds.origin.x) * SCALE_2X).floor().max(0.0) as u32;
+    let y0 = (f32::from(bounds.origin.y) * SCALE_2X).floor().max(0.0) as u32;
+    let x1 = ((f32::from(bounds.right()) * SCALE_2X).ceil() as u32).min(shot.width());
+    let y1 = ((f32::from(bounds.bottom()) * SCALE_2X).ceil() as u32).min(shot.height());
+    let mut pixels = Vec::new();
+    for y in y0..y1 {
+        for x in x0..x1 {
+            pixels.push(shot.get_pixel(x, y).0);
+        }
+    }
+    pixels
 }

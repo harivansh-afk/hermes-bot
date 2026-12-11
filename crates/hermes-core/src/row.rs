@@ -117,6 +117,8 @@ pub enum RowBody {
         generation: u64,
         question: Question,
         settled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<String>,
     },
     Subagent {
         id: String,

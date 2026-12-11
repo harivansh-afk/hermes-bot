@@ -39,9 +39,12 @@ pub(crate) enum Icon {
     Trash,
     Play,
     Pencil,
+    Eye,
+    EyeOff,
+    Lock,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 35] = [
+const ICONS: [(Icon, &str, &[u8]); 38] = [
     (
         Icon::Plus,
         "icons/plus.svg",
@@ -216,6 +219,21 @@ const ICONS: [(Icon, &str, &[u8]); 35] = [
         Icon::Pencil,
         "icons/pencil.svg",
         include_bytes!("../assets/icons/pencil.svg"),
+    ),
+    (
+        Icon::Eye,
+        "icons/eye.svg",
+        include_bytes!("../assets/icons/eye.svg"),
+    ),
+    (
+        Icon::EyeOff,
+        "icons/eye-off.svg",
+        include_bytes!("../assets/icons/eye-off.svg"),
+    ),
+    (
+        Icon::Lock,
+        "icons/lock.svg",
+        include_bytes!("../assets/icons/lock.svg"),
     ),
 ];
 

@@ -1,5 +1,6 @@
 mod app;
 mod menu;
+mod wire_cards;
 mod wire_chrome;
 mod wire_details;
 mod wire_palette;

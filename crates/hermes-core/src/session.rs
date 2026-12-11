@@ -298,6 +298,7 @@ impl Session {
                     generation: self.generation,
                     question,
                     settled: false,
+                    answer: None,
                 },
                 at_unix,
             );
@@ -307,6 +308,22 @@ impl Session {
 
     pub fn settle_prompt(&mut self, prompt: &str) {
         self.settled(prompt);
+    }
+
+    pub fn record_answer(&mut self, prompt: &str, choice: &str) {
+        for row in &mut self.rows {
+            if let RowBody::Ask {
+                prompt_id,
+                question,
+                answer,
+                ..
+            } = &mut row.body
+                && prompt_id == prompt
+                && !matches!(question, Question::Masked { .. })
+            {
+                *answer = Some(choice.to_owned());
+            }
+        }
     }
 
     pub fn settle_batch(&mut self, prompt: &str, chosen: &BTreeMap<String, Option<String>>) {
@@ -558,6 +575,7 @@ impl Session {
                 generation: prompt.execution_generation,
                 question,
                 settled: false,
+                answer: None,
             },
             at_unix,
         );
@@ -663,6 +681,7 @@ impl Session {
                     choices: request.choices.clone(),
                 },
                 settled: false,
+                answer: None,
             },
             at_unix,
         );
@@ -679,6 +698,7 @@ impl Session {
                     multi_select: request.multi_select,
                 },
                 settled: false,
+                answer: None,
             },
             at_unix,
         );

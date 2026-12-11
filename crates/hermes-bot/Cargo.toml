@@ -41,3 +41,7 @@ harness = false
 [[test]]
 name = "e2e_details"
 harness = false
+
+[[test]]
+name = "e2e_cards"
+harness = false

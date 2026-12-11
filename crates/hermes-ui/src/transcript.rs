@@ -19,7 +19,7 @@ use hermes_blocks::{
     SystemEntry, collapse_system_rows, emoji_only, group_bubbles, separator_before, split,
 };
 use hermes_core::{
-    Activity, ActivityLine, Question, Reaction, ReactionTarget, Row, RowBody, RowId, Step,
+    Activity, ActivityLine, Reaction, ReactionTarget, Row, RowBody, RowId, Step,
     close_open_markdown, plain_text,
 };
 
@@ -38,12 +38,6 @@ pub type ReplyHandler = Rc<dyn Fn(RowId, String, &mut Window, &mut App)>;
 
 const QUICK_REACTIONS: [&str; 6] = ["👍", "👎", "❤️", "😂", "🎉", "👀"];
 const COPY_FLASH_DURATION: Duration = Duration::from_millis(2000);
-const APPROVAL_LABELS: [(&str, &str); 4] = [
-    ("once", "Allow once"),
-    ("session", "Allow this session"),
-    ("always", "Always allow"),
-    ("deny", "Deny"),
-];
 
 #[derive(Clone, PartialEq, Eq)]
 enum ItemKey {
@@ -1014,17 +1008,35 @@ impl Transcript {
                 prompt_id,
                 question,
                 settled,
+                answer,
                 ..
-            } => render_ask_row(
+            } => crate::cards::render_ask_row(crate::cards::AskRowProps {
+                row_id: row.id,
                 prompt_id,
                 question,
-                *settled,
+                settled: *settled,
+                answer: answer.as_deref(),
                 max_w,
-                self.on_answer.clone(),
-                palette,
-            )
-            .into_any_element(),
-            RowBody::Subagent { .. } | RowBody::Checklist { .. } => div().into_any_element(),
+                appearance: self.appearance,
+                on_answer: self.on_answer.clone(),
+                transcript_id: cx.entity_id(),
+            }),
+            RowBody::Subagent { id, title, status } => crate::cards::render_subagent_row(
+                row.id,
+                id,
+                title,
+                *status,
+                max_w,
+                self.appearance,
+                self.avatar_t,
+            ),
+            RowBody::Checklist { revision, items } => crate::cards::render_checklist_row(
+                *revision,
+                items,
+                max_w,
+                self.appearance,
+                self.avatar_t,
+            ),
         }
     }
 
@@ -1774,154 +1786,6 @@ fn render_failed_row(text: &str, max_w: f32, palette: Palette) -> impl IntoEleme
             .text_color(rgb(palette.danger_text))
             .child(text.to_owned()),
     )
-}
-
-fn render_ask_row(
-    prompt_id: &str,
-    question: &Question,
-    settled: bool,
-    max_w: f32,
-    on_answer: Option<AnswerHandler>,
-    palette: Palette,
-) -> impl IntoElement {
-    let empty = Vec::new();
-    let (title, detail, choices) = match question {
-        Question::Approval {
-            command,
-            description,
-            choices,
-        } => (description.clone(), Some(command.clone()), choices),
-        Question::Clarify {
-            question, choices, ..
-        } => (question.clone(), None, choices),
-        Question::ClarifyBatch { questions, .. } => {
-            let first = questions
-                .first()
-                .map(|q| q.question.clone())
-                .unwrap_or_default();
-            (first, None, &empty)
-        }
-        Question::Masked { label, detail, .. } => (label.clone(), Some(detail.clone()), &empty),
-    };
-    let is_approval = matches!(question, Question::Approval { .. });
-    let buttons = choices.iter().enumerate().map(|(index, choice)| {
-        let label = if is_approval {
-            approval_label(choice)
-        } else {
-            choice.as_str()
-        };
-        ask_choice(prompt_id, choice, label, index, on_answer.clone(), palette)
-    });
-
-    div().w_full().flex().flex_row().justify_start().child(
-        div()
-            .id("transcript-ask")
-            .test_support()
-            .role(Role::Group)
-            .aria_label(title.clone())
-            .min_w_0()
-            .max_w(px(max_w))
-            .rounded(px(tokens::RADIUS_BUBBLE))
-            .bg(rgb(palette.bg_elevated))
-            .border(px(tokens::BORDER_HAIRLINE))
-            .border_color(rgba(palette.border_secondary))
-            .shadow(tokens::control_shadows(palette))
-            .px(px(tokens::ASK_PAD))
-            .py(px(tokens::ASK_PAD))
-            .flex()
-            .flex_col()
-            .gap(px(tokens::ASK_GAP))
-            .text_size(px(tokens::FONT_SIZE_BASE))
-            .line_height(px(tokens::LINE_HEIGHT_BASE))
-            .child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(palette.text_primary))
-                    .child(title),
-            )
-            .when_some(detail, |d, command| {
-                d.child(
-                    div()
-                        .id("transcript-ask-command")
-                        .test_support()
-                        .rounded(px(tokens::RADIUS_MD))
-                        .px(px(tokens::FOLD_ROW_PAD_X))
-                        .py(px(tokens::FOLD_ROW_PAD_Y))
-                        .bg(rgba(palette.bg_secondary))
-                        .font_family("Menlo")
-                        .text_size(px(tokens::FONT_SIZE_SM))
-                        .line_height(px(tokens::LINE_HEIGHT_SM))
-                        .text_color(rgb(palette.text_primary))
-                        .child(command),
-                )
-            })
-            .when(!settled, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(tokens::ASK_CHOICE_GAP))
-                        .children(buttons),
-                )
-            })
-            .when(settled, |d| {
-                d.child(
-                    div()
-                        .id("transcript-ask-settled")
-                        .test_support()
-                        .text_size(px(tokens::FONT_SIZE_SM))
-                        .line_height(px(tokens::LINE_HEIGHT_SM))
-                        .text_color(rgba(palette.text_tertiary))
-                        .child("Answered"),
-                )
-            }),
-    )
-}
-
-fn ask_choice(
-    prompt_id: &str,
-    choice: &str,
-    label: &str,
-    index: usize,
-    on_answer: Option<AnswerHandler>,
-    palette: Palette,
-) -> impl IntoElement {
-    let primary = index == 0;
-    let prompt_id = prompt_id.to_owned();
-    let choice = choice.to_owned();
-    div()
-        .id(("transcript-ask-choice", index))
-        .test_support()
-        .role(Role::Button)
-        .aria_label(label.to_owned())
-        .cursor_pointer()
-        .rounded_full()
-        .px(px(tokens::ASK_CHOICE_PAD_X))
-        .py(px(tokens::ASK_CHOICE_PAD_Y))
-        .text_size(px(tokens::FONT_SIZE_SM))
-        .line_height(px(tokens::LINE_HEIGHT_SM))
-        .font_weight(FontWeight::MEDIUM)
-        .when(primary, |d| {
-            d.bg(rgb(palette.bg_primary))
-                .text_color(rgb(palette.text_inverted))
-        })
-        .when(!primary, |d| {
-            d.bg(rgba(palette.bg_secondary))
-                .text_color(rgb(palette.text_primary))
-                .hover(|s| s.bg(rgba(palette.bg_secondary_hover)))
-        })
-        .when_some(on_answer, |d, handler| {
-            d.on_click(move |_, window, cx| handler(&prompt_id, &choice, window, cx))
-        })
-        .child(label.to_owned())
-}
-
-fn approval_label(choice: &str) -> &str {
-    APPROVAL_LABELS
-        .iter()
-        .find(|(key, _)| *key == choice)
-        .map_or(choice, |(_, label)| label)
 }
 
 fn filter_step_rows(rows: &[Row]) -> Vec<Row> {

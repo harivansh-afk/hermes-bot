@@ -53,7 +53,6 @@ pub enum Input {
     SendWithAttachments {
         text: String,
         attachments: Vec<Attachment>,
-        clarify_batch: bool,
     },
     Answer {
         prompt_id: String,
@@ -503,12 +502,10 @@ impl Client {
                 self.server_request(id, method, params, now_unix);
             }
             Input::Select(profile) => self.select(&profile),
-            Input::Send(text) => self.send(text, Vec::new(), self.clarify_batch, now_unix),
-            Input::SendWithAttachments {
-                text,
-                attachments,
-                clarify_batch,
-            } => self.send(text, attachments, clarify_batch, now_unix),
+            Input::Send(text) => self.send(text, Vec::new(), now_unix),
+            Input::SendWithAttachments { text, attachments } => {
+                self.send(text, attachments, now_unix)
+            }
             Input::Answer { prompt_id, choice } => self.answer(&prompt_id, choice),
             Input::AnswerBatch { prompt_id, answers } => self.answer_batch(&prompt_id, answers),
             Input::Interrupt => self.interrupt(),
@@ -1853,16 +1850,11 @@ impl Client {
         );
     }
 
-    fn send(
-        &mut self,
-        text: String,
-        mut attachments: Vec<Attachment>,
-        clarify_batch: bool,
-        now_unix: i64,
-    ) {
+    fn send(&mut self, text: String, mut attachments: Vec<Attachment>, now_unix: i64) {
         let Some(profile) = self.selected.clone() else {
             return;
         };
+        let clarify_batch = self.clarify_batch;
         self.next_submission += 1;
         let submission_id = format!("hb-{:016x}-{}", self.seed, self.next_submission);
         let Some(bot) = self.bot_mut(&profile) else {
@@ -1925,6 +1917,7 @@ impl Client {
                 generation,
                 question,
                 settled: false,
+                ..
             } if prompt_id == prompt => Some((*generation, question.clone())),
             _ => None,
         });
@@ -1932,25 +1925,39 @@ impl Client {
             return;
         };
         match question {
-            Question::Approval { .. } => self.call(
-                Purpose::Fire,
-                Call::ApprovalRespond(ApprovalRespondParams {
-                    profile,
-                    session_id,
-                    execution_generation,
-                    prompt_id: prompt.to_owned(),
-                    choice,
-                }),
-            ),
-            Question::Clarify { .. } => self.call(
-                Purpose::Fire,
-                Call::ClarifyRespond(ClarifyRespondParams {
-                    session_id,
-                    execution_generation,
-                    prompt_id: prompt.to_owned(),
-                    answer: choice,
-                }),
-            ),
+            Question::Approval { .. } => {
+                if let Some(chat) = self.chat_mut(&profile, &session_id)
+                    && let Some(session) = &mut chat.session
+                {
+                    session.record_answer(prompt, &choice);
+                }
+                self.call(
+                    Purpose::Fire,
+                    Call::ApprovalRespond(ApprovalRespondParams {
+                        profile,
+                        session_id,
+                        execution_generation,
+                        prompt_id: prompt.to_owned(),
+                        choice,
+                    }),
+                )
+            }
+            Question::Clarify { .. } => {
+                if let Some(chat) = self.chat_mut(&profile, &session_id)
+                    && let Some(session) = &mut chat.session
+                {
+                    session.record_answer(prompt, &choice);
+                }
+                self.call(
+                    Purpose::Fire,
+                    Call::ClarifyRespond(ClarifyRespondParams {
+                        session_id,
+                        execution_generation,
+                        prompt_id: prompt.to_owned(),
+                        answer: choice,
+                    }),
+                )
+            }
             Question::Masked { .. } => {
                 if let Some(chat) = self.chat_mut(&profile, &session_id)
                     && let Some(session) = &mut chat.session
@@ -1990,6 +1997,11 @@ impl Client {
         if !is_open_batch {
             return;
         }
+        let outcome = if answers.is_empty() {
+            "cancelled"
+        } else {
+            "submitted"
+        };
         session.settle_batch(prompt, &answers);
         let mut answers_obj = empty_object();
         if let Json::Object(map) = &mut answers_obj {
@@ -2005,7 +2017,7 @@ impl Client {
             id: prompt.to_owned(),
             outcome: Ok(json_object([
                 ("answers", answers_obj),
-                ("outcome", Json::String("submitted".to_owned())),
+                ("outcome", Json::String(outcome.to_owned())),
             ])),
         });
     }
