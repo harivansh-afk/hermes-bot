@@ -256,7 +256,7 @@ impl Render for BotDragGhost {
 }
 
 const BOT_CHAT_TITLE: &str = "Bot Chat";
-const NEW_CHAT_FALLBACK: &str = "New chat";
+const UNTITLED_CHAT: &str = "Untitled chat";
 const RAIL_TOOLTIP_DELAY: Duration = Duration::from_millis(120);
 
 pub(crate) struct Sidebar<'a> {
@@ -1389,7 +1389,7 @@ fn chat_display_title(chat: &ChatSummary) -> String {
     if chat.is_bot_chat {
         BOT_CHAT_TITLE.to_owned()
     } else if chat.title.trim().is_empty() {
-        NEW_CHAT_FALLBACK.to_owned()
+        UNTITLED_CHAT.to_owned()
     } else {
         chat.title.clone()
     }
