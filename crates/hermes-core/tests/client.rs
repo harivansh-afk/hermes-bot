@@ -2,13 +2,13 @@ use std::collections::BTreeMap;
 
 use hermes_core::{
     Activity, Attention, ChecklistStatus, Client, Creation, Effect, Input, Link, MaskedKind,
-    Question, ReactionTarget, Row, RowBody, Session, Step, SubagentStatus,
+    McpStatus, Question, ReactionTarget, RoutineState, Row, RowBody, Session, Step, SubagentStatus,
 };
 use hermes_proto::{
-    Call, ConnState, CronManageReply, Envelope, Event, FileAttachReply, ImageAttachReply, Inbound,
-    Json, MessageReactReply, ModelOptionsReply, ProfilesConfigureReply, ProfilesListReply, Reply,
-    RpcError, SessionEventsSinceReply, SessionListReply, SessionMutateReply, SessionSnapshot,
-    SessionTitle, decode,
+    Call, CommandsCatalogReply, ConnState, CronManageReply, Envelope, Event, FileAttachReply,
+    ImageAttachReply, Inbound, Json, McpServersStatusReply, MessageReactReply, ModelOptionsReply,
+    ProfilesConfigureReply, ProfilesListReply, Reply, RpcError, SessionEventsSinceReply,
+    SessionListReply, SessionMutateReply, SessionSnapshot, SessionTitle, decode,
 };
 use serde_json::json;
 
@@ -30,6 +30,7 @@ const MASKED_PROMPTS: &str = include_str!("../../../fixtures/masked_prompts.json
 const ROUTINES: &str = include_str!("../../../fixtures/routines.jsonl");
 const SUBAGENT_TODO_REACT: &str = include_str!("../../../fixtures/subagent_todo_react.jsonl");
 const ATTACHMENTS: &str = include_str!("../../../fixtures/attachments.jsonl");
+const DETAILS_RPC: &str = include_str!("../../../fixtures/details_rpc.jsonl");
 const NOW: i64 = 1_796_930_000;
 const SEED: u64 = 7;
 const FIRST_SUBMISSION: &str = "hb-0000000000000007-1";
@@ -1283,12 +1284,8 @@ fn routines_pause_resume_delete_run_now_and_refresh_on_cron_changed() {
 
     let list = client.routines().expect("routines loaded");
     assert_eq!(
-        (
-            list.len(),
-            list[0].state.as_str(),
-            list[0].prompt_preview.as_str()
-        ),
-        (1, "scheduled", "Write daily digest.")
+        (list.len(), list[0].state, list[0].prompt_preview.as_str()),
+        (1, RoutineState::Scheduled, "Write daily digest.")
     );
     let job_id = list[0].id.clone();
 
@@ -1305,7 +1302,10 @@ fn routines_pause_resume_delete_run_now_and_refresh_on_cron_changed() {
         Reply::CronManage(typed::<CronManageReply>(&crons[1].1)),
     ));
     ok(&mut client, &refresh, Reply::CronList(typed(&crons[2].1)));
-    assert_eq!(client.routines().expect("paused")[0].state, "paused");
+    assert_eq!(
+        client.routines().expect("paused")[0].state,
+        RoutineState::Paused
+    );
 
     let resume = one(client.step(
         Input::ResumeRoutine {
@@ -1482,4 +1482,70 @@ fn server_version_comes_from_recorded_snapshot() {
         Reply::SessionCreate(typed(&Ok(rec.result("session.create")))),
     );
     assert_eq!(client.server_version(), Some("0.0.0"));
+}
+
+#[test]
+fn routine_state_parses_all_variants_and_fallbacks() {
+    let parse_cases = [
+        (Some("scheduled"), true, RoutineState::Scheduled),
+        (Some("paused"), false, RoutineState::Paused),
+        (Some("running"), true, RoutineState::Running),
+        (Some("completed"), false, RoutineState::Completed),
+        (Some("error"), false, RoutineState::Error),
+        (None, true, RoutineState::Scheduled),
+        (None, false, RoutineState::Paused),
+        (Some("unknown"), true, RoutineState::Scheduled),
+    ];
+    for (raw, enabled, expected) in parse_cases {
+        assert_eq!(RoutineState::parse(raw, enabled), expected);
+    }
+    let display_cases = [
+        (RoutineState::Scheduled, "scheduled", "Active"),
+        (RoutineState::Paused, "paused", "Paused"),
+        (RoutineState::Running, "running", "Running"),
+        (RoutineState::Completed, "completed", "Completed"),
+        (RoutineState::Error, "error", "Error"),
+    ];
+    for (state, wire, label) in display_cases {
+        assert_eq!((state.as_str(), state.label()), (wire, label));
+    }
+}
+
+#[test]
+fn mcp_servers_and_commands_catalog_load_from_recorded_fixture() {
+    let rec = Recording::new(DETAILS_RPC);
+    let mut client = Client::new(SEED);
+    list_bots(&mut client, &rec);
+
+    let mcp_call = one(client.step(Input::ListMcpServers, NOW));
+    assert_eq!(mcp_call.call.method(), "mcp.servers.status");
+    let mcp_pairs = rec.calls("mcp.servers.status");
+    assert_eq!(mcp_call.call.params(), *mcp_pairs[0].0);
+    ok(
+        &mut client,
+        &mcp_call,
+        Reply::McpServersStatus(typed::<McpServersStatusReply>(&mcp_pairs[0].1)),
+    );
+    let servers = client.mcp_servers().expect("mcp servers loaded");
+    assert_eq!(servers.len(), 2);
+    assert_eq!(servers[0].name, "docs");
+    assert_eq!(servers[0].status, McpStatus::Failed);
+    assert_eq!(servers[1].name, "archived");
+    assert_eq!(servers[1].status, McpStatus::Disabled);
+
+    let cmd_call = one(client.step(Input::ListCommands, NOW));
+    assert_eq!(cmd_call.call.method(), "commands.catalog");
+    let cmd_pairs = rec.calls("commands.catalog");
+    ok(
+        &mut client,
+        &cmd_call,
+        Reply::CommandsCatalog(typed::<CommandsCatalogReply>(&cmd_pairs[0].1)),
+    );
+    let commands = client.commands();
+    assert!(commands.iter().any(|c| c.name == "/help"));
+    assert!(
+        commands
+            .iter()
+            .any(|c| c.name == "/arxiv" && c.category == "Skills")
+    );
 }

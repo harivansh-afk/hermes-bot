@@ -1,4 +1,5 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -15,6 +16,8 @@ use hermes_ui::{BotWindow, ConnectView, WindowState, tokens};
 use crate::wire_palette::{self, PaletteWire};
 
 use crate::wire_chrome::{self, UnreadTracker};
+
+use crate::wire_details::{self, DetailsEvent};
 
 const COMMAND_CAPACITY: usize = 256;
 const OUTPUT_CAPACITY: usize = 1024;
@@ -43,6 +46,7 @@ pub struct Setup {
 enum Save {
     State(SavedRoster, Vec<(String, Vec<Row>)>),
     Prefs(SavedPrefs),
+    Drafts(BTreeMap<String, String>),
 }
 
 #[derive(Default)]
@@ -91,6 +95,7 @@ struct Shell {
     busy: bool,
     unread: UnreadTracker,
     palette: PaletteWire,
+    details_profile: Rc<RefCell<Option<String>>>,
 }
 
 pub fn ask(setup: Setup, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
@@ -148,16 +153,22 @@ fn show(
 
     let (commands, command_queue) = bounded(COMMAND_CAPACITY);
     let (output_queue, outputs) = bounded(OUTPUT_CAPACITY);
+    let (endpoint_tx, endpoint_rx) = bounded(1);
     cx.background_executor()
         .spawn(async move {
             match endpoint.await {
-                Some(endpoint) => hermes_net::run(endpoint, command_queue, output_queue).await,
+                Some(endpoint) => {
+                    let _ = endpoint_tx.try_send(endpoint.clone());
+                    hermes_net::run(endpoint, command_queue, output_queue).await;
+                }
                 None => {
                     let _ = output_queue.send(Output::State(ConnState::Refused)).await;
                 }
             }
         })
         .detach();
+    let details = wire_details::spawn_worker(endpoint_rx, cx);
+    let initial_drafts = cache.as_ref().map(Cache::drafts).unwrap_or_default();
 
     let saved_prefs = cache.as_ref().and_then(Cache::prefs).unwrap_or_default();
     let prefs = wire_palette::saved_to_window_prefs(saved_prefs);
@@ -184,6 +195,9 @@ fn show(
         let ask = ask.clone();
         let pref_saves = saves.clone();
         let wire_commands = commands.clone();
+        let draft_saves = saves.clone();
+        let details_reqs = details.requests.clone();
+        let details_profile = details.active_profile.clone();
         move |window, cx| {
             cx.new(|cx| {
                 let send = ask.clone();
@@ -209,6 +223,17 @@ fn show(
                         on_save_prefs: save_cb,
                     },
                     window,
+                    cx,
+                );
+                view.set_drafts(initial_drafts, window, cx);
+                wire_details::wire(
+                    &mut view,
+                    &ask,
+                    &details_reqs,
+                    &details_profile,
+                    move |drafts| {
+                        let _ = draft_saves.try_send(Save::Drafts(drafts));
+                    },
                     cx,
                 );
                 view
@@ -241,8 +266,9 @@ fn show(
             busy: false,
             unread: UnreadTracker::default(),
             palette: palette_wire,
+            details_profile: details.active_profile,
         });
-        run(&shell, outputs, asked, signed_out, cx);
+        run(&shell, outputs, asked, signed_out, details.events, cx);
         Ok(handle)
     })
 }
@@ -261,6 +287,9 @@ async fn write(cache: Option<Cache>, pending: Receiver<Save>) {
             }
             Save::Prefs(prefs) => {
                 let _ = cache.store_prefs(prefs);
+            }
+            Save::Drafts(drafts) => {
+                let _ = cache.store_drafts(&drafts);
             }
         }
     }
@@ -326,6 +355,7 @@ fn run(
     outputs: Receiver<Output>,
     asked: Receiver<Input>,
     signed_out: Receiver<()>,
+    details_events: Receiver<DetailsEvent>,
     cx: &mut AsyncApp,
 ) {
     cx.spawn({
@@ -351,6 +381,15 @@ fn run(
         async move |cx| {
             if signed_out.recv().await.is_ok() {
                 shell.update(cx, |shell, cx| shell.sign_out(cx));
+            }
+        }
+    })
+    .detach();
+    cx.spawn({
+        let shell = shell.clone();
+        async move |cx| {
+            while let Ok(event) = details_events.recv().await {
+                shell.update(cx, |shell, cx| shell.details_event(event, cx));
             }
         }
     })
@@ -461,6 +500,7 @@ impl Shell {
                 view.set_plugins(self.client.plugins(), cx);
                 view.set_creation(self.client.creation(), window, cx);
                 wire_chrome::present_chrome(&self.client, &mut self.unread, &rows, view, cx);
+                wire_details::present(&self.client, &self.details_profile, view, window, cx);
             });
         });
         self.palette
@@ -480,6 +520,15 @@ impl Shell {
             .filter_map(|bot| Some((bot.profile.clone(), self.client.saved_chat(&bot.profile)?)))
             .collect();
         let _ = self.saves.try_send(Save::State(roster, chats));
+    }
+
+    fn details_event(&mut self, event: DetailsEvent, cx: &mut Context<Self>) {
+        let view = self.view.clone();
+        let _ = cx.update_window(self.window, |_, _, cx| {
+            view.update(cx, |view, cx| {
+                wire_details::apply_event(event, &mut self.client, view, cx);
+            });
+        });
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) -> Option<Duration> {

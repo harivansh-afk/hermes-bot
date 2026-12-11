@@ -379,15 +379,16 @@ mod tests {
 
     use super::*;
     use crate::call::{
-        ApprovalRespondParams, ClarifyRespondParams, CronAction, CronListParams, CronManageParams,
-        CronSubmitParams, FileAttachParams, ImageAttachBytesParams, MessageReactParams,
-        ModelOptionsParams, ProfilesConfigureParams, ProfilesCreateParams, PromptAttachment,
-        PromptSubmitParams, SessionCreateChatParams, SessionCreateParams, SessionEventsSinceParams,
+        ApprovalRespondParams, ClarifyRespondParams, CommandsCatalogParams, CronAction,
+        CronListParams, CronManageParams, CronSubmitParams, FileAttachParams,
+        ImageAttachBytesParams, McpServersStatusParams, MessageReactParams, ModelOptionsParams,
+        ProfilesConfigureParams, ProfilesCreateParams, PromptAttachment, PromptSubmitParams,
+        SessionCreateChatParams, SessionCreateParams, SessionEventsSinceParams,
         SessionInterruptParams, SessionListParams, SessionMutateParams, SessionResumeParams,
         SessionScope, SessionTranscriptParams, SubmitPromptParams,
     };
 
-    const FIXTURES: [(&str, &str); 19] = [
+    const FIXTURES: [(&str, &str); 20] = [
         ("text", include_str!("../../../fixtures/text.jsonl")),
         (
             "reasoning",
@@ -433,6 +434,10 @@ mod tests {
         (
             "attachments",
             include_str!("../../../fixtures/attachments.jsonl"),
+        ),
+        (
+            "details_rpc",
+            include_str!("../../../fixtures/details_rpc.jsonl"),
         ),
     ];
 
@@ -634,6 +639,13 @@ mod tests {
                 path: opt_str(&params["path"]),
                 data_url: opt_str(&params["data_url"]),
                 name: opt_str(&params["name"]),
+            }),
+            "mcp.servers.status" => Call::McpServersStatus(McpServersStatusParams {
+                profile: req_str(&params["profile"]),
+            }),
+            "commands.catalog" => Call::CommandsCatalog(CommandsCatalogParams {
+                session_id: opt_str(&params["session_id"]),
+                profile: opt_str(&params["profile"]),
             }),
             other => panic!("unexpected recorded outbound method: {other}"),
         }

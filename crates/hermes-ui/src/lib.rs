@@ -6,10 +6,12 @@ mod form;
 mod header;
 mod icon;
 mod inspector;
+mod model_menu;
 mod motion;
 mod new_bot;
 mod pages;
 mod palette;
+mod routine_dialog;
 mod settings;
 pub mod shortcuts;
 mod sidebar;
@@ -22,17 +24,25 @@ use gpui_kit::*;
 
 pub use avatar::Avatar;
 pub use blocks::{OpenFileHandler, OpenUrlHandler};
-pub use composer::{Composer, InterruptHandler, SendHandler};
+pub use composer::{
+    Composer, DetachHandler, DraftChangeHandler, InterruptHandler, PasteImageHandler, PathsHandler,
+    SendAttachmentsHandler, SendHandler,
+};
 pub use connect::{ConnectHandler, ConnectView};
 pub use icon::Assets;
+pub use inspector::{DetailsTab, RenameBotHandler, SkillItem, SkillSource, StringHandler};
+pub use model_menu::PickModelHandler;
 pub use motion::WindowPrefs;
 pub use new_bot::CreateBotHandler;
 pub use palette::{FuzzyMatch, PaletteAction, fuzzy_match};
+pub use routine_dialog::{RoutineActionHandler, RoutineRunItem};
 pub use settings::{AccentMode, SendKey, SettingsTab, ThemeMode, UserPrefs, UserPrefsHandler};
 pub use sidebar::{ClickHandler, SelectBotHandler};
 pub use tokens::{Appearance, Palette};
 pub use transcript::{AnswerHandler, ReactHandler, ReplyHandler, Transcript};
-pub use window::{BotWindow, PrefsHandler, SelectChatHandler, ToggleSidebar, WindowState};
+pub use window::{
+    BotWindow, DraftsHandler, PrefsHandler, SelectChatHandler, ToggleSidebar, WindowState,
+};
 
 pub struct Shell;
 

@@ -34,9 +34,14 @@ pub(crate) enum Icon {
     Chat,
     SunMoon,
     SignOut,
+    Paperclip,
+    Image,
+    Trash,
+    Play,
+    Pencil,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 30] = [
+const ICONS: [(Icon, &str, &[u8]); 35] = [
     (
         Icon::Plus,
         "icons/plus.svg",
@@ -186,6 +191,31 @@ const ICONS: [(Icon, &str, &[u8]); 30] = [
         Icon::SignOut,
         "icons/sign-out.svg",
         include_bytes!("../assets/icons/sign-out.svg"),
+    ),
+    (
+        Icon::Paperclip,
+        "icons/paperclip.svg",
+        include_bytes!("../assets/icons/paperclip.svg"),
+    ),
+    (
+        Icon::Image,
+        "icons/image.svg",
+        include_bytes!("../assets/icons/image.svg"),
+    ),
+    (
+        Icon::Trash,
+        "icons/trash.svg",
+        include_bytes!("../assets/icons/trash.svg"),
+    ),
+    (
+        Icon::Play,
+        "icons/play.svg",
+        include_bytes!("../assets/icons/play.svg"),
+    ),
+    (
+        Icon::Pencil,
+        "icons/pencil.svg",
+        include_bytes!("../assets/icons/pencil.svg"),
     ),
 ];
 

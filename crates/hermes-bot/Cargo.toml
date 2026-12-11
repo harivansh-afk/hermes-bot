@@ -37,3 +37,7 @@ harness = false
 [[test]]
 name = "hosted"
 harness = false
+
+[[test]]
+name = "e2e_details"
+harness = false

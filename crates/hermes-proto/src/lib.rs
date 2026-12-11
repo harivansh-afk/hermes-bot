@@ -6,20 +6,22 @@ mod http;
 
 pub use call::{
     ApprovalRespondParams, Call, ClarifyRespondParams, ClientCapabilitiesParams,
-    ClientCapabilitiesReply, ClientHelloParams, ClientHelloReply, CronAction, CronJob,
-    CronListParams, CronListReply, CronManageParams, CronManageReply, CronSubmitParams,
-    CronSubmitReply, FileAttachParams, FileAttachReply, ImageAttachBytesParams, ImageAttachReply,
-    MessageReactParams, MessageReactReply, ModelOptionProvider, ModelOptionsParams,
-    ModelOptionsReply, OpenRequest, PluginRow, PluginsListReply, ProfileRow, ProfileSessionSummary,
-    ProfilesConfigureApplied, ProfilesConfigureParams, ProfilesConfigureReply,
-    ProfilesCreateParams, ProfilesCreateReply, ProfilesListReply, PromptAttachment,
-    PromptResponseReply, PromptSubmitParams, PromptSubmitReply, Reply, RuntimeDescribeReply,
-    SessionCreateChatParams, SessionCreateParams, SessionEventsSinceParams,
-    SessionEventsSinceReply, SessionHandleReply, SessionInterruptParams, SessionListParams,
-    SessionListReply, SessionListRow, SessionMutateParams, SessionMutateReply, SessionReplayEntry,
-    SessionResumeParams, SessionScope, SessionSnapshot, SessionTranscriptParams,
-    SessionTranscriptReply, SnapshotInfo, SnapshotPrompt, SubmitPromptParams, TranscriptRow,
-    UiMetaConflict, encode, encode_server_error, encode_server_result,
+    ClientCapabilitiesReply, ClientHelloParams, ClientHelloReply, CommandCategory,
+    CommandsCatalogParams, CommandsCatalogReply, CronAction, CronJob, CronListParams,
+    CronListReply, CronManageParams, CronManageReply, CronSubmitParams, CronSubmitReply,
+    FileAttachParams, FileAttachReply, ImageAttachBytesParams, ImageAttachReply, McpRuntimeStatus,
+    McpServerRow, McpServersStatusParams, McpServersStatusReply, MessageReactParams,
+    MessageReactReply, ModelOptionProvider, ModelOptionsParams, ModelOptionsReply, OpenRequest,
+    PluginRow, PluginsListReply, ProfileRow, ProfileSessionSummary, ProfilesConfigureApplied,
+    ProfilesConfigureParams, ProfilesConfigureReply, ProfilesCreateParams, ProfilesCreateReply,
+    ProfilesListReply, PromptAttachment, PromptResponseReply, PromptSubmitParams,
+    PromptSubmitReply, Reply, RuntimeDescribeReply, SessionCreateChatParams, SessionCreateParams,
+    SessionEventsSinceParams, SessionEventsSinceReply, SessionHandleReply, SessionInterruptParams,
+    SessionListParams, SessionListReply, SessionListRow, SessionMutateParams, SessionMutateReply,
+    SessionReplayEntry, SessionResumeParams, SessionScope, SessionSnapshot,
+    SessionTranscriptParams, SessionTranscriptReply, SkillCatalogEntry, SnapshotInfo,
+    SnapshotPrompt, SubmitPromptParams, TranscriptRow, UiMetaConflict, encode, encode_server_error,
+    encode_server_result,
 };
 pub use connection::{CallId, ConnState, Connection, Input, Output, backoff_millis};
 pub use event::{
@@ -32,7 +34,8 @@ pub use event::{
 };
 pub use frame::{DecodeError, Inbound, RpcError, decode};
 pub use http::{
-    MEDIA_MAX_BYTES, MediaBytes, RoutineRun, RoutineRunsReply, SessionSearchHit,
-    SessionSearchReply, SkillContent, SkillProvenance, SkillRow, SkillsList, decode_http_json,
+    ConfigModelAliases, MEDIA_MAX_BYTES, MediaBytes, ModelAliasEntry, RoutineRun, RoutineRunsReply,
+    SessionSearchHit, SessionSearchReply, SkillContent, SkillProvenance, SkillRow, SkillsList,
+    decode_http_json,
 };
 pub use serde_json::Value as Json;

@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
 use hermes_proto::{
-    ApprovalRespondParams, Call, ClarifyRespondParams, ConnState, CronAction, CronJob,
-    CronListParams, CronManageParams, CronSubmitParams, Envelope, Event, FileAttachParams,
-    ImageAttachBytesParams, Json, MessageReactParams, ModelOptionProvider, ModelOptionsParams,
+    ApprovalRespondParams, Call, ClarifyRespondParams, CommandsCatalogParams, CommandsCatalogReply,
+    ConnState, CronAction, CronJob, CronListParams, CronManageParams, CronSubmitParams, Envelope,
+    Event, FileAttachParams, ImageAttachBytesParams, Json, McpRuntimeStatus, McpServerRow,
+    McpServersStatusParams, MessageReactParams, ModelOptionProvider, ModelOptionsParams,
     ModelOptionsReply, PluginRow, ProfileRow, ProfilesConfigureReply, ProfilesCreateParams,
     ProfilesListReply, PromptAttachment, PromptSubmitParams, Reply, RpcError,
     SessionCreateChatParams, SessionCreateParams, SessionEventsSinceParams,
@@ -18,8 +19,8 @@ use crate::chat::{
 };
 use crate::meta::{BotMeta, BotMetaPatch, empty_object, json_object};
 use crate::roster::{
-    Attention, BotSummary, ChatSummary, Creation, Link, ModelChoice, Plugin, ReactionTarget,
-    Routine, SavedBot, SavedRoster, ServerReply,
+    Attention, BotSummary, ChatSummary, Creation, Link, McpServer, McpStatus, ModelChoice, Plugin,
+    ReactionTarget, Routine, RoutineState, SavedBot, SavedRoster, ServerReply, SlashCommand,
 };
 use crate::row::{ActivityLine, Attachment, Question, Row, RowBody, RowId, Step};
 use crate::schedule::schedule_words;
@@ -158,6 +159,8 @@ pub enum Input {
     DetachAttachment {
         path: String,
     },
+    ListMcpServers,
+    ListCommands,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -243,6 +246,10 @@ enum Purpose {
         session_id: String,
         mime: String,
     },
+    McpServers {
+        profile: String,
+    },
+    Commands,
 }
 
 #[derive(Debug)]
@@ -265,6 +272,7 @@ struct Bot {
     pending_bot_outbox: Vec<Outgoing>,
     unread: bool,
     routines: Option<Vec<Routine>>,
+    mcp_servers: Option<Vec<McpServer>>,
     meta: BotMeta,
 }
 
@@ -284,6 +292,7 @@ pub struct Client {
     plugins: Option<Vec<Plugin>>,
     models: Vec<ModelChoice>,
     model_aliases: BTreeMap<String, (String, String)>,
+    commands: Vec<SlashCommand>,
     clarify_batch: bool,
     server_version: Option<String>,
 }
@@ -305,6 +314,7 @@ impl Client {
             plugins: None,
             models: Vec::new(),
             model_aliases: BTreeMap::new(),
+            commands: Vec::new(),
             clarify_batch: false,
             server_version: None,
         }
@@ -412,6 +422,14 @@ impl Client {
 
     pub fn routines(&self) -> Option<&[Routine]> {
         self.selected_bot()?.routines.as_deref()
+    }
+
+    pub fn mcp_servers(&self) -> Option<&[McpServer]> {
+        self.selected_bot()?.mcp_servers.as_deref()
+    }
+
+    pub fn commands(&self) -> &[SlashCommand] {
+        &self.commands
     }
 
     pub fn plugins(&self) -> Option<&[Plugin]> {
@@ -582,6 +600,8 @@ impl Client {
                 mime,
             } => self.attach_file(path, data_url, name, mime),
             Input::DetachAttachment { path } => self.detach_attachment(&path),
+            Input::ListMcpServers => self.list_mcp_servers(),
+            Input::ListCommands => self.list_commands(),
             _ => {}
         }
     }
@@ -798,6 +818,10 @@ impl Client {
             }
             (Purpose::Plugins, Ok(Reply::PluginsList(list))) => {
                 self.plugins = Some(list.plugins.into_iter().map(plugin).collect());
+            }
+            (Purpose::McpServers { profile }, reply) => self.mcp_servers_listed(&profile, reply),
+            (Purpose::Commands, Ok(Reply::CommandsCatalog(catalog))) => {
+                self.commands = slash_commands(catalog);
             }
             (
                 Purpose::React {
@@ -2125,6 +2149,53 @@ impl Client {
         self.call(Purpose::Plugins, Call::PluginsList);
     }
 
+    fn list_mcp_servers(&mut self) {
+        if self.link != Link::Online {
+            return;
+        }
+        let Some(profile) = self.selected_bot().map(|bot| bot.profile.clone()) else {
+            return;
+        };
+        self.call(
+            Purpose::McpServers {
+                profile: profile.clone(),
+            },
+            Call::McpServersStatus(McpServersStatusParams { profile }),
+        );
+    }
+
+    fn mcp_servers_listed(&mut self, profile: &str, reply: Result<Reply, RpcError>) {
+        let Some(bot) = self.bot_mut(profile) else {
+            return;
+        };
+        match reply {
+            Ok(Reply::McpServersStatus(status)) => {
+                bot.mcp_servers = Some(status.servers.into_iter().map(mcp_server).collect());
+            }
+            _ => {
+                bot.mcp_servers.get_or_insert_default();
+            }
+        }
+    }
+
+    fn list_commands(&mut self) {
+        if self.link != Link::Online {
+            return;
+        }
+        let profile = self.selected_bot().map(|bot| bot.profile.clone());
+        let session_id = self
+            .selected_bot()
+            .and_then(Bot::active_chat_id)
+            .map(str::to_owned);
+        self.call(
+            Purpose::Commands,
+            Call::CommandsCatalog(CommandsCatalogParams {
+                session_id,
+                profile,
+            }),
+        );
+    }
+
     fn react(&mut self, target: ReactionTarget, emoji: Option<String>) {
         if self.link != Link::Online {
             return;
@@ -2344,13 +2415,7 @@ fn without_cli_hint(message: &str) -> &str {
 }
 
 fn routine(job: CronJob) -> Routine {
-    let state = job.state.unwrap_or_else(|| {
-        if job.enabled {
-            "scheduled".to_owned()
-        } else {
-            "paused".to_owned()
-        }
-    });
+    let state = RoutineState::parse(job.state.as_deref(), job.enabled);
     Routine {
         id: job.job_id,
         name: job.name,
@@ -2362,6 +2427,61 @@ fn routine(job: CronJob) -> Routine {
         last_status: job.last_status,
         prompt_preview: job.prompt_preview,
     }
+}
+
+fn mcp_server(row: McpServerRow) -> McpServer {
+    let status = match row.status {
+        McpRuntimeStatus::Connected => McpStatus::Connected,
+        McpRuntimeStatus::Disabled => McpStatus::Disabled,
+        McpRuntimeStatus::Connecting => McpStatus::Connecting,
+        McpRuntimeStatus::Failed => McpStatus::Failed,
+        McpRuntimeStatus::Lazy => McpStatus::Lazy,
+        McpRuntimeStatus::Configured => McpStatus::Configured,
+    };
+    McpServer {
+        name: row.name,
+        transport: row.transport,
+        tools: row.tools,
+        status,
+        needs_auth: row.needs_auth,
+    }
+}
+
+fn slash_commands(catalog: CommandsCatalogReply) -> Vec<SlashCommand> {
+    let mut seen = BTreeMap::new();
+    let mut out = Vec::new();
+    for category in catalog.categories {
+        for pair in category.pairs {
+            if let Some(name) = pair.first().filter(|s| !s.is_empty())
+                && seen.insert(name.clone(), ()).is_none()
+            {
+                let description = pair.get(1).cloned().unwrap_or_default();
+                out.push(SlashCommand {
+                    name: name.clone(),
+                    description,
+                    category: category.name.clone(),
+                });
+            }
+        }
+    }
+    for pair in catalog.pairs {
+        if let Some(name) = pair.first().filter(|s| !s.is_empty())
+            && seen.insert(name.clone(), ()).is_none()
+        {
+            let description = pair.get(1).cloned().unwrap_or_default();
+            let category = if catalog.skills.contains_key(name) {
+                "Skills".to_owned()
+            } else {
+                String::new()
+            };
+            out.push(SlashCommand {
+                name: name.clone(),
+                description,
+                category,
+            });
+        }
+    }
+    out
 }
 
 fn plugin(row: PluginRow) -> Plugin {
@@ -2393,6 +2513,7 @@ impl Bot {
             pending_bot_outbox: Vec::new(),
             unread: false,
             routines: None,
+            mcp_servers: None,
             meta: BotMeta::default(),
         }
     }

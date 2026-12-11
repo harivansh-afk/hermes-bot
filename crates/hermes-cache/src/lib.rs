@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -143,7 +144,8 @@ impl Cache {
     }
 
     pub fn store_prefs(&self, prefs: SavedPrefs) -> Result<(), CacheError> {
-        let payload = json!({
+        let existing_drafts = self.drafts();
+        let mut payload = json!({
             "sidebar_width": prefs.sidebar_width,
             "sidebar_compact": prefs.sidebar_compact,
             "details_width": prefs.details_width,
@@ -153,6 +155,46 @@ impl Cache {
             "notifications": prefs.notifications,
             "notification_sound": prefs.notification_sound,
         });
+        if !existing_drafts.is_empty()
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("drafts".to_owned(), serde_json::to_value(existing_drafts)?);
+        }
+        self.replace(&self.dir.join(PREFS_FILE), &serde_json::to_vec(&payload)?)
+    }
+
+    pub fn drafts(&self) -> BTreeMap<String, String> {
+        let Some(bytes) = fs::read(self.dir.join(PREFS_FILE)).ok() else {
+            return BTreeMap::new();
+        };
+        let Some(value) = serde_json::from_slice::<Value>(&bytes).ok() else {
+            return BTreeMap::new();
+        };
+        value
+            .get("drafts")
+            .and_then(Value::as_object)
+            .map(|map| {
+                map.iter()
+                    .filter_map(|(k, v)| {
+                        let text = v.as_str()?;
+                        (!text.is_empty()).then(|| (k.clone(), text.to_owned()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn store_drafts(&self, drafts: &BTreeMap<String, String>) -> Result<(), CacheError> {
+        let mut payload = fs::read(self.dir.join(PREFS_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        if let Some(obj) = payload.as_object_mut() {
+            let filtered: BTreeMap<&String, &String> =
+                drafts.iter().filter(|(_, v)| !v.is_empty()).collect();
+            obj.insert("drafts".to_owned(), serde_json::to_value(filtered)?);
+        }
         self.replace(&self.dir.join(PREFS_FILE), &serde_json::to_vec(&payload)?)
     }
 

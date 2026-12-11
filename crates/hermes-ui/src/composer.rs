@@ -1,34 +1,68 @@
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::{
     base::{
         RoleOverride,
-        input::{InputAccessibility, InputBase, InputEditorStyle, InputEvent, TextareaState},
-        motion::{Transition, TransitionState},
+        input::{
+            InputAccessibility, InputBase, InputEditorStyle, InputEvent, Position, TextareaState,
+        },
+        motion::{Easing, Transition, TransitionState},
     },
     prelude::FluentBuilder as _,
     *,
 };
 use hermes_avatar::Color;
+use hermes_core::{Attachment, ModelChoice, SlashCommand};
 
 use crate::icon::{Icon, icon};
+use crate::model_menu::{ModelMenu, PickModelHandler};
 use crate::motion::{RoundButton, round_button};
+use crate::sidebar::ClickHandler;
 use crate::tokens::{self, Appearance, BotAccent, Palette};
 
 pub type SendHandler = Box<dyn Fn(String, &mut Window, &mut App)>;
+pub type SendAttachmentsHandler = Rc<dyn Fn(String, &mut Window, &mut App)>;
 pub type InterruptHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type DetachHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+pub type PasteImageHandler = Rc<dyn Fn(String, Vec<u8>, &mut Window, &mut App)>;
+pub type PathsHandler = Rc<dyn Fn(Vec<PathBuf>, &mut Window, &mut App)>;
+pub type DraftChangeHandler = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+const MAX_SLASH_ITEMS: usize = 8;
 
 pub struct Composer {
     input: Entity<TextareaState>,
     appearance: Appearance,
     bot_color: Color,
     model: String,
+    pending_model: Option<String>,
+    models: Vec<ModelChoice>,
+    model_menu: Option<Entity<ModelMenu>>,
+    attach_menu_open: bool,
+    attachments: Vec<Attachment>,
+    reply: Option<String>,
+    commands: Vec<SlashCommand>,
+    slash_index: usize,
+    slash_dismissed: Option<String>,
     running: bool,
+    send_with_cmd_enter: bool,
     hovered: bool,
     height_motion: TransitionState<f32>,
     radius_motion: TransitionState<f32>,
+    stop_fade: TransitionState<f32>,
     on_send: SendHandler,
+    on_send_with_attachments: Option<SendAttachmentsHandler>,
     on_interrupt: Option<InterruptHandler>,
+    on_open_models: Option<ClickHandler>,
+    on_pick_model: Option<PickModelHandler>,
+    on_pick_file: Option<ClickHandler>,
+    on_pick_image: Option<ClickHandler>,
+    on_detach: Option<DetachHandler>,
+    on_paste_image: Option<PasteImageHandler>,
+    on_drop_paths: Option<PathsHandler>,
+    on_open_commands: Option<ClickHandler>,
+    on_draft_change: Option<DraftChangeHandler>,
     _subscription: Subscription,
 }
 
@@ -58,8 +92,10 @@ impl Composer {
             &input,
             window,
             |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
-                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { secondary, shift } => {
+                    this.handle_enter(*secondary, *shift, window, cx)
+                }
+                InputEvent::Change => this.handle_input_change(window, cx),
                 _ => {}
             },
         );
@@ -68,12 +104,33 @@ impl Composer {
             appearance,
             bot_color: Color::Blue,
             model: String::new(),
+            pending_model: None,
+            models: Vec::new(),
+            model_menu: None,
+            attach_menu_open: false,
+            attachments: Vec::new(),
+            reply: None,
+            commands: Vec::new(),
+            slash_index: 0,
+            slash_dismissed: None,
             running: false,
+            send_with_cmd_enter: false,
             hovered: false,
             height_motion: TransitionState::default(),
             radius_motion: TransitionState::default(),
+            stop_fade: TransitionState::default(),
             on_send: Box::new(on_send),
+            on_send_with_attachments: None,
             on_interrupt: None,
+            on_open_models: None,
+            on_pick_model: None,
+            on_pick_file: None,
+            on_pick_image: None,
+            on_detach: None,
+            on_paste_image: None,
+            on_drop_paths: None,
+            on_open_commands: None,
+            on_draft_change: None,
             _subscription: subscription,
         }
     }
@@ -81,6 +138,50 @@ impl Composer {
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         let handle = self.input.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
+    }
+
+    pub fn text(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
+    pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.input.read(cx).value().to_string();
+        if current == text {
+            return;
+        }
+        let owned = text.to_owned();
+        self.input.update(cx, |state, cx| {
+            state.set_value(owned, window, cx);
+        });
+        self.slash_dismissed = None;
+        self.slash_index = 0;
+        cx.notify();
+    }
+
+    pub fn prefill(
+        &mut self,
+        text: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = text.into();
+        let end = end_position(&text);
+        self.input.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+            state.set_cursor_position(end, window, cx);
+        });
+        self.slash_dismissed = None;
+        self.slash_index = 0;
+        cx.notify();
+    }
+
+    pub fn set_reply(&mut self, reply: Option<String>, cx: &mut Context<Self>) {
+        let cleaned = reply.map(|r| r.trim().to_owned()).filter(|r| !r.is_empty());
+        if self.reply == cleaned {
+            return;
+        }
+        self.reply = cleaned;
+        cx.notify();
     }
 
     pub fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
@@ -92,6 +193,9 @@ impl Composer {
             state.set_editor_style(editor_style(appearance));
             cx.notify();
         });
+        if let Some(menu) = &self.model_menu {
+            menu.update(cx, |menu, cx| menu.set_appearance(appearance, cx));
+        }
         cx.notify();
     }
 
@@ -107,7 +211,45 @@ impl Composer {
         if self.model == model {
             return;
         }
-        self.model = model;
+        self.model = model.clone();
+        if let Some(menu) = &self.model_menu {
+            menu.update(cx, |menu, cx| menu.set_current_model(model, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn set_pending_model(&mut self, pending: Option<String>, cx: &mut Context<Self>) {
+        if self.pending_model == pending {
+            return;
+        }
+        self.pending_model = pending;
+        cx.notify();
+    }
+
+    pub fn set_models(&mut self, models: &[ModelChoice], cx: &mut Context<Self>) {
+        if self.models == models {
+            return;
+        }
+        self.models = models.to_vec();
+        if let Some(menu) = &self.model_menu {
+            menu.update(cx, |menu, cx| menu.set_models(models, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn set_attachments(&mut self, attachments: &[Attachment], cx: &mut Context<Self>) {
+        if self.attachments == attachments {
+            return;
+        }
+        self.attachments = attachments.to_vec();
+        cx.notify();
+    }
+
+    pub fn set_commands(&mut self, commands: &[SlashCommand], cx: &mut Context<Self>) {
+        if self.commands == commands {
+            return;
+        }
+        self.commands = commands.to_vec();
         cx.notify();
     }
 
@@ -119,8 +261,66 @@ impl Composer {
         cx.notify();
     }
 
+    pub fn set_send_with_cmd_enter(&mut self, cmd_enter: bool, cx: &mut Context<Self>) {
+        if self.send_with_cmd_enter == cmd_enter {
+            return;
+        }
+        self.send_with_cmd_enter = cmd_enter;
+        self.input
+            .update(cx, |state, cx| state.set_submit_on_enter(!cmd_enter, cx));
+        cx.notify();
+    }
+
     pub fn set_on_interrupt(&mut self, handler: InterruptHandler) {
         self.on_interrupt = Some(handler);
+    }
+
+    pub fn set_on_send_with_attachments(&mut self, handler: SendAttachmentsHandler) {
+        self.on_send_with_attachments = Some(handler);
+    }
+
+    pub fn set_on_open_models(&mut self, handler: ClickHandler) {
+        self.on_open_models = Some(handler);
+    }
+
+    pub fn set_on_pick_model(&mut self, handler: PickModelHandler) {
+        self.on_pick_model = Some(handler);
+    }
+
+    pub fn set_on_pick_file(&mut self, handler: ClickHandler) {
+        self.on_pick_file = Some(handler);
+    }
+
+    pub fn set_on_pick_image(&mut self, handler: ClickHandler) {
+        self.on_pick_image = Some(handler);
+    }
+
+    pub fn set_on_detach(&mut self, handler: DetachHandler) {
+        self.on_detach = Some(handler);
+    }
+
+    pub fn set_on_paste_image(&mut self, handler: PasteImageHandler) {
+        self.on_paste_image = Some(handler);
+    }
+
+    pub fn set_on_drop_paths(&mut self, handler: PathsHandler) {
+        self.on_drop_paths = Some(handler);
+    }
+
+    pub fn set_on_open_commands(&mut self, handler: ClickHandler) {
+        self.on_open_commands = Some(handler);
+    }
+
+    pub fn set_on_draft_change(&mut self, handler: DraftChangeHandler) {
+        self.on_draft_change = Some(handler);
+    }
+
+    pub fn close_popups(&mut self, cx: &mut Context<Self>) {
+        let changed = self.model_menu.take().is_some() || self.attach_menu_open;
+        self.attach_menu_open = false;
+        if changed {
+            cx.notify();
+        }
     }
 
     pub fn set_placeholder(
@@ -141,18 +341,253 @@ impl Composer {
     }
 
     pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value().to_string();
-        if text.trim().is_empty() {
+        let raw = self.input.read(cx).value().to_string();
+        if raw.trim().is_empty() && self.attachments.is_empty() {
             return;
         }
+        let body = match self.reply.take() {
+            Some(quote) => format_reply_payload(&quote, &raw),
+            None => raw,
+        };
         self.input.update(cx, |state, cx| state.clean(window, cx));
-        (self.on_send)(text, window, cx);
+        self.slash_dismissed = None;
+        self.slash_index = 0;
+        if let Some(handler) = self.on_draft_change.clone() {
+            handler(String::new(), window, cx);
+        }
+        if let Some(handler) = self.on_send_with_attachments.clone() {
+            handler(body, window, cx);
+        } else {
+            (self.on_send)(body, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn handle_enter(
+        &mut self,
+        secondary: bool,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let should_submit = if self.send_with_cmd_enter {
+            secondary
+        } else {
+            !shift
+        };
+        if !should_submit {
+            return;
+        }
+        if self.apply_slash_selection(window, cx) {
+            return;
+        }
+        self.submit(window, cx);
+    }
+
+    fn handle_input_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.input.read(cx).value().to_string();
+        if let Some(dismissed) = &self.slash_dismissed
+            && dismissed != &value
+        {
+            self.slash_dismissed = None;
+        }
+        if slash_query(&value).is_some()
+            && self.commands.is_empty()
+            && let Some(handler) = self.on_open_commands.clone()
+        {
+            handler(window, cx);
+        }
+        self.slash_index = 0;
+        if let Some(handler) = self.on_draft_change.clone() {
+            handler(value, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_model_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.attach_menu_open = false;
+        if self.model_menu.take().is_some() {
+            self.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        if let Some(handler) = self.on_open_models.clone() {
+            handler(window, cx);
+        }
+        let entity = cx.entity();
+        let on_pick: PickModelHandler = match self.on_pick_model.clone() {
+            Some(handler) => handler,
+            None => Rc::new(|_, _, _, _| {}),
+        };
+        let on_close: ClickHandler = Rc::new(move |window, cx| {
+            entity.update(cx, |this, cx| {
+                this.model_menu = None;
+                this.focus(window, cx);
+                cx.notify();
+            });
+        });
+        let models = self.models.clone();
+        let current = self.model.clone();
+        let appearance = self.appearance;
+        self.model_menu =
+            Some(cx.new(|cx| {
+                ModelMenu::new(models, current, appearance, on_pick, on_close, window, cx)
+            }));
+        cx.notify();
+    }
+
+    fn toggle_attach_menu(&mut self, cx: &mut Context<Self>) {
+        self.model_menu = None;
+        self.attach_menu_open = !self.attach_menu_open;
+        cx.notify();
+    }
+
+    fn pick_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.attach_menu_open = false;
+        if let Some(handler) = self.on_pick_file.clone() {
+            handler(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn pick_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.attach_menu_open = false;
+        if let Some(handler) = self.on_pick_image.clone() {
+            handler(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn detach(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handler) = self.on_detach.clone() {
+            handler(path, window, cx);
+        }
     }
 
     fn interrupt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(handler) = self.on_interrupt.clone() {
             handler(window, cx);
         }
+    }
+
+    fn active_slash_matches(&self, raw_value: &str) -> Vec<usize> {
+        if self.slash_dismissed.as_deref() == Some(raw_value) {
+            return Vec::new();
+        }
+        let Some(query) = slash_query(raw_value) else {
+            return Vec::new();
+        };
+        filter_slash_commands(&self.commands, query)
+    }
+
+    fn apply_slash_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let raw = self.input.read(cx).value().to_string();
+        let matches = self.active_slash_matches(&raw);
+        let Some(&idx) = matches.get(self.slash_index) else {
+            return false;
+        };
+        self.insert_slash_command(idx, window, cx);
+        true
+    }
+
+    fn insert_slash_command(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(cmd) = self.commands.get(idx) else {
+            return;
+        };
+        let inserted = format!("{} ", cmd.name);
+        self.prefill(inserted.clone(), window, cx);
+        if let Some(handler) = self.on_draft_change.clone() {
+            handler(inserted, window, cx);
+        }
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let paste_chord = (event.keystroke.modifiers.platform || event.keystroke.modifiers.control)
+            && key.eq_ignore_ascii_case("v");
+        if paste_chord && self.try_paste_clipboard_attachment(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        let raw = self.input.read(cx).value().to_string();
+        let matches = self.active_slash_matches(&raw);
+        if !matches.is_empty() {
+            match key {
+                "down" => {
+                    cx.stop_propagation();
+                    self.slash_index = (self.slash_index + 1) % matches.len();
+                    cx.notify();
+                    return;
+                }
+                "up" => {
+                    cx.stop_propagation();
+                    self.slash_index = (self.slash_index + matches.len() - 1) % matches.len();
+                    cx.notify();
+                    return;
+                }
+                "escape" => {
+                    cx.stop_propagation();
+                    self.slash_dismissed = Some(raw);
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if key == "escape" {
+            if self.attach_menu_open {
+                cx.stop_propagation();
+                self.attach_menu_open = false;
+                cx.notify();
+            } else if self.reply.take().is_some() {
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }
+    }
+
+    fn try_paste_clipboard_attachment(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(item) = cx.read_from_clipboard() else {
+            return false;
+        };
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::Image(image) => {
+                    if let Some(handler) = self.on_paste_image.clone() {
+                        let filename = image_filename(image.format());
+                        handler(filename, image.bytes().to_vec(), window, cx);
+                        return true;
+                    }
+                }
+                ClipboardEntry::ExternalPaths(paths) => {
+                    if let Some(handler) = self.on_drop_paths.clone() {
+                        handler(paths.paths().to_vec(), window, cx);
+                        return true;
+                    }
+                }
+                ClipboardEntry::String(_) => {}
+            }
+        }
+        false
+    }
+
+    fn display_model_name(&self) -> (String, bool) {
+        if let Some(pending) = &self.pending_model {
+            return (self.resolve_label(pending), true);
+        }
+        (self.resolve_label(&self.model), false)
+    }
+
+    fn resolve_label(&self, model: &str) -> String {
+        if let Some(choice) = self.models.iter().find(|c| c.model == model) {
+            return choice.label.clone();
+        }
+        short_model(model).to_owned()
     }
 }
 
@@ -163,21 +598,18 @@ impl Render for Composer {
         let focus_handle = self.input.read(cx).focus_handle(cx);
         let focused = focus_handle.is_focused(window);
         let raw_value = self.input.read(cx).value().to_string();
-        let expanded = !raw_value.is_empty();
         let has_text = !raw_value.trim().is_empty();
-        let show_stop = self.running && !has_text;
+        let has_payload = has_text || !self.attachments.is_empty();
+        let expanded =
+            !raw_value.is_empty() || !self.attachments.is_empty() || self.reply.is_some();
+        let show_stop = self.running && !has_payload;
 
-        let target_height = if expanded {
-            let lines = raw_value
-                .split('\n')
-                .count()
-                .clamp(tokens::COMPOSER_MIN_ROWS, tokens::COMPOSER_MAX_ROWS);
-            let text_h =
-                (lines as f32 * tokens::LINE_HEIGHT_BASE).min(tokens::COMPOSER_MAX_TEXT_HEIGHT);
-            tokens::COMPOSER_TEXT_TOP_PAD + text_h + tokens::COMPOSER_CONTROLS_HEIGHT
-        } else {
-            tokens::COMPOSER_COLLAPSED_HEIGHT
-        };
+        let target_height = compute_target_height(
+            expanded,
+            &raw_value,
+            !self.attachments.is_empty(),
+            self.reply.is_some(),
+        );
         let target_radius = if expanded {
             tokens::RADIUS_BUBBLE
         } else {
@@ -199,6 +631,16 @@ impl Render for Composer {
             .radius_motion
             .sample(target_radius, policy, window, cx)
             .value;
+        let stop_alpha = self
+            .stop_fade
+            .sample(
+                if show_stop { 1.0 } else { 0.0 },
+                Transition::new(tokens::DURATION_STOP_MORPH).easing(Easing::EaseOut),
+                window,
+                cx,
+            )
+            .value
+            .clamp(0.0, 1.0);
 
         let border_color = if focused || self.hovered {
             palette.border_primary
@@ -206,6 +648,8 @@ impl Render for Composer {
             palette.border_secondary
         };
 
+        let entity = cx.entity();
+        let attach_entity = entity.clone();
         let attach_btn = round_button(
             RoundButton {
                 id: "composer-attach",
@@ -223,22 +667,27 @@ impl Render for Composer {
                 tokens::COMPOSER_PLUS_SIZE,
                 rgba(palette.icon_secondary),
             ),
-            None,
+            Some(Box::new(move |_, cx| {
+                attach_entity.update(cx, |this, cx| this.toggle_attach_menu(cx));
+            })),
             window,
             cx,
         );
 
-        let entity = cx.entity();
         let trailing_btn = action_button(
-            show_stop,
-            has_text,
-            palette,
-            accent,
+            ActionButtonSpec {
+                show_stop,
+                has_payload,
+                running: self.running,
+                stop_alpha,
+                palette,
+                accent,
+            },
             entity.clone(),
             window,
             cx,
         );
-        let model_label = short_model(&self.model);
+        let (model_label, is_pending) = self.display_model_name();
         let input_entity = self.input.clone();
         let input_field = InputBase::new("composer-input")
             .semantic_owner(self.input.entity_id())
@@ -256,6 +705,7 @@ impl Render for Composer {
             })
             .child(self.input.clone());
 
+        let model_entity = entity.clone();
         let trailing_controls = div()
             .flex()
             .flex_row()
@@ -263,20 +713,38 @@ impl Render for Composer {
             .gap(px(tokens::COMPOSER_GAP))
             .flex_shrink_0()
             .when(!model_label.is_empty(), |d| {
-                d.child(
-                    div()
-                        .id("composer-model")
-                        .test_support()
-                        .role(Role::Label)
-                        .aria_label(model_label.to_owned())
-                        .whitespace_nowrap()
-                        .text_size(px(tokens::FONT_SIZE_XS))
-                        .line_height(px(tokens::LINE_HEIGHT_XS))
-                        .text_color(rgba(palette.text_tertiary))
-                        .child(model_label.to_owned()),
-                )
+                d.child(model_trigger(
+                    model_label,
+                    is_pending,
+                    palette,
+                    model_entity,
+                ))
             })
             .child(trailing_btn);
+
+        let slash_matches = self.active_slash_matches(&raw_value);
+        let slash_popup = (!slash_matches.is_empty()).then(|| {
+            slash_menu(
+                &self.commands,
+                &slash_matches,
+                self.slash_index,
+                palette,
+                entity.clone(),
+            )
+        });
+        let attach_popup = self.attach_menu_open.then(|| {
+            attach_menu(
+                self.attachments.len() < tokens::COMPOSER_MAX_ATTACHMENTS,
+                palette,
+                entity.clone(),
+            )
+        });
+        let reply_bar = self
+            .reply
+            .as_deref()
+            .map(|quote| reply_banner(quote, accent, palette, entity.clone()));
+        let attach_strip = (!self.attachments.is_empty())
+            .then(|| attachment_strip(&self.attachments, palette, entity.clone()));
 
         let frame = div()
             .id("composer")
@@ -292,7 +760,8 @@ impl Render for Composer {
             .on_hover(cx.listener(|this, &hovered, _, cx| {
                 this.hovered = hovered;
                 cx.notify();
-            }));
+            }))
+            .capture_key_down(cx.listener(Self::handle_key_down));
 
         let frame = if expanded {
             frame
@@ -302,6 +771,8 @@ impl Render for Composer {
                 .flex()
                 .flex_col()
                 .justify_between()
+                .children(reply_bar)
+                .children(attach_strip)
                 .child(
                     div()
                         .id("composer-input-row")
@@ -339,6 +810,43 @@ impl Render for Composer {
                 .child(trailing_controls)
         };
 
+        let container = div()
+            .relative()
+            .w_full()
+            .max_w(px(tokens::COMPOSER_MAX_WIDTH))
+            .child(frame)
+            .when_some(attach_popup, |d, popup| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom_full()
+                        .left_0()
+                        .pb(px(tokens::COMPOSER_GAP))
+                        .child(popup),
+                )
+            })
+            .when_some(self.model_menu.clone(), |d, menu| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom_full()
+                        .right_0()
+                        .pb(px(tokens::COMPOSER_GAP))
+                        .child(menu),
+                )
+            })
+            .when_some(slash_popup, |d, popup| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom_full()
+                        .left_0()
+                        .right_0()
+                        .pb(px(tokens::COMPOSER_GAP))
+                        .child(popup),
+                )
+            });
+
         div()
             .w_full()
             .flex_shrink_0()
@@ -347,81 +855,611 @@ impl Render for Composer {
             .flex()
             .flex_row()
             .justify_center()
-            .child(frame)
+            .child(container)
     }
 }
 
-fn action_button(
+struct ActionButtonSpec {
     show_stop: bool,
-    has_text: bool,
+    has_payload: bool,
+    running: bool,
+    stop_alpha: f32,
     palette: Palette,
     accent: BotAccent,
+}
+
+fn action_button(
+    spec: ActionButtonSpec,
     entity: Entity<Composer>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    if show_stop {
-        return round_button(
-            RoundButton {
-                id: "composer-stop",
-                label: "Stop".into(),
-                size: tokens::COMPOSER_BUTTON_SIZE,
-                bg: rgb(palette.danger_primary).into(),
-                hover_bg: rgb(palette.danger_primary_hover).into(),
-                border: None,
-                shadows: Vec::new(),
-                enabled: true,
-            },
-            div()
-                .w(px(tokens::COMPOSER_STOP_ICON_SIZE))
-                .h(px(tokens::COMPOSER_STOP_ICON_SIZE))
-                .rounded(px(tokens::COMPOSER_STOP_ICON_RADIUS))
-                .bg(rgb(palette.text_on_primary)),
-            Some(Box::new(move |window, cx| {
-                entity.update(cx, |this, cx| this.interrupt(window, cx));
-            })),
-            window,
-            cx,
-        );
-    }
-
-    let (bg, hover_bg, glyph_color) = if has_text {
-        (
-            Hsla::from(rgb(accent.cta_bg)),
-            Hsla::from(rgb(accent.cta_bg_hover)),
-            rgb(palette.text_on_primary),
-        )
+    let send_bg: Hsla = if spec.has_payload {
+        rgb(spec.accent.cta_bg).into()
     } else {
-        (
-            Hsla::from(rgba(accent.cta_bg_disabled)),
-            Hsla::from(rgba(accent.cta_bg_disabled)),
-            rgb(palette.text_on_primary),
-        )
+        rgba(spec.accent.cta_bg_disabled).into()
     };
+    let send_hover: Hsla = if spec.has_payload {
+        rgb(spec.accent.cta_bg_hover).into()
+    } else {
+        rgba(spec.accent.cta_bg_disabled).into()
+    };
+    let stop_bg: Hsla = rgb(spec.palette.danger_primary).into();
+    let stop_hover: Hsla = rgb(spec.palette.danger_primary_hover).into();
+    let bg = lerp_hsla(send_bg, stop_bg, spec.stop_alpha);
+    let hover_bg = lerp_hsla(send_hover, stop_hover, spec.stop_alpha);
+    let state_marker = match (spec.has_payload, spec.running) {
+        (false, false) => "composer-state-send-disabled",
+        (true, false) => "composer-state-send-ready",
+        (false, true) => "composer-state-stop",
+        (true, true) => "composer-state-send-running",
+    };
+
+    let glyph = div()
+        .id(state_marker)
+        .test_support()
+        .relative()
+        .w(px(tokens::COMPOSER_SEND_ICON_SIZE))
+        .h(px(tokens::COMPOSER_SEND_ICON_SIZE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(spec.stop_alpha < 0.99, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(1.0 - spec.stop_alpha)
+                    .child(icon(
+                        Icon::ArrowUp,
+                        tokens::COMPOSER_SEND_ICON_SIZE,
+                        tokens::COMPOSER_SEND_ICON_SIZE,
+                        rgb(spec.palette.text_on_primary),
+                    )),
+            )
+        })
+        .when(spec.stop_alpha > 0.01, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(spec.stop_alpha)
+                    .child(
+                        div()
+                            .w(px(tokens::COMPOSER_STOP_ICON_SIZE))
+                            .h(px(tokens::COMPOSER_STOP_ICON_SIZE))
+                            .rounded(px(tokens::COMPOSER_STOP_ICON_RADIUS))
+                            .bg(rgb(spec.palette.text_on_primary)),
+                    ),
+            )
+        });
+
+    let (id, label, enabled) = if spec.show_stop {
+        ("composer-stop", "Stop", true)
+    } else {
+        ("composer-send", "Send message", spec.has_payload)
+    };
+    let is_stop = spec.show_stop;
 
     round_button(
         RoundButton {
-            id: "composer-send",
-            label: "Send message".into(),
+            id,
+            label: label.into(),
             size: tokens::COMPOSER_BUTTON_SIZE,
             bg,
             hover_bg,
             border: None,
             shadows: Vec::new(),
-            enabled: has_text,
+            enabled,
         },
-        icon(
-            Icon::ArrowUp,
-            tokens::COMPOSER_SEND_ICON_SIZE,
-            tokens::COMPOSER_SEND_ICON_SIZE,
-            glyph_color,
-        ),
+        glyph,
         Some(Box::new(move |window, cx| {
-            entity.update(cx, |this, cx| this.submit(window, cx));
+            entity.update(cx, |this, cx| {
+                if is_stop {
+                    this.interrupt(window, cx);
+                } else {
+                    this.submit(window, cx);
+                }
+            });
         })),
         window,
         cx,
     )
+}
+
+fn model_trigger(
+    label: String,
+    pending: bool,
+    palette: Palette,
+    entity: Entity<Composer>,
+) -> impl IntoElement {
+    let text_color = if pending {
+        rgba(palette.text_quaternary)
+    } else {
+        rgba(palette.text_tertiary)
+    };
+    let aria = if pending {
+        format!("{label} (pending)")
+    } else {
+        label.clone()
+    };
+    div()
+        .id("composer-model")
+        .test_support()
+        .role(Role::Button)
+        .aria_label(aria)
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .text_size(px(tokens::FONT_SIZE_XS))
+        .line_height(px(tokens::LINE_HEIGHT_XS))
+        .text_color(text_color)
+        .hover(|s| s.text_color(rgb(palette.text_primary)))
+        .on_click(move |_, window, cx| {
+            entity.update(cx, |this, cx| this.toggle_model_menu(window, cx));
+        })
+        .child(
+            div()
+                .id(if pending {
+                    "composer-model-pending"
+                } else {
+                    "composer-model-label"
+                })
+                .test_support()
+                .child(label),
+        )
+}
+
+fn attach_menu(can_attach: bool, palette: Palette, entity: Entity<Composer>) -> AnyElement {
+    let file_entity = entity.clone();
+    let image_entity = entity;
+    div()
+        .id("composer-attach-menu")
+        .test_support()
+        .role(Role::Menu)
+        .aria_label("Attach")
+        .w(px(184.0))
+        .p(px(tokens::MENU_PAD))
+        .rounded(px(tokens::RADIUS_OVERLAY))
+        .bg(rgb(palette.bg_elevated))
+        .border(px(tokens::BORDER_HAIRLINE))
+        .border_color(rgba(palette.border_secondary))
+        .shadow(tokens::popover_shadows(palette))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(attach_menu_row(
+            "composer-attach-file",
+            "Attach file",
+            Icon::Paperclip,
+            can_attach,
+            palette,
+            move |window, cx| {
+                file_entity.update(cx, |this, cx| this.pick_file(window, cx));
+            },
+        ))
+        .child(attach_menu_row(
+            "composer-attach-image",
+            "Attach image",
+            Icon::Image,
+            can_attach,
+            palette,
+            move |window, cx| {
+                image_entity.update(cx, |this, cx| this.pick_image(window, cx));
+            },
+        ))
+        .into_any_element()
+}
+
+fn attach_menu_row(
+    id: &'static str,
+    label: &'static str,
+    glyph: Icon,
+    enabled: bool,
+    palette: Palette,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::MenuItem)
+        .aria_label(label)
+        .h(px(tokens::MENU_ROW_HEIGHT))
+        .px(px(tokens::ROUTINE_ROW_PAD_X))
+        .rounded(px(tokens::RADIUS_ROW))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(tokens::ROUTINE_ROW_GAP))
+        .text_size(px(tokens::FONT_SIZE_BASE))
+        .line_height(px(tokens::LINE_HEIGHT_BASE))
+        .text_color(if enabled {
+            rgb(palette.text_primary)
+        } else {
+            rgba(palette.text_quaternary)
+        })
+        .when(enabled, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.bg(rgba(palette.bg_hover)))
+                .on_click(move |_, window, cx| on_click(window, cx))
+        })
+        .child(icon(
+            glyph,
+            tokens::ROUTINE_ICON_SIZE,
+            tokens::ROUTINE_ICON_SIZE,
+            rgba(palette.icon_secondary),
+        ))
+        .child(label)
+}
+
+fn reply_banner(
+    quote: &str,
+    accent: BotAccent,
+    palette: Palette,
+    entity: Entity<Composer>,
+) -> AnyElement {
+    let preview = quote.lines().next().unwrap_or(quote).trim().to_owned();
+    div()
+        .id("composer-reply")
+        .test_support()
+        .w_full()
+        .pt(px(8.0))
+        .px(px(tokens::COMPOSER_TEXT_PAD_X))
+        .child(
+            div()
+                .h(px(tokens::COMPOSER_REPLY_BAR_HEIGHT))
+                .px(px(8.0))
+                .rounded(px(tokens::RADIUS_MD))
+                .bg(rgba(palette.bg_secondary))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .w(px(2.0))
+                        .h(px(14.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(rgb(accent.cta_bg)),
+                )
+                .child(
+                    div()
+                        .id("composer-reply-text")
+                        .test_support()
+                        .role(Role::Label)
+                        .aria_label(preview.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(tokens::FONT_SIZE_XS))
+                        .line_height(px(tokens::LINE_HEIGHT_XS))
+                        .text_color(rgba(palette.text_secondary))
+                        .child(preview),
+                )
+                .child(
+                    div()
+                        .id("composer-reply-close")
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label("Cancel reply")
+                        .w(px(20.0))
+                        .h(px(20.0))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgba(palette.bg_hover)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_click(move |_, _, cx| {
+                            entity.update(cx, |this, cx| this.set_reply(None, cx));
+                        })
+                        .child(icon(Icon::Close, 10.0, 10.0, rgba(palette.icon_secondary))),
+                ),
+        )
+        .into_any_element()
+}
+
+fn attachment_strip(
+    attachments: &[Attachment],
+    palette: Palette,
+    entity: Entity<Composer>,
+) -> AnyElement {
+    div()
+        .id("composer-attachments")
+        .test_support()
+        .w_full()
+        .pt(px(8.0))
+        .px(px(tokens::COMPOSER_TEXT_PAD_X))
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap(px(6.0))
+        .children(attachments.iter().enumerate().map(|(index, att)| {
+            let is_image = att.mime.starts_with("image/");
+            let remove_path = att.path.clone();
+            let remove_entity = entity.clone();
+            let leading = if is_image {
+                let path = PathBuf::from(&att.path);
+                let thumb = if path.is_file() {
+                    img(path)
+                        .w(px(tokens::COMPOSER_ATTACH_THUMB_SIZE))
+                        .h(px(tokens::COMPOSER_ATTACH_THUMB_SIZE))
+                        .rounded(px(tokens::RADIUS_SM))
+                        .object_fit(ObjectFit::Cover)
+                        .into_any_element()
+                } else {
+                    div()
+                        .w(px(tokens::COMPOSER_ATTACH_THUMB_SIZE))
+                        .h(px(tokens::COMPOSER_ATTACH_THUMB_SIZE))
+                        .rounded(px(tokens::RADIUS_SM))
+                        .bg(rgba(palette.bg_active))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(
+                            Icon::Image,
+                            tokens::ROUTINE_ICON_SIZE,
+                            tokens::ROUTINE_ICON_SIZE,
+                            rgba(palette.icon_secondary),
+                        ))
+                        .into_any_element()
+                };
+                div()
+                    .id(("composer-attachment-thumb", index))
+                    .test_support()
+                    .flex_shrink_0()
+                    .child(thumb)
+                    .into_any_element()
+            } else {
+                icon(
+                    Icon::Paperclip,
+                    tokens::ROUTINE_ICON_SIZE,
+                    tokens::ROUTINE_ICON_SIZE,
+                    rgba(palette.icon_secondary),
+                )
+                .into_any_element()
+            };
+
+            div()
+                .id(("composer-attachment", index))
+                .test_support()
+                .role(Role::ListItem)
+                .aria_label(att.name.clone())
+                .h(px(tokens::COMPOSER_ATTACH_CHIP_HEIGHT))
+                .max_w(px(180.0))
+                .px(px(8.0))
+                .rounded(px(tokens::RADIUS_ROW))
+                .bg(rgba(palette.bg_secondary))
+                .border(px(tokens::BORDER_HAIRLINE))
+                .border_color(rgba(palette.border_tertiary))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(leading)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(tokens::FONT_SIZE_XS))
+                        .line_height(px(tokens::LINE_HEIGHT_XS))
+                        .text_color(rgb(palette.text_primary))
+                        .child(att.name.clone()),
+                )
+                .child(
+                    div()
+                        .id(("composer-attachment-remove", index))
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(format!("Remove {}", att.name))
+                        .w(px(18.0))
+                        .h(px(18.0))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgba(palette.bg_hover)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_click(move |_, window, cx| {
+                            remove_entity
+                                .update(cx, |this, cx| this.detach(&remove_path, window, cx));
+                        })
+                        .child(icon(Icon::Close, 9.0, 9.0, rgba(palette.icon_secondary))),
+                )
+        }))
+        .into_any_element()
+}
+
+fn slash_menu(
+    commands: &[SlashCommand],
+    matches: &[usize],
+    selected: usize,
+    palette: Palette,
+    entity: Entity<Composer>,
+) -> AnyElement {
+    let highlighted = selected.min(matches.len().saturating_sub(1));
+    div()
+        .id("composer-slash-menu")
+        .test_support()
+        .role(Role::Menu)
+        .aria_label("Slash commands")
+        .w_full()
+        .max_h(px(tokens::COMPOSER_SLASH_MAX_HEIGHT))
+        .overflow_y_scroll()
+        .p(px(tokens::MENU_PAD))
+        .rounded(px(tokens::RADIUS_OVERLAY))
+        .bg(rgb(palette.bg_elevated))
+        .border(px(tokens::BORDER_HAIRLINE))
+        .border_color(rgba(palette.border_secondary))
+        .shadow(tokens::popover_shadows(palette))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .children(matches.iter().enumerate().map(|(pos, &cmd_idx)| {
+            let cmd = &commands[cmd_idx];
+            let click_entity = entity.clone();
+            div()
+                .id(("composer-slash-item", pos))
+                .test_support()
+                .role(Role::MenuItem)
+                .aria_label(cmd.name.clone())
+                .h(px(tokens::MENU_ROW_HEIGHT))
+                .px(px(tokens::ROUTINE_ROW_PAD_X))
+                .rounded(px(tokens::RADIUS_ROW))
+                .when(pos == highlighted, |d| d.bg(rgba(palette.bg_active)))
+                .hover(|s| s.bg(rgba(palette.bg_hover)))
+                .cursor_pointer()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(tokens::ROUTINE_ROW_GAP))
+                .on_click(move |_, window, cx| {
+                    click_entity.update(cx, |this, cx| {
+                        this.insert_slash_command(cmd_idx, window, cx);
+                    });
+                })
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(tokens::FONT_SIZE_SM))
+                        .line_height(px(tokens::LINE_HEIGHT_SM))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(palette.text_primary))
+                        .child(cmd.name.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(tokens::FONT_SIZE_XS))
+                        .line_height(px(tokens::LINE_HEIGHT_XS))
+                        .text_color(rgba(palette.text_secondary))
+                        .child(cmd.description.clone()),
+                )
+        }))
+        .into_any_element()
+}
+
+fn compute_target_height(
+    expanded: bool,
+    raw_value: &str,
+    has_attachments: bool,
+    has_reply: bool,
+) -> f32 {
+    if !expanded {
+        return tokens::COMPOSER_COLLAPSED_HEIGHT;
+    }
+    let lines = raw_value
+        .split('\n')
+        .count()
+        .clamp(tokens::COMPOSER_MIN_ROWS, tokens::COMPOSER_MAX_ROWS);
+    let text_h = (lines as f32 * tokens::LINE_HEIGHT_BASE).min(tokens::COMPOSER_MAX_TEXT_HEIGHT);
+    let extra_reply = if has_reply {
+        tokens::COMPOSER_REPLY_BAR_HEIGHT + 8.0
+    } else {
+        0.0
+    };
+    let extra_attach = if has_attachments {
+        tokens::COMPOSER_ATTACH_CHIP_HEIGHT + 8.0
+    } else {
+        0.0
+    };
+    tokens::COMPOSER_TEXT_TOP_PAD
+        + text_h
+        + tokens::COMPOSER_CONTROLS_HEIGHT
+        + extra_reply
+        + extra_attach
+}
+
+fn lerp_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    if t <= 0.001 {
+        return a;
+    }
+    if t >= 0.999 {
+        return b;
+    }
+    let ra = Rgba::from(a);
+    let rb = Rgba::from(b);
+    Rgba {
+        r: ra.r + (rb.r - ra.r) * t,
+        g: ra.g + (rb.g - ra.g) * t,
+        b: ra.b + (rb.b - ra.b) * t,
+        a: ra.a + (rb.a - ra.a) * t,
+    }
+    .into()
+}
+
+fn end_position(text: &str) -> Position {
+    let line = text.bytes().filter(|&b| b == b'\n').count() as u32;
+    let col = text
+        .rsplit('\n')
+        .next()
+        .map_or(0, |tail| tail.chars().count()) as u32;
+    Position::new(line, col)
+}
+
+fn slash_query(value: &str) -> Option<&str> {
+    let rest = value.strip_prefix('/')?;
+    if rest.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(rest)
+}
+
+fn filter_slash_commands(commands: &[SlashCommand], query: &str) -> Vec<usize> {
+    let lower = query.to_ascii_lowercase();
+    commands
+        .iter()
+        .enumerate()
+        .filter(|(_, cmd)| {
+            if lower.is_empty() {
+                return true;
+            }
+            let bare = cmd.name.strip_prefix('/').unwrap_or(&cmd.name);
+            bare.to_ascii_lowercase().contains(&lower)
+                || cmd.description.to_ascii_lowercase().contains(&lower)
+        })
+        .take(MAX_SLASH_ITEMS)
+        .map(|(idx, _)| idx)
+        .collect()
+}
+
+pub(crate) fn format_reply_payload(quote: &str, text: &str) -> String {
+    let quoted = quote
+        .lines()
+        .map(|line| format!("> {}", line.trim()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.trim().is_empty() {
+        quoted
+    } else {
+        format!("{quoted}\n\n{text}")
+    }
+}
+
+fn image_filename(format: ImageFormat) -> String {
+    let ext = match format {
+        ImageFormat::Png => "png",
+        ImageFormat::Jpeg => "jpg",
+        ImageFormat::Webp => "webp",
+        ImageFormat::Gif => "gif",
+        ImageFormat::Bmp => "bmp",
+        ImageFormat::Tiff => "tiff",
+        ImageFormat::Svg => "svg",
+        ImageFormat::Ico => "ico",
+        ImageFormat::Pnm => "pnm",
+    };
+    format!("pasted.{ext}")
 }
 
 pub(crate) fn short_model(model: &str) -> &str {
@@ -449,7 +1487,10 @@ fn editor_style(appearance: Appearance) -> InputEditorStyle {
 
 #[cfg(test)]
 mod tests {
-    use super::short_model;
+    use super::{
+        end_position, filter_slash_commands, format_reply_payload, short_model, slash_query,
+    };
+    use hermes_core::SlashCommand;
 
     #[test]
     fn short_model_takes_last_path_segment() {
@@ -458,5 +1499,45 @@ mod tests {
         assert_eq!(short_model("fake-model"), "fake-model");
         assert_eq!(short_model("provider/model/"), "model");
         assert_eq!(short_model("  "), "");
+    }
+
+    #[test]
+    fn reply_payload_formats_markdown_blockquote() {
+        assert_eq!(
+            format_reply_payload("line 1\nline 2", "my reply"),
+            "> line 1\n> line 2\n\nmy reply"
+        );
+        assert_eq!(format_reply_payload("quoted", ""), "> quoted");
+    }
+
+    #[test]
+    fn slash_query_and_filter_match_prefix_only() {
+        assert_eq!(slash_query("/"), Some(""));
+        assert_eq!(slash_query("/he"), Some("he"));
+        assert_eq!(slash_query("/help arg"), None);
+        assert_eq!(slash_query("hello /help"), None);
+
+        let commands = vec![
+            SlashCommand {
+                name: "/help".to_owned(),
+                description: "Show help".to_owned(),
+                category: "Info".to_owned(),
+            },
+            SlashCommand {
+                name: "/new".to_owned(),
+                description: "Start fresh".to_owned(),
+                category: "Session".to_owned(),
+            },
+        ];
+        assert_eq!(filter_slash_commands(&commands, "he"), vec![0]);
+        assert_eq!(filter_slash_commands(&commands, ""), vec![0, 1]);
+    }
+
+    #[test]
+    fn end_position_points_to_tail_of_single_and_multiline_text() {
+        let single = end_position("Set up a routine: ");
+        assert_eq!((single.line, single.character), (0, 18));
+        let multi = end_position("first\nsecond");
+        assert_eq!((multi.line, multi.character), (1, 6));
     }
 }

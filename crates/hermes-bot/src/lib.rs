@@ -1,6 +1,7 @@
 mod app;
 mod menu;
 mod wire_chrome;
+mod wire_details;
 mod wire_palette;
 
 pub use app::{Account, Setup, ask, open, reopen, window_options};

@@ -89,7 +89,7 @@ pub(crate) fn present_chrome(
         .unwrap_or_default();
     let unread = tracker.update(client.selected(), rows);
     view.set_activity_line(activity, cx);
-    view.set_steps(steps, cx);
+    view.set_steps(&steps, cx);
     view.set_unread_first(unread, cx);
 }
 
@@ -109,5 +109,5 @@ pub(crate) fn tick_if_running(
         .map(|turn| client.steps(turn))
         .unwrap_or_default();
     view.set_activity_line(activity, cx);
-    view.set_steps(steps, cx);
+    view.set_steps(&steps, cx);
 }
