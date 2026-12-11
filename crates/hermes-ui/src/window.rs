@@ -1430,7 +1430,12 @@ impl BotWindow {
         let entity = cx.entity();
         DetailsCallbacks {
             on_close: close_details,
-            on_manage: Self::handler(cx, |this, window, cx| this.open_bot_menu(window, cx)),
+            on_manage: Rc::new({
+                let entity = entity.clone();
+                move |anchor, window, cx| {
+                    entity.update(cx, |this, cx| this.open_bot_menu(anchor, window, cx));
+                }
+            }),
             on_resize_start: start_details_resize,
             on_resize_reset: reset_details,
             on_select_tab: Rc::new({
@@ -1985,10 +1990,17 @@ impl BotWindow {
         cx.notify();
     }
 
-    fn open_bot_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_bot_menu(
+        &mut self,
+        anchor: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(bot) = self.active_bot().cloned() {
-            let anchor = window.mouse_position();
-            self.open_bot_context(bot, anchor, false, window, cx);
+            self.open_bot_context(bot, anchor.origin, false, window, cx);
+            if let Some(menu) = &mut self.context_menu {
+                menu.position = point(anchor.left(), anchor.bottom() + px(tokens::MENU_ANCHOR_GAP));
+            }
         }
     }
 
