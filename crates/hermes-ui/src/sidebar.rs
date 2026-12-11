@@ -99,6 +99,7 @@ pub(crate) enum DropTarget {
     PinEmpty,
     Section(String),
     Uncategorized,
+    Hide,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +126,7 @@ struct CachedAvatar {
 pub(crate) struct SidebarAvatars {
     entries: HashMap<String, CachedAvatar>,
     appearance: Rc<Cell<Appearance>>,
+    dragging: Rc<RefCell<Option<String>>>,
 }
 
 impl SidebarAvatars {
@@ -132,8 +134,27 @@ impl SidebarAvatars {
         self.appearance.set(appearance);
     }
 
-    pub(crate) fn appearance_cell(&self) -> Rc<Cell<Appearance>> {
-        self.appearance.clone()
+    fn is_dragged(&self, profile: &str, cx: &App) -> bool {
+        cx.has_active_drag() && self.dragging.borrow().as_deref() == Some(profile)
+    }
+
+    fn drag_ghost(
+        &self,
+    ) -> impl Fn(&DraggedBot, Point<Pixels>, &mut Window, &mut App) -> Entity<BotDragGhost> + use<>
+    {
+        let appearance = self.appearance.clone();
+        let dragging = self.dragging.clone();
+        move |drag, grab, _, cx| {
+            dragging.replace(Some(drag.profile.clone()));
+            let appearance = appearance.clone();
+            cx.new(|_| BotDragGhost {
+                name: drag.name.clone(),
+                look: drag.look,
+                profile: drag.profile.clone(),
+                appearance,
+                grab,
+            })
+        }
     }
     pub(crate) fn view_for(
         &mut self,
@@ -221,6 +242,7 @@ struct BotDragGhost {
     look: Look,
     profile: String,
     appearance: Rc<Cell<Appearance>>,
+    grab: Point<Pixels>,
 }
 
 impl Render for BotDragGhost {
@@ -231,24 +253,32 @@ impl Render for BotDragGhost {
         div()
             .id("drag-ghost")
             .test_support()
-            .px(px(10.0))
-            .py(px(6.0))
-            .rounded(px(tokens::RADIUS_ROW))
+            .relative()
+            .left(self.grab.x - px(tokens::DRAG_GHOST_WIDTH / 2.0))
+            .top(self.grab.y - px(tokens::DRAG_GHOST_HEIGHT / 2.0))
+            .w(px(tokens::DRAG_GHOST_WIDTH))
+            .h(px(tokens::DRAG_GHOST_HEIGHT))
+            .pt(px(tokens::DRAG_GHOST_PAD_TOP))
+            .px(px(tokens::PINNED_TILE_PAD_X))
+            .rounded(px(tokens::RADIUS_PINNED_TILE))
             .bg(rgb(palette.bg_elevated))
-            .border(px(tokens::BORDER_HAIRLINE))
-            .border_color(rgba(palette.border_secondary))
             .shadow(tokens::popover_shadows(palette))
-            .opacity(0.92)
             .flex()
-            .flex_row()
+            .flex_col()
             .items_center()
-            .gap(px(8.0))
-            .child(Avatar::themed(pose, px(24.0), appearance))
+            .gap(px(tokens::PINNED_NAME_GAP / 2.0))
+            .child(Avatar::themed(
+                pose,
+                px(tokens::DRAG_GHOST_AVATAR),
+                appearance,
+            ))
             .child(
                 div()
+                    .w_full()
+                    .truncate()
+                    .text_center()
                     .text_size(px(tokens::FONT_SIZE_SM))
                     .line_height(px(tokens::LINE_HEIGHT_SM))
-                    .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(palette.text_primary))
                     .child(self.name.clone()),
             )
@@ -667,6 +697,8 @@ fn expanded_roster(
 
     let sections_el = build_unpinned_sections(unpinned, pass, window, cx);
 
+    let hide_drop = dragging.then(|| hidden_drop_row(pass.props, palette).into_any_element());
+
     let hidden_el = (!hidden.is_empty())
         .then(|| hidden_group(hidden, pass.props, pass.visible, palette, cx).into_any_element());
 
@@ -687,7 +719,40 @@ fn expanded_roster(
         .children(pinned_el)
         .children(pinned_chats)
         .child(sections_el)
+        .children(hide_drop)
         .children(hidden_el)
+}
+
+fn hidden_drop_row(props: &Sidebar<'_>, palette: Palette) -> impl IntoElement {
+    let on_drop = props.on_drop_bot.clone();
+    let on_hover = props.on_drop_hover.clone();
+    let active = props.drop_hover == Some(&DropTarget::Hide);
+    div()
+        .id("sidebar-hide-drop")
+        .test_support()
+        .role(Role::ListItem)
+        .aria_label("Hidden Bots")
+        .flex_shrink_0()
+        .w_full()
+        .h(px(tokens::HIDDEN_DROP_HEIGHT))
+        .mt(px(tokens::HIDDEN_DROP_GAP - row_hit_slop()))
+        .px(px(tokens::ROSTER_ROW_PAD_X))
+        .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
+        .flex()
+        .items_center()
+        .text_size(px(tokens::FONT_SIZE_SM))
+        .line_height(px(tokens::LINE_HEIGHT_SM))
+        .text_color(rgba(palette.text_secondary))
+        .when(active, |d| d.bg(rgb(palette.bg_elevated)))
+        .on_drag_move::<DraggedBot>(move |event, window, cx| {
+            if event.bounds.contains(&event.event.position) {
+                on_hover(Some(DropTarget::Hide), window, cx);
+            }
+        })
+        .on_drop::<DraggedBot>(move |drag, window, cx| {
+            on_drop(drag.clone(), DropTarget::Hide, window, cx);
+        })
+        .child("Hidden Bots")
 }
 
 fn row_hit_slop() -> f32 {
@@ -765,20 +830,6 @@ fn pinned_grid(
         .children(tiles)
 }
 
-fn drag_ghost(
-    appearance: Rc<Cell<Appearance>>,
-) -> impl Fn(&DraggedBot, Point<Pixels>, &mut Window, &mut App) -> Entity<BotDragGhost> + 'static {
-    move |drag, _, _, cx| {
-        let appearance = appearance.clone();
-        cx.new(|_| BotDragGhost {
-            name: drag.name.clone(),
-            look: drag.look,
-            profile: drag.profile.clone(),
-            appearance,
-        })
-    }
-}
-
 fn dragged(bot: &BotSummary) -> DraggedBot {
     DraggedBot {
         profile: bot.profile.clone(),
@@ -843,7 +894,10 @@ fn pinned_tile(
             cx.stop_propagation();
             on_ctx(bot_for_ctx.clone(), event.position, window, cx);
         })
-        .on_drag(dragged(bot), drag_ghost(props.avatars.appearance_cell()))
+        .on_drag(dragged(bot), props.avatars.drag_ghost())
+        .when(props.avatars.is_dragged(&bot.profile, cx), |d| {
+            d.opacity(tokens::DRAG_SOURCE_OPACITY)
+        })
         .drag_over::<DraggedBot>(move |style, _, _, _| style.bg(rgba(palette.bg_hover)))
         .on_drag_move::<DraggedBot>(move |event, window, cx| {
             if event.bounds.contains(&event.event.position) {
@@ -2166,7 +2220,10 @@ fn roster_row(
             cx.stop_propagation();
             on_ctx(bot_ctx.clone(), event.position, window, cx);
         })
-        .on_drag(dragged(bot), drag_ghost(props.avatars.appearance_cell()))
+        .on_drag(dragged(bot), props.avatars.drag_ghost())
+        .when(props.avatars.is_dragged(&bot.profile, cx), |d| {
+            d.opacity(tokens::DRAG_SOURCE_OPACITY)
+        })
         .on_hover(props.avatars.attend(&bot.profile))
         .child(
             div()

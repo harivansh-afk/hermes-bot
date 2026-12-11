@@ -6704,6 +6704,181 @@ fn assert_long_chat_list_scrolls_above_the_bottom_bar(cx: &mut HeadlessAppContex
         "the account pill does not highlight on hover"
     );
 }
+
+fn drag_over(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+) {
+    drive(cx, handle, |window, cx| {
+        press_and_drag(window, from, point(from.x + px(4.0), from.y), cx);
+        raw_mouse(window, cx, &[mouse_move(to, Some(MouseButton::Left))]);
+    });
+}
+
+fn release_at(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, at: Point<Pixels>) {
+    drive(cx, handle, |window, cx| {
+        raw_mouse(window, cx, &[mouse_up(MouseButton::Left, at)]);
+    });
+}
+
+fn strongest_ink(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    slot: Bounds<Pixels>,
+) -> (u32, u32) {
+    let shot = cx.capture_screenshot(handle).unwrap();
+    let bg = shot
+        .get_pixel(
+            (f32::from(slot.left()) * SCALE_2X) as u32 + 1,
+            (f32::from(slot.top()) * SCALE_2X) as u32 + 1,
+        )
+        .0;
+    let distance = |p: [u8; 4]| (0..3).map(|c| u32::from(p[c].abs_diff(bg[c]))).sum::<u32>();
+    let mut best = (0, 0, 0);
+    for y in (f32::from(slot.top()) * SCALE_2X) as u32..(f32::from(slot.bottom()) * SCALE_2X) as u32
+    {
+        for x in
+            (f32::from(slot.left()) * SCALE_2X) as u32..(f32::from(slot.right()) * SCALE_2X) as u32
+        {
+            let d = distance(shot.get_pixel(x, y).0);
+            if d > best.2 {
+                best = (x, y, d);
+            }
+        }
+    }
+    (best.0, best.1)
+}
+
+fn ink_strength(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    slot: Bounds<Pixels>,
+    at: (u32, u32),
+) -> f32 {
+    let shot = cx.capture_screenshot(handle).unwrap();
+    let bg = shot
+        .get_pixel(
+            (f32::from(slot.left()) * SCALE_2X) as u32 + 1,
+            (f32::from(slot.top()) * SCALE_2X) as u32 + 1,
+        )
+        .0;
+    let p = shot.get_pixel(at.0, at.1).0;
+    (0..3).map(|c| f32::from(p[c].abs_diff(bg[c]))).sum()
+}
+
+fn assert_drag_to_pin_ghost_and_drops(cx: &mut HeadlessAppContext) {
+    let log = Rc::new(RefCell::new(SidebarLog::default()));
+    let (handle, view) = open_sidebar_v2_window(cx, quiet_bots(), "kenny", Vec::new(), None, &log);
+    set_zoom(cx, handle, &view, 1.0);
+    let (ada, ada_slot, tile, milo) = cx
+        .update_window(handle, |_, window, _| {
+            assert!(
+                window.try_find("sidebar-hide-drop").is_none(),
+                "no Hidden Bots row without a drag"
+            );
+            (
+                row_fill(window, "ada").center(),
+                window
+                    .within("roster-row-ada")
+                    .find("roster-avatar")
+                    .bounds(),
+                window.find("roster-row-kenny").bounds().center(),
+                row_fill(window, "milo"),
+            )
+        })
+        .unwrap();
+    let ink_at = strongest_ink(cx, handle, ada_slot);
+    let full = ink_strength(cx, handle, ada_slot, ink_at);
+    let hover = point(px(120.0), px(560.0));
+    drag_over(cx, handle, ada, hover);
+    advance(cx, handle, 100);
+    drive(cx, handle, |window, _| {
+        let ghost = window.find("drag-ghost").bounds();
+        assert_eq!(ghost.size, size(px(82.0), px(80.0)), "the ghost is a tile");
+        assert_near(ghost.center().x, 120.0, "ghost centred on the pointer x");
+        assert_near(ghost.center().y, 560.0, "ghost centred on the pointer y");
+        let drop = window.find("sidebar-hide-drop").bounds();
+        assert_eq!(drop.size, size(px(215.0), px(30.0)), "Hidden Bots drop row");
+        assert_eq!(drop.origin.x, px(12.0));
+        assert_near(
+            drop.top() - milo.bottom(),
+            10.0,
+            "Hidden Bots sits 10 below the last row",
+        );
+        assert_eq!(
+            row_fill(window, "ada").center(),
+            ada,
+            "the source row keeps its place"
+        );
+    });
+    let dimmed = ink_strength(cx, handle, ada_slot, ink_at);
+    assert!(
+        (dimmed / full - tokens::DRAG_SOURCE_OPACITY).abs() < 0.08,
+        "the source row is dimmed to {}: {dimmed} of {full}",
+        tokens::DRAG_SOURCE_OPACITY
+    );
+    drive(cx, handle, |window, cx| window.press("escape", cx));
+    drive(cx, handle, |window, _| {
+        assert!(
+            window.try_find("drag-ghost").is_none(),
+            "escape cancels the drag"
+        );
+        assert!(window.try_find("sidebar-hide-drop").is_none());
+    });
+    release_at(cx, handle, hover);
+    let restored = ink_strength(cx, handle, ada_slot, ink_at);
+    assert!(
+        (restored - full).abs() < 6.0,
+        "full opacity after the drag: {restored} of {full}"
+    );
+    assert!(log.borrow().pinned_bots.is_empty() && log.borrow().hidden_bots.is_empty());
+
+    drag_over(cx, handle, ada, tile);
+    release_at(cx, handle, tile);
+    assert_eq!(
+        log.borrow().pinned_bots.as_slice(),
+        [("ada".to_owned(), Some(0)), ("kenny".to_owned(), Some(1))],
+        "dropping a row on the pinned tiles pins it"
+    );
+
+    drag_over(cx, handle, milo.center(), hover);
+    let drop = cx
+        .update_window(handle, |_, window, _| {
+            window.find("sidebar-hide-drop").bounds().center()
+        })
+        .unwrap();
+    drag_over(cx, handle, milo.center(), drop);
+    release_at(cx, handle, drop);
+    assert_eq!(
+        log.borrow().hidden_bots.as_slice(),
+        ["milo"],
+        "dropping on Hidden Bots hides"
+    );
+
+    let mut bots = quiet_bots();
+    bots[1].pinned = true;
+    bots[1].pin_order = Some(1);
+    bots[0].pin_order = Some(0);
+    let reorder = Rc::new(RefCell::new(SidebarLog::default()));
+    let (two, _) = open_sidebar_v2_window(cx, bots, "kenny", Vec::new(), None, &reorder);
+    let (first, second) = cx
+        .update_window(two, |_, window, _| {
+            (
+                window.find("roster-row-kenny").bounds().center(),
+                window.find("roster-row-ada").bounds().center(),
+            )
+        })
+        .unwrap();
+    drag_over(cx, two, second, first);
+    release_at(cx, two, first);
+    assert_eq!(
+        reorder.borrow().pinned_bots.as_slice(),
+        [("ada".to_owned(), Some(0)), ("kenny".to_owned(), Some(1))],
+        "dropping a tile on another reorders the tiles"
+    );
+}
 fn main() {
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
@@ -6761,6 +6936,7 @@ fn main() {
     assert_sidebar_v2_rail_popover_and_drag_indicator(&mut cx);
     assert_avatars_scale_with_zoom(&mut cx);
     assert_long_chat_list_scrolls_above_the_bottom_bar(&mut cx);
+    assert_drag_to_pin_ghost_and_drops(&mut cx);
 }
 
 fn sample_chats() -> Vec<ChatSummary> {
