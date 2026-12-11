@@ -10,7 +10,10 @@ use gpui_kit::{
     test::{TestQueryExt as _, TestWindowExt as _},
     *,
 };
-use hermes_avatar::{Color, Extras, Identity, Look, Shape, State, pose, still};
+use hermes_avatar::{
+    Color, DockBody, DockColor, DockEdge, DockIcon, Extras, Identity, Look, Shape, State, pose,
+    still,
+};
 use hermes_core::{
     Activity, ActivityLine, Attachment, Attention, BotSummary, ChatSummary, Creation, Link,
     McpServer, McpStatus, ModelChoice, ReactionTarget, Routine, RoutineState, Row, Session,
@@ -7085,6 +7088,7 @@ const SECTIONS: &[runner::Section] = &[
     ("assert_command_palette", "palette", assert_command_palette),
     ("assert_shortcuts_sheet_and_bindings", "chrome", assert_shortcuts_sheet_and_bindings),
     ("assert_settings_modal_tabs_and_theme", "settings", assert_settings_modal_tabs_and_theme),
+    ("assert_settings_dock_icon", "settings", assert_settings_dock_icon),
     ("assert_banner_retry_and_edit_actions", "chat", assert_banner_retry_and_edit_actions),
     ("assert_cards_approval_and_clarify", "cards", assert_cards_approval_and_clarify),
     ("assert_cards_batch_and_form", "cards", assert_cards_batch_and_form),
@@ -8936,6 +8940,176 @@ fn assert_menu_corner_and_second_pointer(
     drive(cx, handle, |_, cx| {
         view.update(cx, |this, cx| this.set_appearance(Appearance::Light, cx));
     });
+}
+
+fn dock_preview(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) -> (Vec<u8>, [u8; 4]) {
+    for _ in 0..2 {
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+    let bounds = cx
+        .update_window(handle, |_, window, _| {
+            window.find("settings-dock-preview").bounds()
+        })
+        .unwrap();
+    let inset = px(tokens::SETTINGS_ROW_PAD_X);
+    let top_centre = point(
+        bounds.left() + inset + px(32.0),
+        bounds.top() + inset + px(2.5),
+    );
+    let ground = sample_pixel(cx, handle, top_centre);
+    let shot = cx.capture_screenshot(handle).unwrap();
+    let left = (f32::from(bounds.left()) * SCALE_2X) as u32;
+    let top = (f32::from(bounds.top()) * SCALE_2X) as u32;
+    let width = (f32::from(bounds.size.width) * SCALE_2X) as u32;
+    let height = (f32::from(bounds.size.height) * SCALE_2X) as u32;
+    let mut pixels = Vec::new();
+    for y in top..top + height {
+        for x in left..left + width {
+            pixels.extend(shot.get_pixel(x, y).0);
+        }
+    }
+    (pixels, ground)
+}
+
+fn assert_settings_dock_icon(cx: &mut HeadlessAppContext) {
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        |window, cx| {
+            cx.new(|cx| {
+                BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows: Vec::new(),
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
+    drive(cx, handle, |window, cx| window.press("cmd-,", cx));
+    advance(cx, handle, 220);
+    drive(cx, handle, |window, cx| {
+        window.scroll(
+            "settings-content",
+            ScrollDelta::Pixels(point(px(0.0), px(-1000.0))),
+            cx,
+        );
+    });
+    drive(cx, handle, |window, _| {
+        let card = window.find("settings-card").bounds();
+        let preview = window.find("settings-dock-preview").bounds();
+        assert!(
+            card.contains(&preview.origin),
+            "the preview scrolls into view"
+        );
+        assert!(
+            window.try_find("settings-dock-border").is_none(),
+            "a plain edge has no paper border row"
+        );
+        assert_eq!(
+            window.find("settings-dock-edge").bounds().size.height,
+            px(32.0)
+        );
+    });
+    let (mut shown, ground) = dock_preview(cx, handle);
+    assert_rgb_close(ground, hex_rgb(0x0b0b0b), "the default dock icon is black");
+
+    let blue_ground = hex_rgb(0x0000f2);
+    let picks = [
+        (
+            "settings-dock-color",
+            "settings-dock-color-blue",
+            DockIcon {
+                color: DockColor::Blue,
+                ..DockIcon::default()
+            },
+            blue_ground,
+        ),
+        (
+            "settings-dock-body",
+            "settings-dock-body-solid",
+            DockIcon {
+                color: DockColor::Blue,
+                body: DockBody::Solid,
+                edge: DockEdge::Plain,
+            },
+            blue_ground,
+        ),
+        (
+            "settings-dock-edge",
+            "settings-dock-edge-perforated",
+            DockIcon {
+                color: DockColor::Blue,
+                body: DockBody::Solid,
+                edge: DockEdge::Perforated { border: false },
+            },
+            blue_ground,
+        ),
+    ];
+    for (dropdown, choice, expected, top) in picks {
+        drive(cx, handle, |window, cx| window.click(dropdown, cx));
+        drive(cx, handle, |window, cx| window.click(choice, cx));
+        assert_eq!(
+            cx.update(|cx| view.read(cx).user_prefs().dock_icon),
+            expected
+        );
+        let (next, ground) = dock_preview(cx, handle);
+        assert_ne!(next, shown, "{choice} changes the preview");
+        assert_rgb_close(ground, top, choice);
+        shown = next;
+    }
+
+    drive(cx, handle, |window, cx| {
+        assert!(
+            window.try_find("settings-dock-border").is_some(),
+            "a perforated edge shows the paper border row"
+        );
+        window.click("settings-dock-border", cx);
+    });
+    assert_eq!(
+        cx.update(|cx| view.read(cx).user_prefs().dock_icon.edge),
+        DockEdge::Perforated { border: true }
+    );
+    let (next, ground) = dock_preview(cx, handle);
+    assert_ne!(next, shown, "the paper border changes the preview");
+    assert_rgb_close(ground, hex_rgb(0xf2f2f2), "the paper border is the ink");
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "settings-dock-icon",
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.click("settings-dock-edge", cx)
+    });
+    drive(cx, handle, |window, cx| {
+        window.click("settings-dock-edge-plain", cx)
+    });
+    drive(cx, handle, |window, _| {
+        assert!(
+            window.try_find("settings-dock-border").is_none(),
+            "going back to a plain edge removes the paper border row"
+        );
+    });
+    assert_eq!(
+        cx.update(|cx| view.read(cx).user_prefs().dock_icon.edge),
+        DockEdge::Plain
+    );
 }
 
 fn assert_settings_radii(
