@@ -505,12 +505,12 @@ pub const BANNER_PAD_X: f32 = 12.0;
 pub const BANNER_GAP: f32 = 6.0;
 pub const BANNER_DOT_SIZE: f32 = 6.0;
 
-pub const TRANSCRIPT_MAX_CONTENT_WIDTH: f32 = 768.0;
-pub const TRANSCRIPT_MIN_PAD_X: f32 = 16.0;
+pub const CHAT_COLUMN_MAX_WIDTH: f32 = 768.0;
+pub const CHAT_COLUMN_MARGIN: f32 = 16.0;
 pub const TRANSCRIPT_PAD_TOP: f32 = 64.0;
-pub const TRANSCRIPT_PAD_BOTTOM: f32 = 20.0;
+pub const TRANSCRIPT_END_GAP: f32 = 16.0;
+pub const TRANSCRIPT_TOP_FADE: f32 = 60.0;
 pub const TRANSCRIPT_SAME_SENDER_GAP: f32 = 4.0;
-pub const TRANSCRIPT_SENDER_CHANGE_EXTRA: f32 = 12.0;
 pub const TRANSCRIPT_OVERDRAW: f32 = 200.0;
 pub const MARKDOWN_HEADINGS: [(f32, f32); 3] = [(17.0, 24.0), (15.0, 22.0), (14.0, 20.0)];
 pub const MARKDOWN_PARAGRAPH_GAP_REMS: f32 = 0.625;
@@ -526,7 +526,7 @@ pub const DELIVERED_CAPTION_GAP: f32 = 4.0;
 pub const SCROLL_BTN_SIZE: f32 = 32.0;
 pub const SCROLL_BTN_ICON_SIZE: f32 = 16.0;
 pub const SCROLL_BTN_THRESHOLD: f32 = 80.0;
-pub const SCROLL_BTN_BOTTOM_INSET: f32 = 8.0;
+pub const SCROLL_BTN_GAP: f32 = 16.0;
 pub const SCROLL_BTN_RISE: f32 = 6.0;
 
 pub const FOLD_ROW_PAD_X: f32 = 10.0;
@@ -542,36 +542,21 @@ pub const ASK_CHOICE_GAP: f32 = 6.0;
 pub const ASK_CHOICE_PAD_X: f32 = 12.0;
 pub const ASK_CHOICE_PAD_Y: f32 = 5.0;
 
-pub const COMPOSER_MAX_WIDTH: f32 = 640.0;
-pub const COMPOSER_GUTTER: f32 = 16.0;
 pub const COMPOSER_BOTTOM_INSET: f32 = 16.0;
 pub const COMPOSER_COLLAPSED_HEIGHT: f32 = 44.0;
 pub const COMPOSER_PAD_X: f32 = 8.0;
 pub const COMPOSER_GAP: f32 = 8.0;
 pub const COMPOSER_TEXT_TOP_PAD: f32 = 10.0;
-pub const COMPOSER_TEXT_PAD_X: f32 = 14.0;
-pub const COMPOSER_CONTROLS_HEIGHT: f32 = 46.0;
+pub const COMPOSER_TEXT_PAD_X: f32 = 12.0;
+pub const COMPOSER_TEXT_ROW_GAP: f32 = 2.0;
 pub const COMPOSER_BUTTON_SIZE: f32 = 28.0;
-pub const COMPOSER_PLUS_SIZE: f32 = 14.0;
+pub const COMPOSER_PLUS_SIZE: f32 = 12.0;
+pub const COMPOSER_MENU_WIDTH: f32 = 200.0;
+pub const COMPOSER_MENU_OFFSET: f32 = 4.0;
 pub const COMPOSER_SEND_ICON_SIZE: f32 = 16.0;
 pub const COMPOSER_STOP_ICON_SIZE: f32 = 10.0;
 pub const COMPOSER_STOP_ICON_RADIUS: f32 = 2.0;
-pub const COMPOSER_MIN_ROWS: usize = 1;
 pub const COMPOSER_MAX_ROWS: usize = 6;
-pub const COMPOSER_MAX_TEXT_HEIGHT: f32 = 120.0;
-
-pub const WORKING_PILL_PAD_X: f32 = 12.0;
-pub const WORKING_PILL_PAD_Y: f32 = 8.0;
-pub const WORKING_DOTS_ROW_HEIGHT: f32 = 20.0;
-pub const WORKING_DOT_SIZE: f32 = 6.0;
-pub const WORKING_DOT_GAP: f32 = 4.0;
-pub const WORKING_DOT_COUNT: usize = 3;
-pub const WORKING_DOT_PERIOD_S: f32 = 1.4;
-pub const WORKING_DOT_STAGGER_S: f32 = 0.16;
-pub const WORKING_DOT_PEAK_FRAC: f32 = 0.30;
-pub const WORKING_DOT_REST_FRAC: f32 = 0.60;
-pub const WORKING_DOT_MIN_OPACITY: f32 = 0.35;
-pub const WORKING_DOT_LIFT: f32 = 2.0;
 
 pub const EMPTY_AVATAR_SIZE: f32 = 128.0;
 pub const EMPTY_CHAT_GAP: f32 = 12.0;
@@ -617,6 +602,7 @@ pub const RADIUS_ROW: f32 = 10.0;
 pub const RADIUS_OVERLAY: f32 = 16.0;
 pub const RADIUS_BUBBLE: f32 = 18.0;
 pub const RADIUS_COMPOSER_COLLAPSED: f32 = 22.0;
+pub const RADIUS_COMPOSER_WRAPPED: f32 = 20.0;
 
 pub const BORDER_HAIRLINE: f32 = 0.5;
 pub const BORDER_CONTROL: f32 = 1.0;
@@ -710,6 +696,10 @@ pub const COMPOSER_SPRING_STOPS: [(f32, f32); 31] = [
     (0.80, 0.99594),
     (1.0, 1.0),
 ];
+
+pub fn chat_column_width(pane_width: f32) -> f32 {
+    (pane_width - 2.0 * CHAT_COLUMN_MARGIN).clamp(0.0, CHAT_COLUMN_MAX_WIDTH)
+}
 
 pub fn composer_spring_easing() -> Easing {
     let stops = COMPOSER_SPRING_STOPS
@@ -849,11 +839,11 @@ pub fn bubble_shadows(palette: Palette) -> Vec<BoxShadow> {
 
 pub const ACTIVITY_AVATAR_SIZE: f32 = 28.0;
 pub const ACTIVITY_ROW_HEIGHT: f32 = 36.0;
-pub const ACTIVITY_ROW_GAP: f32 = 8.0;
+pub const ACTIVITY_ROW_GAP: f32 = 10.0;
 pub const ACTIVITY_ROW_PAD_X: f32 = 6.0;
-pub const ACTIVITY_ROW_PAD_Y: f32 = 4.0;
-pub const SHIMMER_SPEED: f32 = 0.85;
-pub const SHIMMER_STEP: f32 = 0.045;
+pub const WORKING_BAND_PERIOD_S: f32 = 0.97;
+pub const WORKING_BAND_TRAVEL_S: f32 = 0.85;
+pub const WORKING_BAND_HALF_WIDTH: f32 = 0.2;
 
 pub const STEP_LIST_GAP: f32 = 4.0;
 pub const STEP_LIST_PAD: f32 = 8.0;
@@ -876,7 +866,9 @@ pub const MERMAID_MAX_HEIGHT: f32 = 360.0;
 pub const MERMAID_MODAL_MAX_W: f32 = 860.0;
 pub const MERMAID_MODAL_MAX_H: f32 = 620.0;
 pub const IMAGE_MAX_WIDTH: f32 = 320.0;
-pub const IMAGE_MAX_HEIGHT: f32 = 280.0;
+pub const IMAGE_UNKNOWN_ASPECT: f32 = 16.0 / 10.0;
+pub const IMAGE_FAILED_ICON_SIZE: f32 = 20.0;
+pub const DURATION_IMAGE_PULSE: Duration = Duration::from_millis(1400);
 pub const IMAGE_ROW_HEIGHT: f32 = 192.0;
 pub const IMAGE_ROW_GAP: f32 = 6.0;
 pub const IMAGE_ROW_MAX_VISIBLE: usize = 3;
@@ -898,6 +890,9 @@ pub const SYSTEM_PILL_AVATAR_SIZE: f32 = 16.0;
 pub const HOVER_TRAY_GAP: f32 = 6.0;
 pub const HOVER_TRAY_BTN_SIZE: f32 = 24.0;
 pub const HOVER_TRAY_ICON_SIZE: f32 = 14.0;
+pub const HOVER_TRAY_BTN_GAP: f32 = 2.0;
+pub const HOVER_TRAY_DOT_SIZE: f32 = 2.5;
+pub const HOVER_TRAY_DOT_GAP: f32 = 2.5;
 pub const REACTION_CHIP_HEIGHT: f32 = 24.0;
 pub const REACTION_CHIP_PAD_X: f32 = 7.0;
 pub const REACTION_GAP: f32 = 4.0;

@@ -100,6 +100,7 @@ fn window_prefs_roundtrip() {
         theme: SavedTheme::Dark,
         accent_follows_bot: false,
         send_with_cmd_enter: true,
+        queue_while_busy: true,
         notifications: false,
         notification_sound: false,
         zoom: 1.3,
@@ -125,6 +126,7 @@ fn older_prefs_json_loads_with_defaults_for_new_fields() {
     assert_eq!(prefs.theme, SavedTheme::System);
     assert!(prefs.accent_follows_bot);
     assert!(!prefs.send_with_cmd_enter);
+    assert!(!prefs.queue_while_busy);
     assert!(prefs.notifications);
     assert!(prefs.notification_sound);
     assert_eq!(prefs.zoom, 1.0);

@@ -18,7 +18,7 @@ use hermes_core::{
 };
 use hermes_proto::{Envelope, Event, Inbound, Json, MessageComplete, MessageDelta, decode};
 use hermes_ui::{
-    AccentMode, Appearance, Avatar, BotLook, BotWindow, ConnectView, MessageSearchHit,
+    AccentMode, Appearance, Avatar, BotLook, BotWindow, BusySend, ConnectView, MessageSearchHit,
     PaletteAction, RoutineRunItem, SendKey, Shell, SidebarActions, SkillItem, SkillSource,
     ThemeMode, UserPrefs, WindowPrefs, WindowState, shortcuts::SHORTCUTS, steps, tokens,
 };
@@ -1191,8 +1191,21 @@ fn assert_bubbles_tint_emoji_and_grouping(cx: &mut HeadlessAppContext) {
         assert_eq!(b0.top() - u1.bottom(), px(16.0));
         assert_eq!(b1.top() - b0.bottom(), px(4.0));
 
-        assert!(u0.right() > pane.center().x);
-        assert!(b0.left() < pane.center().x);
+        let composer = window.find("composer").bounds();
+        assert_eq!(
+            u0.right(),
+            composer.right(),
+            "user bubbles end at the column edge"
+        );
+        assert_eq!(
+            b0.left(),
+            composer.left(),
+            "bot bubbles start at the column edge"
+        );
+        assert!(
+            pane.bottom() > composer.bottom(),
+            "the transcript runs behind the composer: {pane:?} {composer:?}"
+        );
 
         assert_eq!(emoji_u.size.height, px(38.0));
         assert_eq!(emoji_b.size.height, px(38.0));
@@ -1202,12 +1215,17 @@ fn assert_bubbles_tint_emoji_and_grouping(cx: &mut HeadlessAppContext) {
         drive(cx, handle, |_, cx| {
             view.update(cx, |this, cx| this.set_appearance(appearance, cx));
         });
-        let (u0, emoji_u) = cx
+        let (u0, b0, emoji_u) = cx
             .update_window(handle, |_, window, _| {
                 let users = window.find_all("transcript-user");
-                (users[0].bounds(), users[2].bounds())
+                let bots_rows = window.find_all("transcript-assistant");
+                (users[0].bounds(), bots_rows[0].bounds(), users[2].bounds())
             })
             .unwrap();
+        if appearance == Appearance::Dark {
+            let agent_px = sample_pixel(cx, handle, point(b0.origin.x + px(4.0), b0.center().y));
+            assert_rgb_close(agent_px, [0x1f, 0x1f, 0x1f], "dark bot bubble is #1F1F1F");
+        }
         let bubble_px = sample_pixel(cx, handle, point(u0.origin.x + px(4.0), u0.center().y));
         let accent = tokens::bot_accent(bot_color, appearance);
         assert_rgb_close(
@@ -1260,20 +1278,41 @@ fn assert_composer_shape_model_and_keys(cx: &mut HeadlessAppContext) {
         },
     );
 
+    let column = |pane: f32| (pane - 32.0).min(768.0);
     drive(cx, handle, |window, _| {
         let comp = window.find("composer").bounds();
-        assert_eq!(comp.size.width, px(640.0));
+        let pane = window.find("chat-column").bounds();
+        assert_eq!(comp.size.width, px(column(f32::from(pane.size.width))));
         assert_eq!(comp.size.height, px(44.0));
+        assert_eq!(pane.bottom() - comp.bottom(), px(16.0));
+        assert_eq!(comp.center().x, pane.center().x);
         assert!(window.try_find("composer-controls-row").is_none());
+        let attach = window.find("composer-attach").bounds();
+        assert_eq!(attach.size, size(px(28.0), px(28.0)));
+        assert_eq!(attach.left() - comp.left(), px(8.0));
+        assert_eq!(attach.center().y, comp.center().y);
         assert_eq!(
-            window.find("composer-attach").bounds().size,
-            size(px(28.0), px(28.0))
+            window.find("composer-input").bounds().left() - comp.left(),
+            px(44.0)
         );
         let send = window.find("composer-send").bounds();
         assert_eq!(send.size, size(px(28.0), px(28.0)));
+        assert_eq!(comp.right() - send.right(), px(8.0));
+        assert_eq!(send.center().y, comp.center().y);
         let model = window.find("composer-model");
         assert_eq!(model.label(), Some("claude-sonnet-4"));
-        assert!(model.bounds().right() < send.left());
+        assert_eq!(send.left() - model.bounds().right(), px(8.0));
+    });
+
+    resize_window(cx, handle, 1280.0, 760.0);
+    advance(cx, handle, 250);
+    drive(cx, handle, |window, _| {
+        let comp = window.find("composer").bounds();
+        assert_eq!(comp.size.width, px(768.0));
+        assert_eq!(
+            comp.center().x,
+            window.find("chat-column").bounds().center().x
+        );
     });
 
     resize_window(cx, handle, 760.0, 760.0);
@@ -1293,7 +1332,34 @@ fn assert_composer_shape_model_and_keys(cx: &mut HeadlessAppContext) {
 
     drive(cx, handle, |window, cx| {
         window.click("composer-input", cx);
-        window.input("Hello", cx);
+        window.input("hi", cx);
+    });
+    advance(cx, handle, 350);
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("composer").bounds().size.height, px(44.0));
+        assert!(window.try_find("composer-controls-row").is_none());
+    });
+    drive(cx, handle, |window, cx| {
+        window.input(" there, short notes stay on the one row", cx);
+    });
+    advance(cx, handle, 350);
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("composer").bounds().size.height, px(44.0));
+        assert_eq!(window.find("composer-input").bounds().size.height, px(20.0));
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "composer-short",
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.input(
+            " until the line runs past the model name, then the text takes a row of its own",
+            cx,
+        );
     });
     advance(cx, handle, 80);
     let mid_h: f32 = cx
@@ -1302,23 +1368,52 @@ fn assert_composer_shape_model_and_keys(cx: &mut HeadlessAppContext) {
         })
         .unwrap();
     assert!(
-        mid_h > 44.0 && mid_h < 76.0,
+        mid_h > 44.0 && mid_h < 96.0,
         "composer should animate height over 300ms, got {mid_h}"
     );
     advance(cx, handle, 260);
     drive(cx, handle, |window, _| {
+        let comp = window.find("composer").bounds();
         let input_row = window.find("composer-input-row").bounds();
         let controls_row = window.find("composer-controls-row").bounds();
+        let input = window.find("composer-input").bounds();
+        assert_eq!(comp.size.height, px(96.0));
+        assert_eq!(
+            window.find("chat-column").bounds().bottom() - comp.bottom(),
+            px(16.0)
+        );
+        assert_eq!(input.left() - comp.left(), px(12.0));
+        assert_eq!(comp.right() - input.right(), px(12.0));
+        assert_eq!(input.top() - comp.top(), px(10.0));
+        assert_eq!(input.size.height, px(40.0));
         assert!(input_row.bottom() <= controls_row.top() + px(0.5));
-        assert!(window.find("composer").bounds().size.height >= px(76.0));
+        let attach = window.find("composer-attach").bounds();
+        assert_eq!(attach.left() - comp.left(), px(8.0));
+        assert_eq!(comp.bottom() - attach.bottom(), px(8.0));
+        let send = window.find("composer-send").bounds();
+        assert_eq!(comp.right() - send.right(), px(8.0));
+        assert_eq!(comp.bottom() - send.bottom(), px(8.0));
     });
     save(
         cx,
         handle,
         &view,
         BotWindow::set_appearance,
-        "composer-expanded",
+        "composer-wrap",
     );
+
+    drive(cx, handle, |window, cx| {
+        view.update(cx, |this, cx| {
+            this.composer().update(cx, |composer, cx| {
+                composer.set_text("short again", window, cx)
+            });
+        });
+    });
+    advance(cx, handle, 350);
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("composer").bounds().size.height, px(44.0));
+        assert!(window.try_find("composer-controls-row").is_none());
+    });
 
     drive(cx, handle, |window, cx| {
         window.press("shift-enter", cx);
@@ -1326,15 +1421,9 @@ fn assert_composer_shape_model_and_keys(cx: &mut HeadlessAppContext) {
     });
     assert!(sent.borrow().is_empty());
     advance(cx, handle, 350);
-    let two_line_h: f32 = cx
-        .update_window(handle, |_, window, _| {
-            window.find("composer").bounds().size.height.into()
-        })
-        .unwrap();
-    assert!(
-        two_line_h >= 95.0,
-        "shift-enter should grow composer: {two_line_h}"
-    );
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("composer").bounds().size.height, px(96.0));
+    });
 
     for line in 3..=8 {
         drive(cx, handle, |window, cx| {
@@ -1343,15 +1432,13 @@ fn assert_composer_shape_model_and_keys(cx: &mut HeadlessAppContext) {
         });
     }
     advance(cx, handle, 350);
-    let capped_h: f32 = cx
-        .update_window(handle, |_, window, _| {
-            window.find("composer").bounds().size.height.into()
-        })
-        .unwrap();
-    assert!(
-        capped_h <= 180.0,
-        "composer must cap at 6 lines then scroll, got {capped_h}"
-    );
+    drive(cx, handle, |window, _| {
+        assert_eq!(
+            window.find("composer").bounds().size.height,
+            px(10.0 + 6.0 * 20.0 + 2.0 + 44.0),
+            "composer must cap at 6 rows then scroll"
+        );
+    });
 
     drive(cx, handle, |window, cx| {
         window.press("enter", cx);
@@ -1359,9 +1446,29 @@ fn assert_composer_shape_model_and_keys(cx: &mut HeadlessAppContext) {
     assert_eq!(sent.borrow().len(), 1);
     assert!(sent.borrow()[0].contains('\n'));
     advance(cx, handle, 350);
-    drive(cx, handle, |window, _| {
+    drive(cx, handle, |window, cx| {
         assert_eq!(window.find("composer").bounds().size.height, px(44.0));
+        window.click("composer-attach", cx);
     });
+    drive(cx, handle, |window, _| {
+        let comp = window.find("composer").bounds();
+        let menu = window.find("composer-attach-menu").bounds();
+        assert_eq!(menu.size.width, px(200.0));
+        assert_eq!(menu.left(), comp.left());
+        assert_eq!(comp.top() - menu.bottom(), px(4.0));
+        let first = window.find("composer-attach-file").bounds();
+        let second = window.find("composer-attach-image").bounds();
+        assert_eq!(first.size, size(px(188.0), px(32.0)));
+        assert_eq!(second.top() - first.top(), px(34.0));
+        assert_eq!(first.left() - menu.left(), px(6.0));
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "composer-plus-menu",
+    );
 }
 
 fn assert_scroll_to_bottom_and_motion(cx: &mut HeadlessAppContext) {
@@ -1398,6 +1505,13 @@ fn assert_scroll_to_bottom_and_motion(cx: &mut HeadlessAppContext) {
         window.render_frame(cx);
         assert!(newest_reply_is_in_view(window));
         assert!(window.try_find("scroll-to-bottom").is_none());
+        let newest = window.find_by_label(NEWEST_REPLY).bounds();
+        let composer = window.find("composer").bounds();
+        assert_eq!(
+            composer.top() - newest.bottom(),
+            px(16.0),
+            "the newest row ends 16 above the capsule"
+        );
     });
 
     drive(cx, handle, |_, cx| {
@@ -1418,10 +1532,17 @@ fn assert_scroll_to_bottom_and_motion(cx: &mut HeadlessAppContext) {
     drive(cx, handle, |window, _| {
         let btn = window.find("scroll-to-bottom").bounds();
         let pane = window.find("transcript").bounds();
+        let composer = window.find("composer").bounds();
         assert_eq!(btn.size, size(px(32.0), px(32.0)));
         let btn_cx: f32 = btn.center().x.into();
         let pane_cx: f32 = pane.center().x.into();
         assert!((btn_cx - pane_cx).abs() <= 1.0);
+        assert_eq!(btn.center().x, composer.center().x);
+        assert_eq!(
+            composer.top() - btn.bottom(),
+            px(16.0),
+            "16 above the capsule"
+        );
         let settled_y: f32 = btn.origin.y.into();
         assert!(
             settled_y < mid_y,
@@ -1830,6 +1951,32 @@ fn assert_stop_button_and_working_indicator(cx: &mut HeadlessAppContext) {
     .unwrap();
     cx.run_until_parked();
     assert_eq!(sent.borrow().as_slice(), ["queued message"]);
+    assert_eq!(
+        *interrupts.borrow(),
+        2,
+        "sending while the bot runs interrupts first"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |this, cx| {
+            let prefs = UserPrefs {
+                busy_send: BusySend::Queue,
+                ..this.user_prefs()
+            };
+            this.set_user_prefs(prefs, window, cx);
+        });
+        window.click("composer-input", cx);
+        window.input("run after", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(sent.borrow().as_slice(), ["queued message", "run after"]);
+    assert_eq!(
+        *interrupts.borrow(),
+        2,
+        "queue mode sends without interrupting"
+    );
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1847,7 +1994,10 @@ fn assert_stop_button_and_working_indicator(cx: &mut HeadlessAppContext) {
         };
         view.update(cx, |this, cx| this.set_bots(&bots, cx));
         window.render_frame(cx);
-        assert_eq!(window.find("transcript-working").label(), Some("terminal"));
+        assert_eq!(
+            window.find("transcript-working").label(),
+            Some("Running a command")
+        );
 
         let next_seq = session.last_seq() + 1;
         let epoch = session.replay_epoch().map(str::to_owned);
@@ -2003,6 +2153,39 @@ fn render_markdown(cx: &mut HeadlessAppContext) {
         "dark markdown paints a light block"
     );
     save(cx, handle, &view, BotWindow::set_appearance, "markdown");
+}
+
+fn assert_selection_spans_blocks(cx: &mut HeadlessAppContext) {
+    let (handle, _view) = open_markdown_window(cx, tokens::WINDOW_WIDTH, 1700.0);
+    let copied = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let bubble = window.find_all("transcript-assistant")[1].bounds();
+            let inset = point(px(14.0), px(9.0));
+            window.drag(bubble.origin + inset, bubble.bottom_right() - inset, cx);
+            window.render_frame(cx);
+            let selected = gpui_kit::base::TextSelection::selected_text(window, cx);
+            window.press("secondary-c", cx);
+            selected
+        })
+        .unwrap();
+    for part in [
+        "Heading one",
+        "First bullet with bold lead: and text",
+        "Nested bullet",
+        "Open task",
+        "A blockquote line",
+        "println!(\"hello\");",
+        "alpha",
+        "Line two after a hard break.",
+    ] {
+        assert!(
+            copied.contains(part),
+            "selection misses {part:?}: {copied:?}"
+        );
+    }
+    let clipboard = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(clipboard.as_deref(), Some(copied.trim()));
 }
 
 fn assert_bubbles_and_banners_fit_at_all_widths(cx: &mut HeadlessAppContext) {
@@ -2684,8 +2867,17 @@ fn assert_chrome_media_and_task_bounds(window: &mut Window) {
     assert!(window.try_find("block-math").is_some());
 
     let single_img = window.find("block-image").bounds();
-    assert!(single_img.size.width <= px(tokens::IMAGE_MAX_WIDTH + 2.0));
-    assert!(single_img.size.height <= px(tokens::IMAGE_MAX_HEIGHT + 2.0));
+    assert!(single_img.size.width <= px(tokens::IMAGE_MAX_WIDTH));
+    assert_eq!(
+        single_img.size.height,
+        single_img.size.width / (16.0 / 10.0)
+    );
+    let failed = window.within("block-image").find("block-image-failed");
+    assert_eq!(
+        failed.bounds().size,
+        single_img.size,
+        "a broken image keeps the reserved box"
+    );
     let img_row = window.find("block-image-row").bounds();
     assert_eq!(img_row.size.height, px(tokens::IMAGE_ROW_HEIGHT));
     assert!(window.try_find("block-image-overflow").is_some());
@@ -2865,6 +3057,22 @@ fn assert_chrome_blocks_both_themes(cx: &mut HeadlessAppContext) {
     );
 }
 
+fn assert_working_row_geometry(window: &Window, row: Bounds<Pixels>) {
+    let avatar = window.find("transcript-working-avatar").bounds();
+    let label = window.find("transcript-working-label").bounds();
+    let user = window.find("transcript-user").bounds();
+    let composer = window.find("composer").bounds();
+    assert_eq!(avatar.size, size(px(28.0), px(28.0)));
+    assert_eq!(avatar.left() - composer.left(), px(6.0));
+    assert_eq!(avatar.center().y, row.center().y);
+    assert_eq!(label.left() - composer.left(), px(44.0));
+    assert_eq!(row.top() - user.bottom(), px(4.0));
+    assert_eq!(
+        window.find("transcript-working-elapsed").label(),
+        Some("\u{a0}·\u{a0}1m")
+    );
+}
+
 fn assert_chrome_activity_and_step_list(cx: &mut HeadlessAppContext) {
     let steps_data = vec![
         Step::Reasoning {
@@ -2886,7 +3094,7 @@ fn assert_chrome_activity_and_step_list(cx: &mut HeadlessAppContext) {
     let _exported = steps::step_list(&steps_data, tokens::LIGHT);
 
     let rows: Vec<Row> = serde_json::from_value(serde_json::json!([
-        {"id": 1, "body": {"User": {"submission_id": "s-1", "text": "Inspect the workspace"}}}
+        {"id": 1, "at_unix": NOW_UNIX - 75, "body": {"User": {"submission_id": "s-1", "text": "Inspect the workspace"}}}
     ]))
     .unwrap();
     let mut bots = five_bots();
@@ -2937,10 +3145,7 @@ fn assert_chrome_activity_and_step_list(cx: &mut HeadlessAppContext) {
         );
         assert_eq!(activity.label(), Some("search: find step_list callers"));
         assert_eq!(activity.expanded(), Some(false));
-        assert_eq!(
-            window.find("transcript-working-avatar").bounds().size,
-            size(px(28.0), px(28.0))
-        );
+        assert_working_row_geometry(window, activity.bounds());
         assert!(window.try_find("step-list").is_none());
 
         window.click("transcript-working", cx);
@@ -3059,30 +3264,16 @@ fn assert_chrome_hover_tray_reactions_context_and_attachments(cx: &mut HeadlessA
         window.hover("transcript-assistant", cx);
         window.render_frame(cx);
         let tray = window.find("message-hover-tray").bounds();
-        assert_eq!(tray.left() - assistant.right(), px(tokens::HOVER_TRAY_GAP));
-        assert_eq!(
-            window.find("tray-copy").bounds().size,
-            size(
-                px(tokens::HOVER_TRAY_BTN_SIZE),
-                px(tokens::HOVER_TRAY_BTN_SIZE)
-            )
-        );
-        assert_eq!(
-            window.find("tray-reply").bounds().size,
-            size(
-                px(tokens::HOVER_TRAY_BTN_SIZE),
-                px(tokens::HOVER_TRAY_BTN_SIZE)
-            )
-        );
-        assert_eq!(
-            window.find("tray-react").bounds().size,
-            size(
-                px(tokens::HOVER_TRAY_BTN_SIZE),
-                px(tokens::HOVER_TRAY_BTN_SIZE)
-            )
-        );
+        assert_eq!(tray.size, size(px(76.0), px(24.0)));
+        assert_eq!(tray.left() - assistant.right(), px(6.0));
+        assert_eq!(tray.center().y, assistant.center().y);
+        let react = window.find("tray-react").bounds();
+        let reply = window.find("tray-reply").bounds();
+        let more = window.find("tray-more").bounds();
+        assert_eq!(react.size, size(px(24.0), px(24.0)));
+        assert!(react.left() < reply.left() && reply.left() < more.left());
+        assert_eq!(window.find("tray-react").label(), Some("Add reaction"));
 
-        window.click("tray-copy", cx);
         window.click("tray-reply", cx);
         window.render_frame(cx);
         assert!(window.try_find("composer-reply").is_some());
@@ -3094,11 +3285,6 @@ fn assert_chrome_hover_tray_reactions_context_and_attachments(cx: &mut HeadlessA
         window.render_frame(cx);
     });
 
-    assert_eq!(
-        cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()))
-            .as_deref(),
-        Some("Looks great to me.")
-    );
     assert_eq!(replied.borrow().as_slice(), ["Looks great to me."]);
     assert_eq!(reacted.borrow().len(), 1);
     assert_eq!(reacted.borrow()[0].1.as_deref(), Some("👍"));
@@ -3108,7 +3294,12 @@ fn assert_chrome_hover_tray_reactions_context_and_attachments(cx: &mut HeadlessA
         window.render_frame(cx);
         let user = window.find("transcript-user").bounds();
         let tray = window.find("message-hover-tray").bounds();
-        assert_eq!(user.left() - tray.right(), px(tokens::HOVER_TRAY_GAP));
+        assert_eq!(user.left() - tray.right(), px(6.0));
+        assert_eq!(tray.center().y, user.center().y);
+        assert!(window.try_find("tray-react").is_none());
+        assert!(
+            window.find("tray-more").bounds().left() < window.find("tray-reply").bounds().left()
+        );
 
         window.right_click("transcript-assistant", cx);
         window.render_frame(cx);
@@ -3116,19 +3307,24 @@ fn assert_chrome_hover_tray_reactions_context_and_attachments(cx: &mut HeadlessA
         assert_eq!(menu.size.width, px(tokens::CTX_MENU_WIDTH));
         assert!(window.try_find("ctx-reply").is_some());
         assert!(window.try_find("ctx-copy").is_some());
-        assert!(window.try_find("ctx-copy-markdown").is_some());
+        assert!(window.try_find("ctx-copy-markdown").is_none());
     });
     save(cx, handle, &view, BotWindow::set_appearance, "chrome-tray");
 
     drive(cx, handle, |window, cx| {
-        window.click("ctx-copy-markdown", cx);
+        window.click("ctx-copy", cx);
         window.render_frame(cx);
         assert!(window.try_find("message-context-menu").is_none());
+        window.hover("transcript-assistant", cx);
+        window.render_frame(cx);
+        window.click("tray-more", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("message-context-menu").is_some());
     });
     assert_eq!(
         cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()))
             .as_deref(),
-        Some("Looks **great** to me.")
+        Some("Looks great to me.")
     );
 }
 
@@ -4887,6 +5083,7 @@ fn main() {
     assert_stop_button_and_working_indicator(&mut cx);
     assert_empty_chat(&mut cx);
     render_markdown(&mut cx);
+    assert_selection_spans_blocks(&mut cx);
     assert_bubbles_and_banners_fit_at_all_widths(&mut cx);
     assert_connect_view(&mut cx);
     assert_dialog_details_and_pages(&mut cx);

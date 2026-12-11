@@ -1124,7 +1124,7 @@ fn steps_and_activity_line_dwell_800ms_and_hide_steps() {
                 now_ms += 800;
                 client.step_ms(Input::Tick, now_ms);
                 if let Some(after) = client.activity()
-                    && after.label.contains("terminal")
+                    && after.label == "Running a command"
                 {
                     switched_after_dwell = true;
                 }

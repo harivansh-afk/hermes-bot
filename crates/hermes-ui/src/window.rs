@@ -526,6 +526,7 @@ impl BotWindow {
         window.refresh();
         self.composer.update(cx, |composer, cx| {
             composer.set_send_with_cmd_enter(prefs.send_key == SendKey::CmdEnter, cx);
+            composer.set_busy_send(prefs.busy_send);
         });
         let platform_override = match prefs.theme {
             ThemeMode::System => None,
@@ -1771,8 +1772,13 @@ impl BotWindow {
             0.0
         };
         let chat_col_w = (window_width - animated_sidebar_w - docked_take).max(0.0);
-        self.transcript
-            .update(cx, |transcript, _| transcript.set_pane_width(chat_col_w));
+        self.composer
+            .update(cx, |composer, cx| composer.set_pane_width(chat_col_w, cx));
+        let composer_inset = self.composer.read(cx).height() + tokens::COMPOSER_BOTTOM_INSET;
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.set_pane_width(chat_col_w);
+            transcript.set_bottom_inset(composer_inset, cx);
+        });
 
         let body = match active_bot.as_ref() {
             Some(bot) if self.transcript.read(cx).is_empty() => {
@@ -1848,7 +1854,29 @@ impl BotWindow {
                 |d, banner| d.child(banner),
             )
             .child(body)
-            .when(active_bot.is_some(), |d| d.child(self.composer.clone()))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(tokens::TRANSCRIPT_TOP_FADE))
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(rgb(palette.bg_pane), 0.0),
+                        linear_color_stop(rgba(palette.bg_pane << 8), 1.0),
+                    )),
+            )
+            .when(active_bot.is_some(), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .child(self.composer.clone()),
+                )
+            })
             .child(header);
 
         div()

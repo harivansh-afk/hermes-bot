@@ -52,7 +52,7 @@ fn main() {
             window.try_find("transcript-working").is_some()
                 && window
                     .try_find("transcript-working")
-                    .is_some_and(|row| row.label().is_some_and(|l| l.contains("terminal")))
+                    .is_some_and(|row| row.label() == Some("Running a command"))
         },
     );
 

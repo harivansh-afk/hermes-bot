@@ -40,7 +40,9 @@ pub use motion::WindowPrefs;
 pub use new_bot::{CreateBotHandler, CreateBotWithLookHandler};
 pub use palette::{FuzzyMatch, PaletteAction, fuzzy_match};
 pub use routine_dialog::{RoutineActionHandler, RoutineRunItem};
-pub use settings::{AccentMode, SendKey, SettingsTab, ThemeMode, UserPrefs, UserPrefsHandler};
+pub use settings::{
+    AccentMode, BusySend, SendKey, SettingsTab, ThemeMode, UserPrefs, UserPrefsHandler,
+};
 pub use sidebar::{
     BotLook, BotProfileHandler, ClickHandler, CreateChatHandler, DeleteChatHandler,
     MarkBotUnreadHandler, MarkChatUnreadHandler, MessageSearchHandler, MessageSearchHit,

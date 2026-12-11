@@ -644,6 +644,23 @@ SCENARIOS = {
         ],
         steps=DEFAULT_STEPS,
     ),
+    "e2e_busy": Scenario(
+        provider=[
+            Text(
+                "The first slow answer keeps talking for a long while so a new message can cut it short.",
+                chunk_chars=2,
+                delay_per_chunk=0.1,
+            ),
+            Text("Answer to the message that cut in."),
+            Text(
+                "The second slow answer runs to its last word before the waiting message starts.",
+                chunk_chars=2,
+                delay_per_chunk=0.06,
+            ),
+            Text("Answer to the message that waited."),
+        ],
+        steps=DEFAULT_STEPS,
+    ),
     "details_rpc": Scenario(
         provider=[],
         steps=[

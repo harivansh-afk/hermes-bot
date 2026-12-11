@@ -7,7 +7,7 @@ use gpui_kit::{
         input::{
             InputAccessibility, InputBase, InputEditorStyle, InputEvent, Position, TextareaState,
         },
-        motion::{Easing, Transition, TransitionState},
+        motion::{Easing, MotionStatus, Transition, TransitionState},
     },
     prelude::FluentBuilder as _,
     *,
@@ -18,6 +18,7 @@ use hermes_core::{Attachment, ModelChoice, SlashCommand};
 use crate::icon::{Icon, icon};
 use crate::model_menu::{ModelMenu, PickModelHandler};
 use crate::motion::{RoundButton, round_button};
+use crate::settings::BusySend;
 use crate::sidebar::ClickHandler;
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, BotAccent, Palette};
@@ -47,8 +48,11 @@ pub struct Composer {
     slash_index: usize,
     slash_dismissed: Option<String>,
     running: bool,
+    busy_send: BusySend,
     send_with_cmd_enter: bool,
-    hovered: bool,
+    pane_width: f32,
+    height: f32,
+    soft_wrap: bool,
     height_motion: TransitionState<f32>,
     radius_motion: TransitionState<f32>,
     stop_fade: TransitionState<f32>,
@@ -79,7 +83,8 @@ impl Composer {
         let input = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx)
                 .placeholder(placeholder.clone())
-                .auto_grow(tokens::COMPOSER_MIN_ROWS, tokens::COMPOSER_MAX_ROWS)
+                .auto_grow(1, tokens::COMPOSER_MAX_ROWS)
+                .soft_wrap(false)
                 .submit_on_enter(true);
             state.set_editor_style(editor_style(appearance));
             state.set_accessibility(
@@ -115,8 +120,11 @@ impl Composer {
             slash_index: 0,
             slash_dismissed: None,
             running: false,
+            busy_send: BusySend::default(),
             send_with_cmd_enter: false,
-            hovered: false,
+            pane_width: tokens::WINDOW_WIDTH - tokens::SIDEBAR_DEFAULT_WIDTH,
+            height: tokens::COMPOSER_COLLAPSED_HEIGHT,
+            soft_wrap: false,
             height_motion: TransitionState::default(),
             radius_motion: TransitionState::default(),
             stop_fade: TransitionState::default(),
@@ -262,6 +270,21 @@ impl Composer {
         cx.notify();
     }
 
+    pub fn set_busy_send(&mut self, busy_send: BusySend) {
+        self.busy_send = busy_send;
+    }
+
+    pub fn set_pane_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if (self.pane_width - width).abs() > 0.5 {
+            self.pane_width = width;
+            cx.notify();
+        }
+    }
+
+    pub fn height(&self) -> f32 {
+        self.height
+    }
+
     pub fn set_send_with_cmd_enter(&mut self, cmd_enter: bool, cx: &mut Context<Self>) {
         if self.send_with_cmd_enter == cmd_enter {
             return;
@@ -355,6 +378,9 @@ impl Composer {
         self.slash_index = 0;
         if let Some(handler) = self.on_draft_change.clone() {
             handler(String::new(), window, cx);
+        }
+        if self.running && self.busy_send == BusySend::Interrupt {
+            self.interrupt(window, cx);
         }
         if let Some(handler) = self.on_send_with_attachments.clone() {
             handler(body, window, cx);
@@ -592,27 +618,150 @@ impl Composer {
     }
 }
 
+impl Composer {
+    fn measure_rows(&self, text: &str, label: &str, window: &Window) -> Option<usize> {
+        let capsule_w = tokens::chat_column_width(self.pane_width);
+        let font = window.text_style().font();
+        let run = |len: usize| TextRun {
+            len,
+            font: font.clone(),
+            color: black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let system = window.text_system();
+        let label_w = if label.is_empty() {
+            0.0
+        } else {
+            let shaped = system.shape_line(
+                SharedString::from(label.to_owned()),
+                px(tokens::FONT_SIZE_XS),
+                &[run(label.len())],
+                None,
+            );
+            tokens::unzoom(shaped.width) + tokens::COMPOSER_GAP
+        };
+        let one_row_w = capsule_w
+            - 2.0 * (tokens::COMPOSER_PAD_X + tokens::COMPOSER_GAP + tokens::COMPOSER_BUTTON_SIZE)
+            - label_w;
+        if !text.contains('\n') {
+            let shaped = system.shape_line(
+                SharedString::from(text.to_owned()),
+                px(tokens::FONT_SIZE_LG),
+                &[run(text.len())],
+                None,
+            );
+            if tokens::unzoom(shaped.width) <= one_row_w {
+                return None;
+            }
+        }
+        let wrap_w = capsule_w - 2.0 * tokens::COMPOSER_TEXT_PAD_X;
+        let rows = system
+            .shape_text(
+                SharedString::from(text.to_owned()),
+                px(tokens::FONT_SIZE_LG),
+                &[run(text.len())],
+                Some(px(wrap_w)),
+                None,
+            )
+            .map_or(1, |lines| {
+                lines
+                    .iter()
+                    .map(|line| line.wrap_boundaries().len() + 1)
+                    .sum()
+            });
+        Some(rows.clamp(1, tokens::COMPOSER_MAX_ROWS))
+    }
+
+    fn sync_soft_wrap(&mut self, soft_wrap: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.soft_wrap == soft_wrap {
+            return;
+        }
+        self.soft_wrap = soft_wrap;
+        self.input
+            .update(cx, |state, cx| state.set_soft_wrap(soft_wrap, window, cx));
+    }
+
+    fn input_field(&self, focused: bool, palette: Palette) -> InputBase {
+        let input_entity = self.input.clone();
+        InputBase::new("composer-input")
+            .semantic_owner(self.input.entity_id())
+            .role(RoleOverride::Presentational)
+            .focused(focused)
+            .flex_1()
+            .min_w_0()
+            .max_h(px(
+                tokens::COMPOSER_MAX_ROWS as f32 * tokens::LINE_HEIGHT_BASE
+            ))
+            .text_size(px(tokens::FONT_SIZE_LG))
+            .line_height(px(tokens::LINE_HEIGHT_BASE))
+            .text_color(rgb(palette.text_primary))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                let handle = input_entity.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
+            })
+            .child(self.input.clone())
+    }
+
+    fn popups(&self, raw_value: &str, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let entity = cx.entity();
+        let slash_matches = self.active_slash_matches(raw_value);
+        let slash_popup = (!slash_matches.is_empty()).then(|| {
+            slash_menu(
+                &self.commands,
+                &slash_matches,
+                self.slash_index,
+                palette,
+                entity.clone(),
+            )
+        });
+        let attach_popup = self.attach_menu_open.then(|| {
+            attach_menu(
+                self.attachments.len() < tokens::COMPOSER_MAX_ATTACHMENTS,
+                palette,
+                entity,
+            )
+        });
+        let above = |d: Div| {
+            d.absolute()
+                .bottom_full()
+                .pb(px(tokens::COMPOSER_MENU_OFFSET))
+                .occlude()
+        };
+        div()
+            .when_some(attach_popup, |d, popup| {
+                d.child(above(div()).left_0().child(popup))
+            })
+            .when_some(self.model_menu.clone(), |d, menu| {
+                d.child(above(div()).right_0().child(menu))
+            })
+            .when_some(slash_popup, |d, popup| {
+                d.child(above(div()).left_0().right_0().child(popup))
+            })
+    }
+}
+
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = tokens::palette(self.appearance);
         let accent = tokens::bot_accent(self.bot_color, self.appearance);
-        let focus_handle = self.input.read(cx).focus_handle(cx);
-        let focused = focus_handle.is_focused(window);
+        let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let raw_value = self.input.read(cx).value().to_string();
-        let has_text = !raw_value.trim().is_empty();
-        let has_payload = has_text || !self.attachments.is_empty();
-        let expanded =
-            !raw_value.is_empty() || !self.attachments.is_empty() || self.reply.is_some();
+        let has_payload = !raw_value.trim().is_empty() || !self.attachments.is_empty();
         let show_stop = self.running && !has_payload;
-
-        let target_height = compute_target_height(
-            expanded,
-            &raw_value,
+        let (model_label, is_pending) = self.display_model_name();
+        let wrapped_rows = self.measure_rows(&raw_value, &model_label, window);
+        let expanded =
+            wrapped_rows.is_some() || !self.attachments.is_empty() || self.reply.is_some();
+        self.sync_soft_wrap(expanded, window, cx);
+        self.height = expanded_height(
+            expanded.then(|| wrapped_rows.unwrap_or(1)),
             !self.attachments.is_empty(),
             self.reply.is_some(),
         );
         let target_radius = if expanded {
-            tokens::RADIUS_BUBBLE
+            tokens::RADIUS_COMPOSER_WRAPPED
         } else {
             tokens::RADIUS_COMPOSER_COLLAPSED
         };
@@ -621,12 +770,11 @@ impl Render for Composer {
             Transition::new(tokens::DURATION_COMPOSER).easing(tokens::composer_spring_easing());
         let height_sample = self
             .height_motion
-            .sample(target_height, policy.clone(), window, cx);
+            .sample(self.height, policy.clone(), window, cx);
         let animated_height = height_sample.value;
         let animating_height = matches!(
             height_sample.status,
-            gpui_kit::base::motion::MotionStatus::Delayed
-                | gpui_kit::base::motion::MotionStatus::Running
+            MotionStatus::Delayed | MotionStatus::Running
         );
         let animated_radius = self
             .radius_motion
@@ -643,12 +791,6 @@ impl Render for Composer {
             .value
             .clamp(0.0, 1.0);
 
-        let border_color = if focused || self.hovered {
-            palette.border_primary
-        } else {
-            palette.border_secondary
-        };
-
         let entity = cx.entity();
         let attach_entity = entity.clone();
         let attach_btn = round_button(
@@ -658,7 +800,7 @@ impl Render for Composer {
                 size: tokens::COMPOSER_BUTTON_SIZE,
                 bg: rgba(palette.bg_secondary).into(),
                 hover_bg: rgba(palette.bg_secondary_hover).into(),
-                border: None,
+                border: Some(rgba(palette.border_tertiary).into()),
                 shadows: Vec::new(),
                 enabled: true,
             },
@@ -674,7 +816,6 @@ impl Render for Composer {
             window,
             cx,
         );
-
         let trailing_btn = action_button(
             ActionButtonSpec {
                 show_stop,
@@ -688,25 +829,6 @@ impl Render for Composer {
             window,
             cx,
         );
-        let (model_label, is_pending) = self.display_model_name();
-        let input_entity = self.input.clone();
-        let input_field = InputBase::new("composer-input")
-            .semantic_owner(self.input.entity_id())
-            .role(RoleOverride::Presentational)
-            .focused(focused)
-            .flex_1()
-            .min_w_0()
-            .max_h(px(tokens::COMPOSER_MAX_TEXT_HEIGHT))
-            .text_size(px(tokens::FONT_SIZE_BASE))
-            .line_height(px(tokens::LINE_HEIGHT_BASE))
-            .text_color(rgb(palette.text_primary))
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                let handle = input_entity.read(cx).focus_handle(cx);
-                window.focus(&handle, cx);
-            })
-            .child(self.input.clone());
-
-        let model_entity = entity.clone();
         let trailing_controls = div()
             .flex()
             .flex_row()
@@ -718,28 +840,11 @@ impl Render for Composer {
                     model_label,
                     is_pending,
                     palette,
-                    model_entity,
+                    entity.clone(),
                 ))
             })
             .child(trailing_btn);
-
-        let slash_matches = self.active_slash_matches(&raw_value);
-        let slash_popup = (!slash_matches.is_empty()).then(|| {
-            slash_menu(
-                &self.commands,
-                &slash_matches,
-                self.slash_index,
-                palette,
-                entity.clone(),
-            )
-        });
-        let attach_popup = self.attach_menu_open.then(|| {
-            attach_menu(
-                self.attachments.len() < tokens::COMPOSER_MAX_ATTACHMENTS,
-                palette,
-                entity.clone(),
-            )
-        });
+        let input_field = self.input_field(focused, palette);
         let reply_bar = self
             .reply
             .as_deref()
@@ -747,21 +852,18 @@ impl Render for Composer {
         let attach_strip = (!self.attachments.is_empty())
             .then(|| attachment_strip(&self.attachments, palette, entity.clone()));
 
+        let inside = |outer: f32| px(outer - tokens::BORDER_HAIRLINE);
         let frame = div()
             .id("composer")
             .test_support()
             .w_full()
-            .max_w(px(tokens::COMPOSER_MAX_WIDTH))
             .min_h(px(animated_height))
             .rounded(px(animated_radius))
             .bg(rgb(palette.bg_elevated))
             .border(px(tokens::BORDER_HAIRLINE))
-            .border_color(rgba(border_color))
+            .border_color(rgba(palette.border_secondary))
             .shadow(tokens::composer_shadows(palette))
-            .on_hover(cx.listener(|this, &hovered, _, cx| {
-                this.hovered = hovered;
-                cx.notify();
-            }))
+            .occlude()
             .capture_key_down(cx.listener(Self::handle_key_down));
 
         let frame = if expanded {
@@ -771,7 +873,6 @@ impl Render for Composer {
                 })
                 .flex()
                 .flex_col()
-                .justify_between()
                 .children(reply_bar)
                 .children(attach_strip)
                 .child(
@@ -779,8 +880,9 @@ impl Render for Composer {
                         .id("composer-input-row")
                         .test_support()
                         .w_full()
-                        .pt(px(tokens::COMPOSER_TEXT_TOP_PAD))
-                        .px(px(tokens::COMPOSER_TEXT_PAD_X))
+                        .pt(inside(tokens::COMPOSER_TEXT_TOP_PAD))
+                        .pb(px(tokens::COMPOSER_TEXT_ROW_GAP))
+                        .px(inside(tokens::COMPOSER_TEXT_PAD_X))
                         .flex()
                         .child(input_field),
                 )
@@ -789,8 +891,10 @@ impl Render for Composer {
                         .id("composer-controls-row")
                         .test_support()
                         .w_full()
-                        .h(px(tokens::COMPOSER_CONTROLS_HEIGHT))
-                        .px(px(tokens::COMPOSER_PAD_X))
+                        .h(inside(tokens::COMPOSER_COLLAPSED_HEIGHT))
+                        .pt(px(tokens::BORDER_HAIRLINE))
+                        .flex_shrink_0()
+                        .px(inside(tokens::COMPOSER_PAD_X))
                         .flex()
                         .flex_row()
                         .items_center()
@@ -801,7 +905,7 @@ impl Render for Composer {
         } else {
             frame
                 .h(px(animated_height))
-                .px(px(tokens::COMPOSER_PAD_X))
+                .px(inside(tokens::COMPOSER_PAD_X))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -811,47 +915,16 @@ impl Render for Composer {
                 .child(trailing_controls)
         };
 
-        let container = div()
+        let container = self
+            .popups(&raw_value, palette, cx)
             .relative()
             .w_full()
-            .max_w(px(tokens::COMPOSER_MAX_WIDTH))
-            .child(frame)
-            .when_some(attach_popup, |d, popup| {
-                d.child(
-                    div()
-                        .absolute()
-                        .bottom_full()
-                        .left_0()
-                        .pb(px(tokens::COMPOSER_GAP))
-                        .child(popup),
-                )
-            })
-            .when_some(self.model_menu.clone(), |d, menu| {
-                d.child(
-                    div()
-                        .absolute()
-                        .bottom_full()
-                        .right_0()
-                        .pb(px(tokens::COMPOSER_GAP))
-                        .child(menu),
-                )
-            })
-            .when_some(slash_popup, |d, popup| {
-                d.child(
-                    div()
-                        .absolute()
-                        .bottom_full()
-                        .left_0()
-                        .right_0()
-                        .pb(px(tokens::COMPOSER_GAP))
-                        .child(popup),
-                )
-            });
+            .max_w(px(tokens::CHAT_COLUMN_MAX_WIDTH))
+            .child(frame);
 
         div()
             .w_full()
-            .flex_shrink_0()
-            .px(px(tokens::COMPOSER_GUTTER))
+            .px(px(tokens::CHAT_COLUMN_MARGIN))
             .pb(px(tokens::COMPOSER_BOTTOM_INSET))
             .flex()
             .flex_row()
@@ -1024,8 +1097,8 @@ fn attach_menu(can_attach: bool, palette: Palette, entity: Entity<Composer>) -> 
         .test_support()
         .role(Role::Menu)
         .aria_label("Attach")
-        .w(px(184.0))
-        .p(px(tokens::MENU_PAD))
+        .w(px(tokens::COMPOSER_MENU_WIDTH))
+        .p(px(tokens::MENU_PAD - tokens::BORDER_HAIRLINE))
         .rounded(px(tokens::RADIUS_OVERLAY))
         .bg(rgb(palette.bg_elevated))
         .border(px(tokens::BORDER_HAIRLINE))
@@ -1351,20 +1424,10 @@ fn slash_menu(
         .into_any_element()
 }
 
-fn compute_target_height(
-    expanded: bool,
-    raw_value: &str,
-    has_attachments: bool,
-    has_reply: bool,
-) -> f32 {
-    if !expanded {
+fn expanded_height(text_rows: Option<usize>, has_attachments: bool, has_reply: bool) -> f32 {
+    let Some(rows) = text_rows else {
         return tokens::COMPOSER_COLLAPSED_HEIGHT;
-    }
-    let lines = raw_value
-        .split('\n')
-        .count()
-        .clamp(tokens::COMPOSER_MIN_ROWS, tokens::COMPOSER_MAX_ROWS);
-    let text_h = (lines as f32 * tokens::LINE_HEIGHT_BASE).min(tokens::COMPOSER_MAX_TEXT_HEIGHT);
+    };
     let extra_reply = if has_reply {
         tokens::COMPOSER_REPLY_BAR_HEIGHT + 8.0
     } else {
@@ -1376,8 +1439,9 @@ fn compute_target_height(
         0.0
     };
     tokens::COMPOSER_TEXT_TOP_PAD
-        + text_h
-        + tokens::COMPOSER_CONTROLS_HEIGHT
+        + rows as f32 * tokens::LINE_HEIGHT_BASE
+        + tokens::COMPOSER_TEXT_ROW_GAP
+        + tokens::COMPOSER_COLLAPSED_HEIGHT
         + extra_reply
         + extra_attach
 }

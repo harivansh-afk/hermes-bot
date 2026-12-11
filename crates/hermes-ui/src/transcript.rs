@@ -19,8 +19,8 @@ use hermes_blocks::{
     SystemEntry, collapse_system_rows, emoji_only, group_bubbles, separator_before, split,
 };
 use hermes_core::{
-    Activity, ActivityLine, Reaction, ReactionTarget, Row, RowBody, RowId, Step,
-    close_open_markdown, plain_text,
+    Activity, ActivityLine, Reaction, ReactionTarget, Row, RowBody, RowId, Step, THINKING_PHRASE,
+    close_open_markdown, plain_text, working_phrase,
 };
 
 use crate::avatar::Avatar;
@@ -118,6 +118,7 @@ pub struct Transcript {
     bot_color: Color,
     bot_identity: Identity,
     pane_width: f32,
+    bottom_inset: f32,
     now_unix: i64,
     utc_offset: i64,
     list_state: ListState,
@@ -177,6 +178,7 @@ impl Transcript {
             bot_color,
             bot_identity,
             pane_width: tokens::WINDOW_WIDTH - tokens::SIDEBAR_DEFAULT_WIDTH,
+            bottom_inset: tokens::COMPOSER_COLLAPSED_HEIGHT + tokens::COMPOSER_BOTTOM_INSET,
             now_unix: 0,
             utc_offset: 0,
             list_state,
@@ -377,6 +379,13 @@ impl Transcript {
         }
     }
 
+    pub fn set_bottom_inset(&mut self, inset: f32, cx: &mut Context<Self>) {
+        if (self.bottom_inset - inset).abs() > 0.5 {
+            self.bottom_inset = inset;
+            cx.notify();
+        }
+    }
+
     pub fn set_on_answer(&mut self, handler: AnswerHandler) {
         self.on_answer = Some(handler);
     }
@@ -568,8 +577,7 @@ impl Transcript {
     }
 
     fn bubble_max_width(&self) -> f32 {
-        let content_w = (self.pane_width - tokens::TRANSCRIPT_MIN_PAD_X * 2.0)
-            .clamp(0.0, tokens::TRANSCRIPT_MAX_CONTENT_WIDTH);
+        let content_w = tokens::chat_column_width(self.pane_width);
         (content_w * tokens::BUBBLE_MAX_FRACTION)
             .min(tokens::BUBBLE_MAX_WIDTH)
             .min((content_w - tokens::BUBBLE_TRAY_RESERVE).max(0.0))
@@ -622,7 +630,7 @@ impl Transcript {
             Some(DisplayItem::UnreadDivider) => (render_unread_divider(palette), 0.0, 0.0),
             Some(DisplayItem::Activity) => {
                 let gap = if index > 0 {
-                    tokens::TRANSCRIPT_SAME_SENDER_GAP + tokens::TRANSCRIPT_SENDER_CHANGE_EXTRA
+                    tokens::TRANSCRIPT_SAME_SENDER_GAP
                 } else {
                     0.0
                 };
@@ -767,6 +775,14 @@ impl Transcript {
         blocks::render_blocks(blocks_list, &self.mermaid_cache, &ctx)
     }
 
+    fn turn_elapsed(&self) -> Option<String> {
+        let started = self.rows.iter().rev().find_map(|row| match row.body {
+            RowBody::User { .. } => row.at_unix,
+            _ => None,
+        })?;
+        Some(format_elapsed((self.now_unix - started).max(0)))
+    }
+
     fn render_activity_item(
         &mut self,
         palette: Palette,
@@ -775,9 +791,36 @@ impl Transcript {
     ) -> AnyElement {
         let label = self
             .effective_activity_label()
-            .unwrap_or_else(|| "Thinking".to_owned());
+            .unwrap_or_else(|| THINKING_PHRASE.to_owned());
         let avatar_view = self.ensure_activity_avatar(cx);
-        let shimmer = render_shimmer_label(&label, self.avatar_t, reduce_motion, palette);
+        let band = (!reduce_motion)
+            .then(|| working_band_center(self.avatar_t))
+            .flatten();
+        let status = div()
+            .id("transcript-working-label")
+            .test_support()
+            .min_w_0()
+            .truncate()
+            .text_color(rgba(palette.text_secondary))
+            .child(
+                StyledText::new(label.clone()).with_highlights(band_highlights(
+                    &label,
+                    band,
+                    rgba(palette.text_secondary).into(),
+                    rgb(palette.text_primary).into(),
+                )),
+            );
+        let elapsed = self.turn_elapsed().map(|elapsed| {
+            let text = format!("\u{a0}·\u{a0}{elapsed}");
+            div()
+                .id("transcript-working-elapsed")
+                .test_support()
+                .role(Role::Label)
+                .aria_label(text.clone())
+                .flex_shrink_0()
+                .text_color(rgba(palette.text_tertiary))
+                .child(text)
+        });
         let step_list_el = (self.steps_open && !self.steps.is_empty()).then(|| {
             let entity = cx.entity();
             let on_toggle = Rc::new(move |step_idx: usize, _: &mut Window, cx: &mut App| {
@@ -800,15 +843,15 @@ impl Transcript {
                     .aria_label(label)
                     .aria_expanded(self.steps_open)
                     .cursor_pointer()
+                    .max_w_full()
                     .h(px(tokens::ACTIVITY_ROW_HEIGHT))
-                    .rounded_full()
-                    .px(px(tokens::ACTIVITY_ROW_PAD_X))
-                    .py(px(tokens::ACTIVITY_ROW_PAD_Y))
-                    .hover(|s| s.bg(rgba(palette.bg_hover)))
+                    .pl(px(tokens::ACTIVITY_ROW_PAD_X))
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(tokens::ACTIVITY_ROW_GAP))
+                    .text_size(px(tokens::FONT_SIZE_LG))
+                    .line_height(px(tokens::LINE_HEIGHT_LG))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_steps(cx)))
                     .child(
                         div()
@@ -819,7 +862,14 @@ impl Transcript {
                             .flex_shrink_0()
                             .child(avatar_view),
                     )
-                    .child(shimmer),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_row()
+                            .child(status)
+                            .children(elapsed),
+                    ),
             )
             .children(step_list_el)
             .into_any_element()
@@ -1164,7 +1214,8 @@ impl Transcript {
         let palette = chrome.palette;
         let show_tray = self.hovered_row == Some(row_id) || self.react_picker_row == Some(row_id);
         let picker_open = self.react_picker_row == Some(row_id);
-        let tray = show_tray.then(|| self.render_hover_tray(row_id, chrome.markdown, palette, cx));
+        let tray = show_tray
+            .then(|| self.render_hover_tray(row_id, chrome.markdown, align_end, palette, cx));
         let picker = picker_open.then(|| self.render_react_picker(row_id, align_end, palette, cx));
         let reaction_chips = (!chrome.reactions.is_empty())
             .then(|| self.render_reactions(row_id, chrome.reactions, align_end, palette, cx));
@@ -1231,42 +1282,51 @@ impl Transcript {
         &self,
         row_id: RowId,
         markdown: &str,
+        align_end: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let plain = plain_text(markdown);
         let reply_md = markdown.to_owned();
-        div()
-            .id("message-hover-tray")
-            .test_support()
-            .role(Role::Toolbar)
-            .flex_shrink_0()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(2.0))
-            .child(tray_button(
-                "tray-copy",
-                "Copy",
-                Icon::Copy,
-                palette,
-                cx.listener(move |_, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(plain.clone()));
-                }),
-            ))
-            .child(tray_button(
-                "tray-reply",
-                "Reply",
-                Icon::Reply,
-                palette,
-                cx.listener(move |this, _, window, cx| {
-                    this.emit_reply(row_id, &reply_md, window, cx);
-                }),
-            ))
-            .child(tray_button(
+        let menu_md = markdown.to_owned();
+        let glyph = |kind: Icon| {
+            icon(
+                kind,
+                tokens::HOVER_TRAY_ICON_SIZE,
+                tokens::HOVER_TRAY_ICON_SIZE,
+                rgba(palette.icon_secondary),
+            )
+            .into_any_element()
+        };
+        let reply = tray_button(
+            "tray-reply",
+            "Reply",
+            glyph(Icon::Reply),
+            palette,
+            cx.listener(move |this, _, window, cx| {
+                this.emit_reply(row_id, &reply_md, window, cx);
+            }),
+        );
+        let more = tray_button(
+            "tray-more",
+            "More",
+            more_glyph(palette),
+            palette,
+            cx.listener(move |this, event: &ClickEvent, _, cx| {
+                this.context_menu = Some(ContextMenu {
+                    row_id,
+                    position: event.position(),
+                    markdown: menu_md.clone(),
+                });
+                cx.notify();
+            }),
+        );
+        let buttons = if align_end {
+            vec![more, reply]
+        } else {
+            let react = tray_button(
                 "tray-react",
-                "React",
-                Icon::Smile,
+                "Add reaction",
+                glyph(Icon::Smile),
                 palette,
                 cx.listener(move |this, _, _, cx| {
                     this.react_picker_row = if this.react_picker_row == Some(row_id) {
@@ -1276,7 +1336,19 @@ impl Transcript {
                     };
                     cx.notify();
                 }),
-            ))
+            );
+            vec![react, reply, more]
+        };
+        div()
+            .id("message-hover-tray")
+            .test_support()
+            .role(Role::Toolbar)
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(tokens::HOVER_TRAY_BTN_GAP))
+            .children(buttons)
             .into_any_element()
     }
 
@@ -1403,33 +1475,7 @@ impl Transcript {
         let rel_y = f32::from(menu.position.y - origin.y).max(8.0);
         let row_id = menu.row_id;
         let plain = plain_text(&menu.markdown);
-        let raw_md = menu.markdown.clone();
         let reply_md = menu.markdown.clone();
-
-        let emojis = QUICK_REACTIONS
-            .iter()
-            .take(5)
-            .enumerate()
-            .map(|(idx, &emoji)| {
-                div()
-                    .id(("ctx-emoji", idx))
-                    .test_support()
-                    .role(Role::Button)
-                    .aria_label(emoji)
-                    .cursor_pointer()
-                    .w(px(32.0))
-                    .h(px(32.0))
-                    .rounded(px(tokens::RADIUS_SM))
-                    .hover(|s| s.bg(rgba(palette.bg_hover)))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(16.0))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.emit_react(row_id, Some(emoji.to_owned()), window, cx);
-                    }))
-                    .child(emoji)
-            });
 
         div()
             .id("message-context-backdrop")
@@ -1448,6 +1494,7 @@ impl Transcript {
                     .test_support()
                     .role(Role::Menu)
                     .aria_label("Message actions")
+                    .occlude()
                     .absolute()
                     .left(px(rel_x))
                     .top(px(rel_y))
@@ -1460,25 +1507,8 @@ impl Transcript {
                     .p(px(tokens::MENU_PAD))
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(px(tokens::HOVER_TRAY_BTN_GAP))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .px(px(4.0))
-                            .py(px(2.0))
-                            .children(emojis),
-                    )
-                    .child(
-                        div()
-                            .my(px(4.0))
-                            .h(px(tokens::BORDER_HAIRLINE))
-                            .w_full()
-                            .bg(rgba(palette.border_tertiary)),
-                    )
                     .child(context_menu_row(
                         "ctx-reply",
                         "Reply",
@@ -1498,17 +1528,6 @@ impl Transcript {
                             this.context_menu = None;
                             cx.notify();
                         }),
-                    ))
-                    .child(context_menu_row(
-                        "ctx-copy-markdown",
-                        "Copy as Markdown",
-                        Icon::Copy,
-                        palette,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(raw_md.clone()));
-                            this.context_menu = None;
-                            cx.notify();
-                        }),
                     )),
             )
             .into_any_element()
@@ -1518,8 +1537,7 @@ impl Transcript {
 impl Render for Transcript {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = tokens::palette(self.appearance);
-        let pad_x = ((self.pane_width - tokens::TRANSCRIPT_MAX_CONTENT_WIDTH) / 2.0)
-            .max(tokens::TRANSCRIPT_MIN_PAD_X);
+        let pad_x = (self.pane_width - tokens::chat_column_width(self.pane_width)) / 2.0;
         let entity = cx.entity();
         let list_element = list(self.list_state.clone(), move |index, window, cx| {
             entity.update(cx, |this, cx| this.render_row(index, window, cx))
@@ -1527,7 +1545,7 @@ impl Render for Transcript {
         .size_full()
         .px(px(pad_x))
         .pt(px(tokens::TRANSCRIPT_PAD_TOP))
-        .pb(px(tokens::TRANSCRIPT_PAD_BOTTOM));
+        .pb(px(self.bottom_inset + tokens::TRANSCRIPT_END_GAP));
 
         let scrollbar = Scrollbar::vertical(&self.list_state).styles(|styles| {
             styles
@@ -1581,7 +1599,7 @@ impl Render for Transcript {
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(tokens::SCROLL_BTN_BOTTOM_INSET - rise))
+                .bottom(px(self.bottom_inset + tokens::SCROLL_BTN_GAP - rise))
                 .opacity(progress)
                 .flex()
                 .justify_center()
@@ -2001,7 +2019,7 @@ fn avatar_state_for_activity(activity: &Activity) -> AvatarState {
 fn working_label(activity: &Activity) -> Option<String> {
     match activity {
         Activity::Thinking { status } => Some(non_empty_or_thinking(status)),
-        Activity::Working { tool } => Some(non_empty_or_thinking(tool)),
+        Activity::Working { tool } => Some(working_phrase(tool)),
         Activity::Idle | Activity::Streaming | Activity::Blocked => None,
     }
 }
@@ -2009,51 +2027,59 @@ fn working_label(activity: &Activity) -> Option<String> {
 fn non_empty_or_thinking(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        "Thinking".to_owned()
+        THINKING_PHRASE.to_owned()
     } else {
         trimmed.to_owned()
     }
 }
 
-fn render_shimmer_label(
-    label: &str,
-    avatar_t: f32,
-    reduce_motion: bool,
-    palette: Palette,
-) -> AnyElement {
-    if reduce_motion {
-        return div()
-            .id("transcript-working-label")
-            .test_support()
-            .text_size(px(tokens::FONT_SIZE_SM))
-            .line_height(px(tokens::LINE_HEIGHT_SM))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(rgba(palette.text_secondary))
-            .child(label.to_owned())
-            .into_any_element();
+fn working_band_center(t: f32) -> Option<f32> {
+    let phase = t.rem_euclid(tokens::WORKING_BAND_PERIOD_S) / tokens::WORKING_BAND_TRAVEL_S;
+    if phase >= 1.0 {
+        return None;
     }
-    let chars = label.chars().enumerate().map(|(i, ch)| {
-        let phase =
-            (avatar_t * tokens::SHIMMER_SPEED - (i as f32) * tokens::SHIMMER_STEP).rem_euclid(1.0);
-        let pulse = 0.5 + 0.5 * (phase * std::f32::consts::TAU).cos();
-        let opacity = 0.45 + 0.55 * pulse;
-        div()
-            .text_color(rgb(palette.text_primary))
-            .opacity(opacity)
-            .child(ch.to_string())
-    });
+    let eased = phase * phase * (3.0 - 2.0 * phase);
+    let span = 1.0 + 2.0 * tokens::WORKING_BAND_HALF_WIDTH;
+    Some(eased * span - tokens::WORKING_BAND_HALF_WIDTH)
+}
 
-    div()
-        .id("transcript-working-label")
-        .test_support()
-        .flex()
-        .flex_row()
-        .items_center()
-        .text_size(px(tokens::FONT_SIZE_SM))
-        .line_height(px(tokens::LINE_HEIGHT_SM))
-        .font_weight(FontWeight::MEDIUM)
-        .children(chars)
-        .into_any_element()
+fn band_highlights(
+    label: &str,
+    center: Option<f32>,
+    base: Hsla,
+    bright: Hsla,
+) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let Some(center) = center else {
+        return Vec::new();
+    };
+    let count = label.chars().count().max(1) as f32;
+    label
+        .char_indices()
+        .enumerate()
+        .filter_map(|(i, (start, ch))| {
+            let pos = (i as f32 + 0.5) / count;
+            let distance = (pos - center).abs() / tokens::WORKING_BAND_HALF_WIDTH;
+            (distance < 1.0).then(|| {
+                let weight = 0.5 * (1.0 + (std::f32::consts::PI * distance).cos());
+                let style = HighlightStyle {
+                    color: Some(Hsla {
+                        a: base.a + (bright.a - base.a) * weight,
+                        ..bright
+                    }),
+                    ..HighlightStyle::default()
+                };
+                (start..start + ch.len_utf8(), style)
+            })
+        })
+        .collect()
+}
+
+fn format_elapsed(seconds: i64) -> String {
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m", seconds / 60),
+        _ => format!("{}h", seconds / 3600),
+    }
 }
 
 fn render_date_separator(label: &str, palette: Palette) -> AnyElement {
@@ -2178,10 +2204,10 @@ fn format_routine_summary(names: &[String]) -> String {
 fn tray_button(
     id: &'static str,
     label: &'static str,
-    icon_kind: Icon,
+    glyph: AnyElement,
     palette: Palette,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+) -> AnyElement {
     div()
         .id(id)
         .test_support()
@@ -2196,12 +2222,25 @@ fn tray_button(
         .items_center()
         .justify_center()
         .on_click(on_click)
-        .child(icon(
-            icon_kind,
-            tokens::HOVER_TRAY_ICON_SIZE,
-            tokens::HOVER_TRAY_ICON_SIZE,
-            rgba(palette.icon_secondary),
-        ))
+        .child(glyph)
+        .into_any_element()
+}
+
+fn more_glyph(palette: Palette) -> AnyElement {
+    let dot = || {
+        div()
+            .size(px(tokens::HOVER_TRAY_DOT_SIZE))
+            .rounded_full()
+            .bg(rgba(palette.icon_secondary))
+    };
+    div()
+        .flex()
+        .flex_row()
+        .gap(px(tokens::HOVER_TRAY_DOT_GAP))
+        .child(dot())
+        .child(dot())
+        .child(dot())
+        .into_any_element()
 }
 
 fn context_menu_row(

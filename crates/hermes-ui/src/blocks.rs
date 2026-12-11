@@ -201,17 +201,17 @@ fn render_block(
             header,
             rows,
             alignments,
-        } => render_table_block(idx, header, rows, alignments, palette),
+        } => render_table_block(idx, header, rows, alignments, palette, ctx),
         BlockKind::Mermaid { source, .. } => {
             render_mermaid_block(idx, source, mermaid, palette, ctx)
         }
         BlockKind::DisplayMath { tex, .. } => render_math_block(idx, tex, palette),
-        BlockKind::Image(image) => render_image_block(idx, image, palette, ctx),
+        BlockKind::Image(image) => render_image_block(image, palette, ctx),
         BlockKind::ImageRow(images) => render_image_row_block(idx, images, palette, ctx),
         BlockKind::LinkCard { url } => render_link_card(idx, url, palette, accent, ctx),
         BlockKind::Media { path, kind } => render_media_block(idx, path, *kind, palette, ctx),
         BlockKind::TaskItem { checked, text } => {
-            render_task_item(idx, *checked, text, palette, accent)
+            render_task_item(idx, *checked, text, palette, accent, ctx)
         }
     }
 }
@@ -576,6 +576,18 @@ fn render_code_block(
         )
         .child(copy_btn);
 
+    let longest_ticks = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest_ticks.max(2) + 1);
+    let code_style = StyleRefinement::default()
+        .p_0()
+        .border_0()
+        .rounded(px(0.0))
+        .bg(transparent_black())
+        .font_family("Menlo")
+        .text_size(px(tokens::FONT_SIZE_SM))
+        .line_height(px(tokens::LINE_HEIGHT_SM))
+        .whitespace_nowrap();
+
     let body = div()
         .id(("block-code-body", idx))
         .test_support()
@@ -586,12 +598,13 @@ fn render_code_block(
         })
         .px(px(tokens::CODE_PAD_X))
         .py(px(tokens::CODE_PAD_Y))
-        .font_family("Menlo")
-        .text_size(px(tokens::FONT_SIZE_SM))
-        .line_height(px(tokens::LINE_HEIGHT_SM))
-        .text_color(rgb(palette.text_primary))
-        .whitespace_nowrap()
-        .child(text.to_owned());
+        .child(
+            TextView::markdown(
+                ("block-code-text", idx),
+                format!("{fence}\n{text}\n{fence}"),
+            )
+            .style(text_view_style(ctx.appearance, ctx.bot_color).with_code_block(code_style)),
+        );
 
     div()
         .id("block-code")
@@ -640,17 +653,19 @@ fn render_table_block(
     rows: &[Vec<String>],
     alignments: &[Alignment],
     palette: Palette,
+    ctx: &BlockRenderContext<'_>,
 ) -> AnyElement {
+    let style = text_view_style(ctx.appearance, ctx.bot_color);
     let header_cells = header.iter().enumerate().map(|(col, cell)| {
         let align = alignments.get(col).copied().unwrap_or(Alignment::None);
-        table_cell(cell, align, true, palette)
+        table_cell(col, cell, align, true, palette, &style)
     });
 
     let body_rows = rows.iter().enumerate().map(|(row_idx, cells)| {
         let zebra = row_idx % 2 == 1;
         let rendered_cells = cells.iter().enumerate().map(|(col, cell)| {
             let align = alignments.get(col).copied().unwrap_or(Alignment::None);
-            table_cell(cell, align, false, palette)
+            table_cell(col, cell, align, false, palette, &style)
         });
         div()
             .id(("block-table-row", row_idx))
@@ -696,7 +711,14 @@ fn render_table_block(
         .into_any_element()
 }
 
-fn table_cell(text: &str, align: Alignment, is_header: bool, palette: Palette) -> impl IntoElement {
+fn table_cell(
+    col: usize,
+    text: &str,
+    align: Alignment,
+    is_header: bool,
+    palette: Palette,
+    style: &TextViewStyle,
+) -> impl IntoElement {
     div()
         .flex_1()
         .min_w(px(72.0))
@@ -710,7 +732,7 @@ fn table_cell(text: &str, align: Alignment, is_header: bool, palette: Palette) -
         .line_height(px(tokens::LINE_HEIGHT_SM))
         .when(is_header, |d| d.font_weight(FontWeight::MEDIUM))
         .text_color(rgb(palette.text_primary))
-        .child(text.to_owned())
+        .child(TextView::markdown(("block-table-cell", col), text.to_owned()).style(style.clone()))
 }
 
 fn render_mermaid_block(
@@ -878,13 +900,9 @@ fn render_math_block(idx: usize, tex: &str, palette: Palette) -> AnyElement {
         .into_any_element()
 }
 
-fn render_image_block(
-    idx: usize,
-    image: &Image,
-    palette: Palette,
-    ctx: &BlockRenderContext<'_>,
-) -> AnyElement {
+fn render_image_block(image: &Image, palette: Palette, ctx: &BlockRenderContext<'_>) -> AnyElement {
     let max_w = ctx.max_w.min(tokens::IMAGE_MAX_WIDTH);
+    let height = max_w / tokens::IMAGE_UNKNOWN_ASPECT;
     let url = image.url.clone();
     let label = if image.alt.is_empty() {
         file_basename(&image.url)
@@ -900,22 +918,15 @@ fn render_image_block(
         .role(Role::Button)
         .aria_label(label.clone())
         .cursor_pointer()
-        .max_w(px(max_w))
-        .max_h(px(tokens::IMAGE_MAX_HEIGHT))
+        .w(px(max_w))
+        .h(px(height))
         .rounded(px(tokens::BLOCK_RADIUS))
         .bg(rgb(palette.bg_elevated))
         .border(px(tokens::BORDER_HAIRLINE))
         .border_color(rgba(palette.border_secondary))
         .overflow_hidden()
         .on_click(move |_, window, cx| open_media_target(&url, &on_url, &on_file, window, cx))
-        .child(image_content(
-            idx,
-            &image.url,
-            &label,
-            max_w,
-            tokens::IMAGE_MAX_HEIGHT,
-            palette,
-        ))
+        .child(image_content(&image.url, &label, max_w, height, palette))
         .into_any_element()
 }
 
@@ -958,7 +969,6 @@ fn render_image_row_block(
             .overflow_hidden()
             .on_click(move |_, window, cx| open_media_target(&url, &on_url, &on_file, window, cx))
             .child(image_content(
-                idx * 10 + i,
                 &image.url,
                 &label,
                 tile_w,
@@ -997,43 +1007,58 @@ fn render_image_row_block(
         .into_any_element()
 }
 
-fn image_content(
-    _idx: usize,
-    url: &str,
-    label: &str,
-    width: f32,
-    height: f32,
-    palette: Palette,
-) -> AnyElement {
-    if let Some(local_path) = local_file_path(url) {
-        let fallback_label = label.to_owned();
-        return img(PathBuf::from(local_path))
-            .w(px(width))
-            .h(px(height))
-            .object_fit(ObjectFit::Contain)
-            .with_fallback(move || image_placeholder(&fallback_label, palette))
-            .into_any_element();
-    }
-    image_placeholder(label, palette)
+fn image_content(url: &str, label: &str, width: f32, height: f32, palette: Palette) -> AnyElement {
+    let Some(local_path) = local_file_path(url) else {
+        return image_failed(label, palette);
+    };
+    let fallback_label = label.to_owned();
+    img(PathBuf::from(local_path))
+        .w(px(width))
+        .h(px(height))
+        .object_fit(ObjectFit::Contain)
+        .with_loading(move || image_loading(palette))
+        .with_fallback(move || image_failed(&fallback_label, palette))
+        .into_any_element()
 }
 
-fn image_placeholder(label: &str, palette: Palette) -> AnyElement {
+fn image_loading(palette: Palette) -> AnyElement {
     div()
+        .id("block-image-loading")
+        .test_support()
         .size_full()
-        .min_h(px(72.0))
+        .bg(rgba(palette.bg_active))
+        .with_animation(
+            "block-image-pulse",
+            Animation::new(tokens::DURATION_IMAGE_PULSE)
+                .repeat()
+                .with_easing(pulsating_between(0.4, 1.0)),
+            |el, delta| el.opacity(delta),
+        )
+        .into_any_element()
+}
+
+fn image_failed(label: &str, palette: Palette) -> AnyElement {
+    div()
+        .id("block-image-failed")
+        .test_support()
+        .size_full()
         .px(px(tokens::CODE_PAD_X))
-        .py(px(tokens::CODE_PAD_Y))
         .bg(rgba(palette.bg_secondary))
         .flex()
-        .flex_row()
+        .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(8.0))
-        .text_size(px(tokens::FONT_SIZE_SM))
-        .line_height(px(tokens::LINE_HEIGHT_SM))
-        .text_color(rgba(palette.text_secondary))
-        .child(icon(Icon::File, 14.0, 14.0, rgba(palette.icon_secondary)))
-        .child(label.to_owned())
+        .gap(px(6.0))
+        .text_size(px(tokens::FONT_SIZE_XS))
+        .line_height(px(tokens::LINE_HEIGHT_XS))
+        .text_color(rgba(palette.text_tertiary))
+        .child(icon(
+            Icon::Image,
+            tokens::IMAGE_FAILED_ICON_SIZE,
+            tokens::IMAGE_FAILED_ICON_SIZE,
+            rgba(palette.icon_tertiary),
+        ))
+        .child(div().max_w_full().truncate().child(label.to_owned()))
         .into_any_element()
 }
 
@@ -1175,6 +1200,7 @@ fn render_task_item(
     text: &str,
     palette: Palette,
     accent: BotAccent,
+    ctx: &BlockRenderContext<'_>,
 ) -> AnyElement {
     div()
         .id("block-task-item")
@@ -1211,12 +1237,17 @@ fn render_task_item(
                 .min_w_0()
                 .text_size(px(tokens::FONT_SIZE_LG))
                 .line_height(px(tokens::LINE_HEIGHT_LG))
-                .text_color(if checked {
-                    rgba(palette.text_secondary)
-                } else {
-                    rgb(palette.text_primary)
-                })
-                .child(text.to_owned()),
+                .child(
+                    TextView::markdown(("block-task-text", idx), text.to_owned()).style(
+                        text_view_style(ctx.appearance, ctx.bot_color).with_foreground(
+                            if checked {
+                                rgba(palette.text_secondary).into()
+                            } else {
+                                rgb(palette.text_primary).into()
+                            },
+                        ),
+                    ),
+                ),
         )
         .into_any_element()
 }
@@ -1249,7 +1280,7 @@ pub(crate) fn render_user_attachments(
                     img(PathBuf::from(&att.path))
                         .size_full()
                         .object_fit(ObjectFit::Cover)
-                        .with_fallback(move || image_placeholder(&fallback_name, palette)),
+                        .with_fallback(move || image_failed(&fallback_name, palette)),
                 )
                 .into_any_element()
         } else {
