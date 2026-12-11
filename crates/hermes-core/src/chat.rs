@@ -127,6 +127,12 @@ impl BotChat {
         chat
     }
 
+    pub(crate) fn derived_title(&mut self, title: &str) {
+        if !self.titled_by_user {
+            title.clone_into(&mut self.title);
+        }
+    }
+
     pub(crate) fn apply_snapshot_meta(&mut self, snapshot: &SessionSnapshot) {
         self.revision = snapshot.revision;
         self.running = snapshot.running;
@@ -196,7 +202,7 @@ impl BotChat {
 
     pub(crate) fn merge_listed(&mut self, row: &SessionListRow, from_live: bool) {
         if !row.title.is_empty() {
-            self.title.clone_from(&row.title);
+            self.derived_title(&row.title);
         }
         if let Some(model) = row.model.as_ref().filter(|m| !m.is_empty()) {
             self.model.clone_from(model);
