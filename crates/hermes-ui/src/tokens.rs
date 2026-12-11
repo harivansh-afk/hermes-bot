@@ -868,6 +868,9 @@ pub const STEP_ICON_SIZE: f32 = 14.0;
 
 pub const BLOCK_GAP: f32 = 10.0;
 pub const MESSAGE_SEGMENT_GAP: f32 = 12.0;
+pub const CALLOUT_TITLE_GAP: f32 = 6.0;
+pub const CALLOUT_ICON_GAP: f32 = 8.0;
+pub const CALLOUT_ICON_SIZE: f32 = 16.0;
 pub const BLOCK_RADIUS: f32 = 12.0;
 pub const CODE_BLOCK_RADIUS: f32 = 10.0;
 pub const CODE_BLOCK_PAD_X: f32 = 10.0;

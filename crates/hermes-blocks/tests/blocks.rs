@@ -2,10 +2,11 @@ use std::mem::discriminant;
 
 use hermes_blocks::{
     AgentComm, AgentCommGroup, Alignment, Block, BlockKind, BubbleChrome, CORNER_ROUND,
-    CORNER_TIGHT, CollapsedRow, CommDirection, Corners, GAP_BREAK, GAP_GROUPED, GitHubKind, Image,
-    InlineCodeKind, InlineSpan, LinkKind, MediaKind, RoutineAction, RoutineChange, RowKind, Sender,
-    SystemEntry, bind_trailing_punctuation, classify_inline_code, classify_link,
-    collapse_system_rows, emoji_only, group_bubbles, inline_spans, separator_before, split,
+    CORNER_TIGHT, CalloutKind, CollapsedRow, CommDirection, Corners, GAP_BREAK, GAP_GROUPED,
+    GitHubKind, Image, InlineCodeKind, InlineSpan, LinkKind, MediaKind, RoutineAction,
+    RoutineChange, RowKind, Sender, SystemEntry, bind_trailing_punctuation, classify_inline_code,
+    classify_link, collapse_system_rows, emoji_only, group_bubbles, inline_spans, separator_before,
+    split,
 };
 
 const MULTIPLIER: u64 = 6_364_136_223_846_793_005;
@@ -906,4 +907,36 @@ fn streaming_property_corpus_and_fuzz() {
         }
         assert_streaming_invariants(&doc);
     }
+}
+
+#[test]
+fn split_github_callouts() {
+    let kinds = [
+        ("NOTE", CalloutKind::Note),
+        ("TIP", CalloutKind::Tip),
+        ("IMPORTANT", CalloutKind::Important),
+        ("WARNING", CalloutKind::Warning),
+        ("caution", CalloutKind::Caution),
+    ];
+    for (marker, expected) in kinds {
+        let text = format!("Before.\n\n> [!{marker}]\n> First line.\n> Second **line**.\n\nAfter.");
+        let blocks = split(&text, false);
+        assert_eq!(joined_sources(&blocks), text);
+        let callout = blocks
+            .iter()
+            .find_map(|block| match &block.kind {
+                BlockKind::Callout { kind, body } => Some((*kind, body.clone())),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{marker} parses as a callout"));
+        assert_eq!(
+            callout,
+            (expected, "First line.\nSecond **line**.".to_owned())
+        );
+        assert!(!callout.1.contains("[!"));
+    }
+    let plain = split("> just a quote", false);
+    assert!(matches!(plain[0].kind, BlockKind::Prose));
+    let unknown = split("> [!SHOUT]\n> loud", false);
+    assert!(matches!(unknown[0].kind, BlockKind::Prose));
 }
