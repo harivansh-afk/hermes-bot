@@ -47,6 +47,7 @@ in
       export HERMES_BIN=${hermes}/bin/hermes
       export HERMES_PYTHON=${hermes.hermesVenv}/bin/python3
       export HERMES_SRC=${hermes-agent}
+      export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
     '';
     meta.mainProgram = "hermes-bot";
   };
