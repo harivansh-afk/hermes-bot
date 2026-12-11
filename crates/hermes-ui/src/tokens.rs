@@ -1059,6 +1059,13 @@ pub const RAIL_POPOVER_PAD: f32 = 8.0;
 
 pub const DROP_INDICATOR_HEIGHT: f32 = 2.0;
 pub const PIN_DROP_ZONE_HEIGHT: f32 = 52.0;
+pub const DRAG_GHOST_WIDTH: f32 = 82.0;
+pub const DRAG_GHOST_HEIGHT: f32 = 80.0;
+pub const DRAG_GHOST_AVATAR: f32 = 48.0;
+pub const DRAG_GHOST_PAD_TOP: f32 = 6.0;
+pub const DRAG_SOURCE_OPACITY: f32 = 0.35;
+pub const HIDDEN_DROP_HEIGHT: f32 = 30.0;
+pub const HIDDEN_DROP_GAP: f32 = 10.0;
 pub const SECTION_CHEVRON_SIZE: f32 = 12.0;
 pub const SECTION_HEADER_GAP: f32 = 4.0;
 

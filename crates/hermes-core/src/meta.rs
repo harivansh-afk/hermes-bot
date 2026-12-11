@@ -28,7 +28,7 @@ pub(crate) enum BotMetaPatch {
 pub(crate) struct BotMeta {
     pub(crate) shape: String,
     pub(crate) color: String,
-    pub(crate) pinned: bool,
+    pub(crate) pinned: Option<bool>,
     pub(crate) pin_order: Option<u64>,
     pub(crate) section_id: Option<String>,
     pub(crate) section_name: Option<String>,
@@ -63,9 +63,7 @@ impl BotMeta {
         let color = str_field(&bot_obj, "color")
             .or_else(|| str_field(&bots_obj, "color"))
             .unwrap_or_default();
-        let pinned = bool_field(&bot_obj, "pinned")
-            .or_else(|| bool_field(&bots_obj, "pinned"))
-            .unwrap_or(false);
+        let pinned = bool_field(&bot_obj, "pinned").or_else(|| bool_field(&bots_obj, "pinned"));
         let pin_order = bot_obj.get("pin_order").and_then(Json::as_u64);
         let section_id =
             str_field(&bot_obj, "section_id").or_else(|| str_field(&bots_obj, "sectionId"));
@@ -122,14 +120,14 @@ impl BotMeta {
                 set_str(&mut self.raw_bots, "color", color);
             }
             BotMetaPatch::Pin { pin_order } => {
-                self.pinned = true;
+                self.pinned = Some(true);
                 self.pin_order = *pin_order;
                 set_val(&mut self.raw_bot, "pinned", Json::Bool(true));
                 set_opt_u64(&mut self.raw_bot, "pin_order", *pin_order);
                 set_val(&mut self.raw_bots, "pinned", Json::Bool(true));
             }
             BotMetaPatch::Unpin => {
-                self.pinned = false;
+                self.pinned = Some(false);
                 self.pin_order = None;
                 set_val(&mut self.raw_bot, "pinned", Json::Bool(false));
                 remove_key(&mut self.raw_bot, "pin_order");

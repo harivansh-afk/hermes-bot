@@ -99,6 +99,7 @@ pub(crate) enum DropTarget {
     PinEmpty,
     Section(String),
     Uncategorized,
+    Hide,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,7 +117,7 @@ pub(crate) struct InlineRename<'a> {
 struct CachedAvatar {
     rig: Rc<RefCell<AvatarRig>>,
     view: AnyView,
-    size_px: f32,
+    size: Pixels,
     appearance: Appearance,
     last_state: State,
 }
@@ -125,6 +126,7 @@ struct CachedAvatar {
 pub(crate) struct SidebarAvatars {
     entries: HashMap<String, CachedAvatar>,
     appearance: Rc<Cell<Appearance>>,
+    dragging: Rc<RefCell<Option<String>>>,
 }
 
 impl SidebarAvatars {
@@ -132,8 +134,27 @@ impl SidebarAvatars {
         self.appearance.set(appearance);
     }
 
-    pub(crate) fn appearance_cell(&self) -> Rc<Cell<Appearance>> {
-        self.appearance.clone()
+    fn is_dragged(&self, profile: &str, cx: &App) -> bool {
+        cx.has_active_drag() && self.dragging.borrow().as_deref() == Some(profile)
+    }
+
+    fn drag_ghost(
+        &self,
+    ) -> impl Fn(&DraggedBot, Point<Pixels>, &mut Window, &mut App) -> Entity<BotDragGhost> + use<>
+    {
+        let appearance = self.appearance.clone();
+        let dragging = self.dragging.clone();
+        move |drag, grab, _, cx| {
+            dragging.replace(Some(drag.profile.clone()));
+            let appearance = appearance.clone();
+            cx.new(|_| BotDragGhost {
+                name: drag.name.clone(),
+                look: drag.look,
+                profile: drag.profile.clone(),
+                appearance,
+                grab,
+            })
+        }
     }
     pub(crate) fn view_for(
         &mut self,
@@ -144,6 +165,7 @@ impl SidebarAvatars {
     ) -> AnyView {
         let identity = bot_identity(bot);
         let state = activity_to_avatar_state(&bot.activity);
+        let size = px(size_px);
         if let Some(entry) = self.entries.get_mut(&bot.profile) {
             let state_changed = entry.last_state != state;
             {
@@ -153,24 +175,24 @@ impl SidebarAvatars {
                     rig.set_state(state);
                 }
             }
-            if state_changed || entry.size_px != size_px || entry.appearance != appearance {
+            if state_changed || entry.size != size || entry.appearance != appearance {
                 entry.last_state = state;
-                entry.size_px = size_px;
+                entry.size = size;
                 entry.appearance = appearance;
-                entry.view = Avatar::animated(entry.rig.clone(), px(size_px), appearance, cx);
+                entry.view = Avatar::animated(entry.rig.clone(), size, appearance, cx);
             }
             return entry.view.clone();
         }
         let mut rig = AvatarRig::new(identity);
         rig.set_state(state);
         let rig = Rc::new(RefCell::new(rig));
-        let view = Avatar::animated(rig.clone(), px(size_px), appearance, cx);
+        let view = Avatar::animated(rig.clone(), size, appearance, cx);
         self.entries.insert(
             bot.profile.clone(),
             CachedAvatar {
                 rig,
                 view: view.clone(),
-                size_px,
+                size,
                 appearance,
                 last_state: state,
             },
@@ -220,6 +242,7 @@ struct BotDragGhost {
     look: Look,
     profile: String,
     appearance: Rc<Cell<Appearance>>,
+    grab: Point<Pixels>,
 }
 
 impl Render for BotDragGhost {
@@ -230,24 +253,32 @@ impl Render for BotDragGhost {
         div()
             .id("drag-ghost")
             .test_support()
-            .px(px(10.0))
-            .py(px(6.0))
-            .rounded(px(tokens::RADIUS_ROW))
+            .relative()
+            .left(self.grab.x - px(tokens::DRAG_GHOST_WIDTH / 2.0))
+            .top(self.grab.y - px(tokens::DRAG_GHOST_HEIGHT / 2.0))
+            .w(px(tokens::DRAG_GHOST_WIDTH))
+            .h(px(tokens::DRAG_GHOST_HEIGHT))
+            .pt(px(tokens::DRAG_GHOST_PAD_TOP))
+            .px(px(tokens::PINNED_TILE_PAD_X))
+            .rounded(px(tokens::RADIUS_PINNED_TILE))
             .bg(rgb(palette.bg_elevated))
-            .border(px(tokens::BORDER_HAIRLINE))
-            .border_color(rgba(palette.border_secondary))
             .shadow(tokens::popover_shadows(palette))
-            .opacity(0.92)
             .flex()
-            .flex_row()
+            .flex_col()
             .items_center()
-            .gap(px(8.0))
-            .child(Avatar::themed(pose, px(24.0), appearance))
+            .gap(px(tokens::PINNED_NAME_GAP / 2.0))
+            .child(Avatar::themed(
+                pose,
+                px(tokens::DRAG_GHOST_AVATAR),
+                appearance,
+            ))
             .child(
                 div()
+                    .w_full()
+                    .truncate()
+                    .text_center()
                     .text_size(px(tokens::FONT_SIZE_SM))
                     .line_height(px(tokens::LINE_HEIGHT_SM))
-                    .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(palette.text_primary))
                     .child(self.name.clone()),
             )
@@ -255,7 +286,7 @@ impl Render for BotDragGhost {
 }
 
 const BOT_CHAT_TITLE: &str = "Bot Chat";
-const NEW_CHAT_FALLBACK: &str = "New chat";
+const UNTITLED_CHAT: &str = "Untitled chat";
 const RAIL_TOOLTIP_DELAY: Duration = Duration::from_millis(120);
 
 pub(crate) struct Sidebar<'a> {
@@ -278,8 +309,6 @@ pub(crate) struct Sidebar<'a> {
     pub on_create_chat: CreateChatHandler,
     pub on_new_bot: ClickHandler,
     pub on_search: ClickHandler,
-    pub on_settings: ClickHandler,
-    pub on_shortcuts: ClickHandler,
     pub on_server: BoundsHandler,
     pub on_resize_start: DragStartHandler,
     pub on_bot_context: BotContextHandler,
@@ -385,10 +414,12 @@ pub(crate) fn roster_order<'a>(
         }
     }
     unpinned.sort_by_key(|bot| {
-        bot.section
+        let section = bot
+            .section
             .as_deref()
             .and_then(|section| sections.iter().position(|s| *s == section))
-            .unwrap_or(sections.len())
+            .unwrap_or(sections.len());
+        (section, !bot.is_default)
     });
     (pinned, unpinned)
 }
@@ -446,7 +477,7 @@ pub(crate) fn sidebar(
     let footer = if props.rail {
         rail_footer(&props, palette, window, cx).into_any_element()
     } else {
-        expanded_footer(&props, palette, window, cx).into_any_element()
+        expanded_footer(&props, palette).into_any_element()
     };
     let on_resize_start = props.on_resize_start;
 
@@ -666,6 +697,8 @@ fn expanded_roster(
 
     let sections_el = build_unpinned_sections(unpinned, pass, window, cx);
 
+    let hide_drop = dragging.then(|| hidden_drop_row(pass.props, palette).into_any_element());
+
     let hidden_el = (!hidden.is_empty())
         .then(|| hidden_group(hidden, pass.props, pass.visible, palette, cx).into_any_element());
 
@@ -686,7 +719,40 @@ fn expanded_roster(
         .children(pinned_el)
         .children(pinned_chats)
         .child(sections_el)
+        .children(hide_drop)
         .children(hidden_el)
+}
+
+fn hidden_drop_row(props: &Sidebar<'_>, palette: Palette) -> impl IntoElement {
+    let on_drop = props.on_drop_bot.clone();
+    let on_hover = props.on_drop_hover.clone();
+    let active = props.drop_hover == Some(&DropTarget::Hide);
+    div()
+        .id("sidebar-hide-drop")
+        .test_support()
+        .role(Role::ListItem)
+        .aria_label("Hidden Bots")
+        .flex_shrink_0()
+        .w_full()
+        .h(px(tokens::HIDDEN_DROP_HEIGHT))
+        .mt(px(tokens::HIDDEN_DROP_GAP - row_hit_slop()))
+        .px(px(tokens::ROSTER_ROW_PAD_X))
+        .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
+        .flex()
+        .items_center()
+        .text_size(px(tokens::FONT_SIZE_SM))
+        .line_height(px(tokens::LINE_HEIGHT_SM))
+        .text_color(rgba(palette.text_secondary))
+        .when(active, |d| d.bg(rgb(palette.bg_elevated)))
+        .on_drag_move::<DraggedBot>(move |event, window, cx| {
+            if event.bounds.contains(&event.event.position) {
+                on_hover(Some(DropTarget::Hide), window, cx);
+            }
+        })
+        .on_drop::<DraggedBot>(move |drag, window, cx| {
+            on_drop(drag.clone(), DropTarget::Hide, window, cx);
+        })
+        .child("Hidden Bots")
 }
 
 fn row_hit_slop() -> f32 {
@@ -764,20 +830,6 @@ fn pinned_grid(
         .children(tiles)
 }
 
-fn drag_ghost(
-    appearance: Rc<Cell<Appearance>>,
-) -> impl Fn(&DraggedBot, Point<Pixels>, &mut Window, &mut App) -> Entity<BotDragGhost> + 'static {
-    move |drag, _, _, cx| {
-        let appearance = appearance.clone();
-        cx.new(|_| BotDragGhost {
-            name: drag.name.clone(),
-            look: drag.look,
-            profile: drag.profile.clone(),
-            appearance,
-        })
-    }
-}
-
 fn dragged(bot: &BotSummary) -> DraggedBot {
     DraggedBot {
         profile: bot.profile.clone(),
@@ -842,7 +894,10 @@ fn pinned_tile(
             cx.stop_propagation();
             on_ctx(bot_for_ctx.clone(), event.position, window, cx);
         })
-        .on_drag(dragged(bot), drag_ghost(props.avatars.appearance_cell()))
+        .on_drag(dragged(bot), props.avatars.drag_ghost())
+        .when(props.avatars.is_dragged(&bot.profile, cx), |d| {
+            d.opacity(tokens::DRAG_SOURCE_OPACITY)
+        })
         .drag_over::<DraggedBot>(move |style, _, _, _| style.bg(rgba(palette.bg_hover)))
         .on_drag_move::<DraggedBot>(move |event, window, cx| {
             if event.bounds.contains(&event.event.position) {
@@ -1388,7 +1443,7 @@ fn chat_display_title(chat: &ChatSummary) -> String {
     if chat.is_bot_chat {
         BOT_CHAT_TITLE.to_owned()
     } else if chat.title.trim().is_empty() {
-        NEW_CHAT_FALLBACK.to_owned()
+        UNTITLED_CHAT.to_owned()
     } else {
         chat.title.clone()
     }
@@ -1923,7 +1978,6 @@ fn server_badge(server: &str, palette: Palette) -> impl IntoElement {
 fn server_trigger(
     id: &'static str,
     props: &Sidebar<'_>,
-    palette: Palette,
 ) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
     let on_server = props.on_server.clone();
     let bounds = Rc::new(Cell::new(Bounds::default()));
@@ -1942,56 +1996,25 @@ fn server_trigger(
                 .absolute()
                 .size_full(),
         )
-        .hover(|s| s.bg(rgba(palette.bg_hover)))
 }
 
-fn expanded_footer(
-    props: &Sidebar<'_>,
-    palette: Palette,
-    window: &mut Window,
-    cx: &mut App,
-) -> impl IntoElement {
-    let buttons: Vec<AnyElement> = [
-        (
-            "sidebar-shortcuts",
-            "Keyboard shortcuts",
-            Icon::Keyboard,
-            props.on_shortcuts.clone(),
-        ),
-        (
-            "sidebar-settings",
-            "Settings",
-            Icon::Gear,
-            props.on_settings.clone(),
-        ),
-    ]
-    .into_iter()
-    .map(|(id, label, glyph, on_click)| {
-        let glyph = icon(
-            glyph,
-            tokens::SIDEBAR_HEADER_ICON_SIZE,
-            tokens::SIDEBAR_HEADER_ICON_SIZE,
-            rgba(palette.icon_primary),
-        );
-        elevated_round_button(id, label, glyph, palette, on_click, window, cx)
-    })
-    .collect();
+fn expanded_footer(props: &Sidebar<'_>, palette: Palette) -> impl IntoElement {
     div()
         .id("sidebar-footer")
         .test_support()
         .flex_shrink_0()
-        .h(px(tokens::SIDEBAR_FOOTER_HEIGHT))
-        .mb(px(tokens::SIDEBAR_FOOTER_PAD_BOTTOM))
+        .h(px(
+            tokens::SIDEBAR_FOOTER_HEIGHT + tokens::SIDEBAR_FOOTER_PAD_BOTTOM
+        ))
+        .pb(px(tokens::SIDEBAR_FOOTER_PAD_BOTTOM))
         .pl(px(tokens::SIDEBAR_FOOTER_PAD_LEFT))
         .pr(px(tokens::SIDEBAR_HEADER_PAD_RIGHT))
+        .bg(rgb(palette.bg_sidebar))
         .flex()
         .flex_row()
         .items_center()
-        .justify_between()
-        .gap(px(tokens::SIDEBAR_FOOTER_GAP))
         .child(
-            server_trigger("sidebar-server", props, palette)
-                .flex_shrink(1.0)
+            server_trigger("sidebar-server", props)
                 .min_w_0()
                 .h(px(tokens::SIDEBAR_FOOTER_HEIGHT))
                 .pr(px(tokens::SERVER_PILL_PAD_RIGHT))
@@ -2014,14 +2037,6 @@ fn expanded_footer(
                         .child(server_host(props.server).to_owned()),
                 ),
         )
-        .child(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .flex_row()
-                .gap(px(tokens::SIDEBAR_FOOTER_GAP))
-                .children(buttons),
-        )
 }
 
 fn rail_footer(
@@ -2042,18 +2057,6 @@ fn rail_footer(
             "New Bot",
             Icon::Plus,
             props.on_new_bot.clone(),
-        ),
-        (
-            "sidebar-shortcuts",
-            "Keyboard shortcuts",
-            Icon::Keyboard,
-            props.on_shortcuts.clone(),
-        ),
-        (
-            "sidebar-settings",
-            "Settings",
-            Icon::Gear,
-            props.on_settings.clone(),
         ),
     ]
     .into_iter()
@@ -2093,7 +2096,7 @@ fn rail_footer(
         .gap(px(tokens::RAIL_STACK_PITCH - tokens::RAIL_STACK_BUTTON_SIZE))
         .children(stack)
         .child(
-            server_trigger("sidebar-server", props, palette)
+            server_trigger("sidebar-server", props)
                 .w(px(tokens::RAIL_ITEM_WIDTH))
                 .h(px(tokens::RAIL_PINNED_HEIGHT))
                 .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
@@ -2217,7 +2220,10 @@ fn roster_row(
             cx.stop_propagation();
             on_ctx(bot_ctx.clone(), event.position, window, cx);
         })
-        .on_drag(dragged(bot), drag_ghost(props.avatars.appearance_cell()))
+        .on_drag(dragged(bot), props.avatars.drag_ghost())
+        .when(props.avatars.is_dragged(&bot.profile, cx), |d| {
+            d.opacity(tokens::DRAG_SOURCE_OPACITY)
+        })
         .on_hover(props.avatars.attend(&bot.profile))
         .child(
             div()
