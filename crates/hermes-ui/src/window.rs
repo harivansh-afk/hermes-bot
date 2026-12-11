@@ -1542,39 +1542,43 @@ impl BotWindow {
         let window_width = tokens::unzoom(window.viewport_size().width);
         let x = tokens::unzoom(position.x);
         match kind {
-            ResizeDrag::Sidebar => {
-                let can_expand = window_width >= tokens::SIDEBAR_MIN_WIDTH + tokens::CHAT_MIN_WIDTH;
-                if self.prefs.sidebar_compact {
-                    if x >= tokens::SIDEBAR_SNAP_EXPAND && can_expand {
-                        self.prefs.sidebar_compact = false;
-                        self.prefs.sidebar_width =
-                            x.clamp(tokens::SIDEBAR_MIN_WIDTH, tokens::SIDEBAR_MAX_WIDTH);
-                    }
-                } else if x < tokens::SIDEBAR_SNAP_COLLAPSE {
-                    self.prefs.sidebar_compact = true;
-                } else {
-                    self.prefs.sidebar_width =
-                        x.clamp(tokens::SIDEBAR_MIN_WIDTH, tokens::SIDEBAR_MAX_WIDTH);
-                }
-            }
-            ResizeDrag::Details => {
-                let effective_sidebar_w = self.effective_sidebar_width(window_width);
-                let docked = can_dock_details(window_width, effective_sidebar_w);
-                let desired = if docked {
-                    window_width - x
-                } else {
-                    window_width - tokens::DETAILS_OVERLAY_INSET - x
-                };
-                if desired < tokens::DETAILS_DRAG_CLOSE_WIDTH {
-                    self.inspector_open = false;
-                    self.drag = None;
-                } else {
-                    let max_w = max_details_width(window_width, effective_sidebar_w, docked);
-                    self.prefs.details_width = desired.clamp(tokens::DETAILS_MIN_WIDTH, max_w);
-                }
-            }
+            ResizeDrag::Sidebar => self.drag_sidebar(x, window_width),
+            ResizeDrag::Details => self.drag_details(x, window_width),
         }
         cx.notify();
+    }
+
+    fn drag_sidebar(&mut self, x: f32, window_width: f32) {
+        let can_expand = window_width >= tokens::SIDEBAR_MIN_WIDTH + tokens::CHAT_MIN_WIDTH;
+        if self.prefs.sidebar_compact {
+            if x >= tokens::SIDEBAR_SNAP_EXPAND && can_expand {
+                self.prefs.sidebar_compact = false;
+                self.prefs.sidebar_width =
+                    x.clamp(tokens::SIDEBAR_MIN_WIDTH, tokens::SIDEBAR_MAX_WIDTH);
+            }
+        } else if x < tokens::SIDEBAR_SNAP_COLLAPSE {
+            self.prefs.sidebar_compact = true;
+        } else {
+            self.prefs.sidebar_width =
+                x.clamp(tokens::SIDEBAR_MIN_WIDTH, tokens::SIDEBAR_MAX_WIDTH);
+        }
+    }
+
+    fn drag_details(&mut self, x: f32, window_width: f32) {
+        let effective_sidebar_w = self.effective_sidebar_width(window_width);
+        let docked = can_dock_details(window_width, effective_sidebar_w);
+        let desired = if docked {
+            window_width - x
+        } else {
+            window_width - tokens::DETAILS_OVERLAY_INSET - x
+        };
+        if desired < tokens::DETAILS_DRAG_CLOSE_WIDTH {
+            self.inspector_open = false;
+            self.drag = None;
+        } else {
+            let max_w = max_details_width(window_width, effective_sidebar_w, docked);
+            self.prefs.details_width = desired.clamp(tokens::DETAILS_MIN_WIDTH, max_w);
+        }
     }
 
     fn finish_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
