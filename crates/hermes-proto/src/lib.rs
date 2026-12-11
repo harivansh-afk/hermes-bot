@@ -2,6 +2,7 @@ mod call;
 mod connection;
 mod event;
 mod frame;
+mod http;
 
 pub use call::{
     ApprovalRespondParams, Call, ClarifyRespondParams, ClientCapabilitiesParams,
@@ -22,4 +23,8 @@ pub use event::{
     ToolComplete, ToolGenerating, ToolStart,
 };
 pub use frame::{DecodeError, Inbound, RpcError, decode};
+pub use http::{
+    MEDIA_MAX_BYTES, MediaBytes, RoutineRun, RoutineRunsReply, SessionSearchHit,
+    SessionSearchReply, SkillContent, SkillProvenance, SkillRow, SkillsList, decode_http_json,
+};
 pub use serde_json::Value as Json;
