@@ -1078,4 +1078,4 @@ pub const PICKER_COLOR_CELL: f32 = 32.0;
 pub const PICKER_COLOR_PITCH: f32 = 40.0;
 pub const PICKER_COLOR_SWATCH: f32 = 24.0;
 pub const PICKER_RING_WIDTH: f32 = 1.5;
-pub const PICKER_HALO_SCALE: f32 = 1.15;
+pub const PICKER_HALO_SCALE: f32 = 1.22;
