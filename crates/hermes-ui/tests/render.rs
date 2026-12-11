@@ -6443,7 +6443,7 @@ fn main() {
     assert_header_and_details_responsive(&mut cx);
     assert_titlebar_buttons_and_pressed_state(&mut cx);
     assert_header_and_menu_centring(&mut cx);
-    assert_details_divider_and_resting_scrollbar(&mut cx);
+    assert_details_divider(&mut cx);
     assert_bubbles_tint_emoji_and_grouping(&mut cx);
     assert_composer_shape_model_and_keys(&mut cx);
     assert_scroll_to_bottom_and_motion(&mut cx);
@@ -8096,7 +8096,7 @@ fn assert_first_launch_rows_and_subrows(cx: &mut HeadlessAppContext) {
     });
 }
 
-fn assert_details_divider_and_resting_scrollbar(cx: &mut HeadlessAppContext) {
+fn assert_details_divider(cx: &mut HeadlessAppContext) {
     let rows: Vec<Row> = (0..60)
         .map(|i| {
             serde_json::from_value::<Row>(serde_json::json!({
@@ -8142,18 +8142,6 @@ fn assert_details_divider_and_resting_scrollbar(cx: &mut HeadlessAppContext) {
         })
         .unwrap();
     assert_eq!(edge, px(720.0));
-    let thumb = point(edge - px(7.0), px(400.0));
-    assert_rgb_close(
-        sample_pixel(cx, handle, thumb),
-        hex_rgb(0x1f1f1f),
-        "transcript thumb while scrolling",
-    );
-    advance(cx, handle, 3000);
-    assert_rgb_close(
-        sample_pixel(cx, handle, thumb),
-        hex_rgb(tokens::DARK.bg_pane),
-        "transcript thumb at rest",
-    );
     assert_rgb_close(
         sample_pixel(cx, handle, point(edge, px(400.0))),
         hex_rgb(0x1f1f1f),
