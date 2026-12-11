@@ -7,6 +7,7 @@ use gpui_kit::{
     base::{
         RoleOverride,
         input::{InputBase, InputState},
+        motion::{Easing, Transition, transition},
     },
     prelude::FluentBuilder as _,
     *,
@@ -37,7 +38,6 @@ pub type BotProfileHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 pub type MarkBotUnreadHandler = Rc<dyn Fn(&str, bool, &mut Window, &mut App)>;
 pub type RenameBotHandler = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
 pub type SaveLookHandler = Rc<dyn Fn(&str, BotLook, &mut Window, &mut App)>;
-pub type MessageSearchHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotLook {
@@ -64,6 +64,7 @@ pub(crate) type SectionContextHandler = Rc<dyn Fn(String, Point<Pixels>, &mut Wi
 pub(crate) type SectionToggleHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 pub(crate) type DropBotHandler = Rc<dyn Fn(DraggedBot, DropTarget, &mut Window, &mut App)>;
 pub(crate) type DropHoverHandler = Rc<dyn Fn(Option<DropTarget>, &mut Window, &mut App)>;
+pub(crate) type BoundsHandler = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
 
 #[derive(Default, Clone)]
 pub struct SidebarActions {
@@ -82,15 +83,6 @@ pub struct SidebarActions {
     pub on_mark_bot_unread: Option<MarkBotUnreadHandler>,
     pub on_delete_bot: Option<BotProfileHandler>,
     pub on_save_look: Option<SaveLookHandler>,
-    pub on_message_search: Option<MessageSearchHandler>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MessageSearchHit {
-    pub profile: String,
-    pub session_id: String,
-    pub title: String,
-    pub snippet: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,12 +178,33 @@ impl SidebarAvatars {
         view
     }
 
+    fn attend(&self, profile: &str) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        let entry = &self.entries[profile];
+        let rig = entry.rig.clone();
+        let view = entry.view.entity_id();
+        move |&hovered, _, cx| {
+            rig.borrow_mut().set_attending(hovered);
+            cx.notify(view);
+        }
+    }
+
     pub(crate) fn retain_visible(&mut self, visible: &HashSet<String>) {
         self.entries.retain(|profile, _| visible.contains(profile));
     }
 
     pub(crate) fn count(&self) -> usize {
         self.entries.len()
+    }
+
+    pub(crate) fn attending(&self) -> Vec<String> {
+        let mut profiles: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.rig.borrow().attending())
+            .map(|(profile, _)| profile.clone())
+            .collect();
+        profiles.sort();
+        profiles
     }
 
     pub(crate) fn any_idle_animating(&self) -> bool {
@@ -241,45 +254,19 @@ impl Render for BotDragGhost {
     }
 }
 
-const SECONDS_PER_DAY: i64 = 86_400;
-const SECONDS_PER_HOUR: i64 = 3_600;
-const SECONDS_PER_MINUTE: i64 = 60;
-const HOURS_HALF_DAY: i64 = 12;
-const DAYS_IN_WEEK: i64 = 7;
-const WEEKDAYS: [&str; 7] = [
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-];
-const NO_MATCHES: &str = "No Bots found";
 const BOT_CHAT_TITLE: &str = "Bot Chat";
 const NEW_CHAT_FALLBACK: &str = "New chat";
 const RAIL_TOOLTIP_DELAY: Duration = Duration::from_millis(120);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FooterRow {
-    Plugins,
-    Account,
-}
 
 pub(crate) struct Sidebar<'a> {
     pub bots: &'a [BotSummary],
     pub selected: Option<&'a str>,
     pub chats: &'a [ChatSummary],
     pub selected_chat: Option<&'a str>,
-    pub message_hits: &'a [MessageSearchHit],
-    pub active_footer: Option<FooterRow>,
-    pub search: &'a Entity<InputState>,
-    pub account: &'a str,
+    pub server: &'a str,
     pub appearance: Appearance,
     pub width: f32,
     pub rail: bool,
-    pub now_unix: i64,
-    pub utc_offset: i64,
     pub collapsed_sections: &'a HashSet<String>,
     pub hidden_expanded: bool,
     pub inline_rename: Option<InlineRename<'a>>,
@@ -290,9 +277,10 @@ pub(crate) struct Sidebar<'a> {
     pub on_select_chat: SelectChatHandler,
     pub on_create_chat: CreateChatHandler,
     pub on_new_bot: ClickHandler,
-    pub on_toggle_compact: ClickHandler,
-    pub on_plugins: ClickHandler,
-    pub on_account: ClickHandler,
+    pub on_search: ClickHandler,
+    pub on_settings: ClickHandler,
+    pub on_shortcuts: ClickHandler,
+    pub on_server: BoundsHandler,
     pub on_resize_start: DragStartHandler,
     pub on_bot_context: BotContextHandler,
     pub on_chat_context: ChatContextHandler,
@@ -311,25 +299,33 @@ struct RailTooltip {
 
 impl Render for RailTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("rail-tooltip")
-            .test_support()
-            .role(Role::Tooltip)
-            .aria_label(self.name.clone())
+        tooltip_bubble("rail-tooltip", self.name.clone(), self.palette)
             .ml(px(tokens::TOOLTIP_OFFSET_X))
-            .px(px(tokens::TOOLTIP_PAD_X))
-            .py(px(tokens::TOOLTIP_PAD_Y))
-            .rounded(px(tokens::RADIUS_SM))
-            .bg(rgb(self.palette.bg_elevated))
-            .border(px(tokens::BORDER_HAIRLINE))
-            .border_color(rgba(self.palette.border_secondary))
-            .shadow(tokens::inline_shadows(self.palette))
-            .text_size(px(tokens::FONT_SIZE_XS))
-            .line_height(px(tokens::LINE_HEIGHT_XS))
-            .text_color(rgb(self.palette.text_primary))
-            .whitespace_nowrap()
-            .child(self.name.clone())
     }
+}
+
+fn tooltip_bubble(
+    id: impl Into<ElementId>,
+    label: String,
+    palette: Palette,
+) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Tooltip)
+        .aria_label(label.clone())
+        .px(px(tokens::TOOLTIP_PAD_X))
+        .py(px(tokens::TOOLTIP_PAD_Y))
+        .rounded(px(tokens::RADIUS_SM))
+        .bg(rgb(palette.bg_elevated))
+        .border(px(tokens::BORDER_CONTROL))
+        .border_color(rgba(palette.border_secondary))
+        .shadow(tokens::inline_shadows(palette))
+        .text_size(px(tokens::FONT_SIZE_XS))
+        .line_height(px(tokens::LINE_HEIGHT_XS))
+        .text_color(rgb(palette.text_primary))
+        .whitespace_nowrap()
+        .child(label)
 }
 
 pub(crate) fn activity_to_avatar_state(activity: &Activity) -> State {
@@ -341,14 +337,13 @@ pub(crate) fn activity_to_avatar_state(activity: &Activity) -> State {
     }
 }
 
-pub(crate) fn visible_chats_for_selected(chats: &[ChatSummary], query: &str) -> Vec<ChatSummary> {
+pub(crate) fn visible_chats_for_selected(chats: &[ChatSummary]) -> Vec<ChatSummary> {
     let mut list: Vec<ChatSummary> = chats
         .iter()
         .filter(|chat| chat.is_chat())
-        .filter(|chat| query.is_empty() || chat_matches_query(chat, query))
         .cloned()
         .collect();
-    if query.is_empty() && !list.iter().any(|c| c.is_bot_chat) {
+    if !list.iter().any(|c| c.is_bot_chat) {
         list.insert(
             0,
             ChatSummary {
@@ -366,17 +361,6 @@ pub(crate) fn visible_chats_for_selected(chats: &[ChatSummary], query: &str) -> 
         );
     }
     list
-}
-
-fn chat_matches_query(chat: &ChatSummary, query: &str) -> bool {
-    let title = if chat.is_bot_chat {
-        BOT_CHAT_TITLE
-    } else if chat.title.is_empty() {
-        NEW_CHAT_FALLBACK
-    } else {
-        chat.title.as_str()
-    };
-    title.to_lowercase().contains(query) || chat.preview.to_lowercase().contains(query)
 }
 
 pub(crate) fn roster_order<'a>(
@@ -405,6 +389,13 @@ pub(crate) fn roster_order<'a>(
     (pinned, unpinned)
 }
 
+fn row_label(bot: &BotSummary) -> String {
+    match bot.activity {
+        Activity::Idle => bot.name.clone(),
+        _ => format!("{}, Working", bot.name),
+    }
+}
+
 pub(crate) fn sidebar(
     mut props: Sidebar<'_>,
     window: &mut Window,
@@ -412,40 +403,22 @@ pub(crate) fn sidebar(
 ) -> impl IntoElement {
     props.avatars.set_appearance(props.appearance);
     let palette = tokens::palette(props.appearance);
-    let query = if props.rail {
-        String::new()
-    } else {
-        props.search.read(cx).value().trim().to_lowercase()
-    };
     let mut visible_profiles = HashSet::new();
-
-    let visible_bots: Vec<BotSummary> = props
+    let shown: Vec<BotSummary> = props
         .bots
         .iter()
         .filter(|bot| !bot.hidden)
-        .filter(|bot| matches_query(bot, props.selected, props.chats, &query))
         .cloned()
         .collect();
-    let hidden_bots: Vec<BotSummary> = props
+    let hidden: Vec<BotSummary> = props
         .bots
         .iter()
         .filter(|bot| bot.hidden)
-        .filter(|bot| query.is_empty() || matches_query(bot, props.selected, props.chats, &query))
         .cloned()
         .collect();
+    let (pinned, unpinned) = roster_order(&shown);
 
-    let (pinned, unpinned) = roster_order(&visible_bots);
-    let no_matches = visible_bots.is_empty() && props.message_hits.is_empty() && !query.is_empty();
-
-    let header = sidebar_header(
-        props.rail,
-        palette,
-        props.on_toggle_compact.clone(),
-        props.on_new_bot.clone(),
-        window,
-        cx,
-    );
-    let search = (!props.rail).then(|| search_field(props.search, palette, window, cx));
+    let header = (!props.rail).then(|| sidebar_header(&props, palette, window, cx));
     let roster = if props.rail {
         rail_roster(
             &pinned,
@@ -459,34 +432,17 @@ pub(crate) fn sidebar(
     } else {
         let mut pass = RosterPass {
             props: &mut props,
-            query: &query,
             visible: &mut visible_profiles,
             palette,
         };
-        expanded_roster(
-            &mut pass,
-            &pinned,
-            &unpinned,
-            &hidden_bots,
-            no_matches,
-            window,
-            cx,
-        )
-        .into_any_element()
+        expanded_roster(&mut pass, &pinned, &unpinned, &hidden, window, cx).into_any_element()
     };
     props.avatars.retain_visible(&visible_profiles);
 
     let footer = if props.rail {
         rail_footer(&props, palette, window, cx).into_any_element()
     } else {
-        expanded_footer(
-            props.active_footer,
-            props.account,
-            palette,
-            props.on_plugins,
-            props.on_account,
-        )
-        .into_any_element()
+        expanded_footer(&props, palette, window, cx).into_any_element()
     };
     let on_resize_start = props.on_resize_start;
 
@@ -500,19 +456,11 @@ pub(crate) fn sidebar(
         .flex()
         .flex_col()
         .bg(rgb(palette.bg_sidebar))
-        .child(header)
-        .children(search)
+        .border_r(px(tokens::SIDEBAR_EDGE_WIDTH))
+        .border_color(rgba(palette.border_tertiary))
+        .children(header)
         .child(roster)
         .child(footer)
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right_0()
-                .w(px(tokens::BORDER_HAIRLINE))
-                .bg(rgba(palette.border_tertiary)),
-        )
         .child(
             div()
                 .id("sidebar-resizer")
@@ -520,8 +468,10 @@ pub(crate) fn sidebar(
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .right(px(-(tokens::SIDEBAR_RESIZER_WIDTH / 2.0)))
-                .w(px(tokens::SIDEBAR_RESIZER_WIDTH))
+                .right(px(
+                    -tokens::SIDEBAR_SPLITTER_OVERHANG - tokens::SIDEBAR_EDGE_WIDTH
+                ))
+                .w(px(tokens::SIDEBAR_SPLITTER_WIDTH))
                 .cursor(CursorStyle::ResizeLeftRight)
                 .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                     on_resize_start(event.position, window, cx);
@@ -529,80 +479,107 @@ pub(crate) fn sidebar(
         )
 }
 
-fn matches_query(
-    bot: &BotSummary,
-    selected: Option<&str>,
-    chats: &[ChatSummary],
-    query: &str,
-) -> bool {
-    if query.is_empty() {
-        return true;
-    }
-    if bot.name.to_lowercase().contains(query) || bot.preview.to_lowercase().contains(query) {
-        return true;
-    }
-    selected == Some(bot.profile.as_str())
-        && chats
-            .iter()
-            .filter(|c| c.is_chat())
-            .any(|c| chat_matches_query(c, query))
-}
-
-fn sidebar_header(
-    rail: bool,
+fn header_button(
+    id: &'static str,
+    label: &'static str,
+    glyph: Icon,
     palette: Palette,
-    on_toggle_compact: ClickHandler,
-    on_new_bot: ClickHandler,
+    on_click: ClickHandler,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let toggle_btn = round_button(
-        RoundButton {
-            id: "sidebar-toggle",
-            label: "Toggle compact sidebar".into(),
-            size: tokens::SIDEBAR_HEADER_BUTTON_SIZE,
-            bg: transparent_black(),
-            hover_bg: rgba(palette.bg_hover).into(),
-            border: None,
-            shadows: Vec::new(),
-            enabled: true,
-        },
+    let hovered = hover_flag(format!("{id}-hover"), window, cx);
+    let shown = *hovered.read(cx);
+    let button = elevated_round_button(
+        id,
+        label,
         icon(
-            Icon::Sidebar,
-            tokens::SIDEBAR_HEADER_ICON_SIZE,
-            tokens::SIDEBAR_HEADER_ICON_SIZE,
-            rgba(palette.icon_secondary),
-        ),
-        Some(Box::new(move |window, cx| on_toggle_compact(window, cx))),
-        window,
-        cx,
-    );
-
-    if rail {
-        return div()
-            .id("sidebar-titlebar")
-            .test_support()
-            .pt(px(tokens::SIDEBAR_CHROME_HEIGHT))
-            .pb(px(tokens::ROSTER_ROW_PAD))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .child(toggle_btn)
-            .into_any_element();
-    }
-
-    let new_bot_btn = elevated_round_button(
-        "sidebar-new-bot",
-        "New Bot",
-        icon(
-            Icon::Plus,
+            glyph,
             tokens::SIDEBAR_HEADER_ICON_SIZE,
             tokens::SIDEBAR_HEADER_ICON_SIZE,
             rgba(palette.icon_primary),
         ),
         palette,
-        on_new_bot,
+        on_click,
+        window,
+        cx,
+    );
+    let tooltip_id = SharedString::from(format!("{id}-tooltip"));
+    let delay = tokens::TOOLTIP_DELAY.as_secs_f32();
+    let fade = tokens::TOOLTIP_FADE.as_secs_f32();
+    div()
+        .id(SharedString::from(format!("{id}-slot")))
+        .relative()
+        .flex_shrink_0()
+        .on_hover(track_hover(hovered))
+        .child(button)
+        .when(shown, |d| {
+            d.child(deferred(
+                div()
+                    .absolute()
+                    .top(px(
+                        tokens::SIDEBAR_HEADER_BUTTON_SIZE + tokens::SIDEBAR_TOOLTIP_GAP
+                    ))
+                    .left(px((tokens::SIDEBAR_HEADER_BUTTON_SIZE
+                        - tokens::SIDEBAR_TOOLTIP_SLOT)
+                        / 2.0))
+                    .w(px(tokens::SIDEBAR_TOOLTIP_SLOT))
+                    .flex()
+                    .justify_center()
+                    .child(tooltip_bubble(
+                        tooltip_id.clone(),
+                        label.to_owned(),
+                        palette,
+                    ))
+                    .with_animation(
+                        tooltip_id,
+                        Animation::new(tokens::TOOLTIP_DELAY + tokens::TOOLTIP_FADE),
+                        move |el, t| {
+                            let elapsed = t * (delay + fade);
+                            el.opacity(((elapsed - delay) / fade).clamp(0.0, 1.0))
+                        },
+                    ),
+            ))
+        })
+        .into_any_element()
+}
+
+fn hover_flag(key: String, window: &mut Window, cx: &mut App) -> Entity<bool> {
+    window.use_keyed_state(SharedString::from(key), cx, |_, _| false)
+}
+
+fn track_hover(state: Entity<bool>) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    move |&hovered, _, cx| {
+        state.update(cx, |value, cx| {
+            if *value != hovered {
+                *value = hovered;
+                cx.notify();
+            }
+        });
+    }
+}
+
+fn sidebar_header(
+    props: &Sidebar<'_>,
+    palette: Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let search_btn = header_button(
+        "sidebar-search",
+        "Search",
+        Icon::Search,
+        palette,
+        props.on_search.clone(),
+        window,
+        cx,
+    );
+    let new_bot_btn = header_button(
+        "sidebar-new-bot",
+        "New Bot",
+        Icon::Plus,
+        palette,
+        props.on_new_bot.clone(),
         window,
         cx,
     );
@@ -610,15 +587,18 @@ fn sidebar_header(
     div()
         .id("sidebar-titlebar")
         .test_support()
-        .h(px(tokens::SIDEBAR_CHROME_HEIGHT))
-        .px(px(tokens::SIDEBAR_PAD_X))
+        .pt(px(tokens::SIDEBAR_HEADER_PAD_TOP))
+        .pr(px(tokens::SIDEBAR_HEADER_PAD_RIGHT))
+        .h(px(
+            tokens::SIDEBAR_HEADER_PAD_TOP + tokens::SIDEBAR_HEADER_BUTTON_SIZE
+        ))
         .flex_shrink_0()
         .flex()
         .flex_row()
         .items_center()
         .justify_end()
         .gap(px(tokens::SIDEBAR_HEADER_BUTTON_GAP))
-        .child(toggle_btn)
+        .child(search_btn)
         .child(new_bot_btn)
         .into_any_element()
 }
@@ -652,7 +632,6 @@ pub(crate) fn elevated_round_button(
 
 struct RosterPass<'a, 'b> {
     props: &'a mut Sidebar<'b>,
-    query: &'a str,
     visible: &'a mut HashSet<String>,
     palette: Palette,
 }
@@ -662,40 +641,26 @@ fn expanded_roster(
     pinned: &[&BotSummary],
     unpinned: &[&BotSummary],
     hidden: &[BotSummary],
-    no_matches: bool,
-    window: &Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let palette = pass.palette;
     let dragging = cx.has_active_drag() || pass.props.drop_hover.is_some();
-    let pinned_selected = pinned
-        .iter()
-        .find(|bot| pass.props.selected == Some(bot.profile.as_str()))
-        .map(|bot| bot.profile.clone());
 
     let pinned_el = if !pinned.is_empty() {
-        Some(pinned_grid(pinned, pass.props, pass.visible, palette, cx).into_any_element())
+        Some(pinned_grid(pinned, pass.props, pass.visible, palette, window, cx).into_any_element())
     } else if dragging {
         Some(empty_pin_drop_zone(pass.props, palette).into_any_element())
     } else {
         None
     };
 
-    let pinned_chats = pinned_selected.as_deref().map(|profile| {
-        nested_chat_list(profile, pass.props, pass.query, palette, window, cx).into_any_element()
-    });
+    let pinned_chats: Vec<AnyElement> = pinned
+        .iter()
+        .filter_map(|bot| chat_reveal(&bot.profile, pass.props, palette, window, cx))
+        .collect();
 
     let sections_el = build_unpinned_sections(unpinned, pass, window, cx);
-
-    let message_results =
-        (!pass.query.is_empty() && !pass.props.message_hits.is_empty()).then(|| {
-            message_search_group(
-                pass.props.message_hits,
-                palette,
-                pass.props.on_select_chat.clone(),
-            )
-            .into_any_element()
-        });
 
     let hidden_el = (!hidden.is_empty())
         .then(|| hidden_group(hidden, pass.props, pass.visible, palette, cx).into_any_element());
@@ -703,9 +668,12 @@ fn expanded_roster(
     div()
         .id("sidebar-roster")
         .test_support()
-        .mt(px(tokens::ROSTER_TOP_MARGIN))
-        .px(px(tokens::SIDEBAR_PAD_X))
-        .pb(px(tokens::SIDEBAR_PAD_X))
+        .mt(px(tokens::ROSTER_TOP
+            - tokens::SIDEBAR_HEADER_PAD_TOP
+            - tokens::SIDEBAR_HEADER_BUTTON_SIZE
+            - row_hit_slop()))
+        .px(px(tokens::ROSTER_PAD_X))
+        .pb(px(tokens::ROSTER_PAD_X))
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
@@ -714,21 +682,11 @@ fn expanded_roster(
         .children(pinned_el)
         .children(pinned_chats)
         .child(sections_el)
-        .children(message_results)
-        .when(no_matches, |d| {
-            d.child(
-                div()
-                    .id("sidebar-no-matches")
-                    .test_support()
-                    .px(px(tokens::ROSTER_ROW_PAD))
-                    .py(px(tokens::ROSTER_ROW_PAD))
-                    .text_size(px(tokens::FONT_SIZE_SM))
-                    .line_height(px(tokens::LINE_HEIGHT_SM))
-                    .text_color(rgba(palette.text_quaternary))
-                    .child(NO_MATCHES),
-            )
-        })
         .children(hidden_el)
+}
+
+fn row_hit_slop() -> f32 {
+    (tokens::ROSTER_ROW_PITCH - tokens::ROSTER_ROW_HEIGHT) / 2.0
 }
 
 fn empty_pin_drop_zone(props: &Sidebar<'_>, palette: Palette) -> impl IntoElement {
@@ -740,8 +698,9 @@ fn empty_pin_drop_zone(props: &Sidebar<'_>, palette: Palette) -> impl IntoElemen
         .test_support()
         .w_full()
         .h(px(tokens::PIN_DROP_ZONE_HEIGHT))
-        .mb(px(tokens::PINNED_BOTTOM_PAD))
-        .rounded(px(tokens::RADIUS_ROW))
+        .mt(px(row_hit_slop()))
+        .mb(px(tokens::PINNED_BOTTOM_GAP))
+        .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
         .border(px(tokens::BORDER_CONTROL))
         .border_color(if active {
             rgb(palette.accent_primary)
@@ -776,6 +735,7 @@ fn pinned_grid(
     props: &mut Sidebar<'_>,
     visible_profiles: &mut HashSet<String>,
     palette: Palette,
+    window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let tiles: Vec<AnyElement> = pinned
@@ -783,19 +743,44 @@ fn pinned_grid(
         .enumerate()
         .map(|(index, bot)| {
             visible_profiles.insert(bot.profile.clone());
-            pinned_tile(bot, index, props, palette, cx).into_any_element()
+            pinned_tile(bot, index, props, palette, window, cx)
         })
         .collect();
     div()
         .id("sidebar-pinned")
         .test_support()
         .w_full()
-        .pb(px(tokens::PINNED_BOTTOM_PAD))
-        .grid()
-        .grid_cols(tokens::PINNED_COLS)
-        .gap_x(px(tokens::PINNED_COL_GAP))
-        .gap_y(px(tokens::PINNED_ROW_GAP))
+        .mt(px(row_hit_slop()))
+        .mb(px(tokens::PINNED_BOTTOM_GAP))
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .justify_center()
+        .gap(px(tokens::PINNED_GAP))
         .children(tiles)
+}
+
+fn drag_ghost(
+    appearance: Rc<Cell<Appearance>>,
+) -> impl Fn(&DraggedBot, Point<Pixels>, &mut Window, &mut App) -> Entity<BotDragGhost> + 'static {
+    move |drag, _, _, cx| {
+        let appearance = appearance.clone();
+        cx.new(|_| BotDragGhost {
+            name: drag.name.clone(),
+            look: drag.look,
+            profile: drag.profile.clone(),
+            appearance,
+        })
+    }
+}
+
+fn dragged(bot: &BotSummary) -> DraggedBot {
+    DraggedBot {
+        profile: bot.profile.clone(),
+        name: bot.name.clone(),
+        look: bot_look(bot),
+        was_pinned: bot.pinned,
+    }
 }
 
 fn pinned_tile(
@@ -803,8 +788,9 @@ fn pinned_tile(
     index: usize,
     props: &mut Sidebar<'_>,
     palette: Palette,
+    window: &mut Window,
     cx: &mut App,
-) -> impl IntoElement {
+) -> AnyElement {
     let selected = props.selected == Some(bot.profile.as_str());
     let avatar_view = props
         .avatars
@@ -817,47 +803,41 @@ fn pinned_tile(
     let on_hover = props.on_drop_hover.clone();
     let attention_color = attention_color(bot.attention, palette);
     let drop_active = props.drop_hover == Some(&DropTarget::PinAt(index));
-    let drag_payload = DraggedBot {
-        profile: bot.profile.clone(),
-        name: bot.name.clone(),
-        look: bot_look(bot),
-        was_pinned: true,
-    };
-    let appearance = props.avatars.appearance_cell();
+    let hovered = hover_flag(format!("pinned-hover-{}", bot.profile), window, cx);
+    let show_card = *hovered.read(cx) && !cx.has_active_drag();
+    let attend = props.avatars.attend(&bot.profile);
+    let track = track_hover(hovered);
 
     div()
         .id(SharedString::from(format!("roster-row-{}", bot.profile)))
         .test_support()
         .role(Role::ListItem)
-        .aria_label(bot.name.clone())
+        .aria_label(row_label(bot))
         .aria_selected(selected)
         .relative()
-        .w_full()
+        .w(px(tokens::PINNED_TILE_WIDTH))
+        .h(px(tokens::PINNED_TILE_HEIGHT))
+        .flex_shrink_0()
         .pt(px(tokens::PINNED_TILE_PAD_TOP))
         .px(px(tokens::PINNED_TILE_PAD_X))
-        .pb(px(tokens::PINNED_TILE_PAD_BOTTOM))
-        .rounded(px(tokens::RADIUS_ROW))
+        .rounded(px(tokens::RADIUS_PINNED_TILE))
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(tokens::PINNED_TILE_GAP))
+        .gap(px(tokens::PINNED_NAME_GAP))
         .cursor_pointer()
-        .when(selected, |d| d.bg(rgba(palette.bg_active)))
-        .when(!selected, |d| d.hover(|s| s.bg(rgba(palette.bg_hover))))
+        .when(selected, |d| d.bg(rgb(palette.bg_elevated)))
+        .when(!selected, |d| d.hover(|s| s.bg(rgb(palette.bg_elevated))))
+        .on_hover(move |hovered, window, cx| {
+            attend(hovered, window, cx);
+            track(hovered, window, cx);
+        })
         .on_click(move |_, window, cx| on_select(&profile, window, cx))
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             cx.stop_propagation();
             on_ctx(bot_for_ctx.clone(), event.position, window, cx);
         })
-        .on_drag(drag_payload, move |drag, _, _, cx| {
-            let appearance = appearance.clone();
-            cx.new(|_| BotDragGhost {
-                name: drag.name.clone(),
-                look: drag.look,
-                profile: drag.profile.clone(),
-                appearance,
-            })
-        })
+        .on_drag(dragged(bot), drag_ghost(props.avatars.appearance_cell()))
         .drag_over::<DraggedBot>(move |style, _, _, _| style.bg(rgba(palette.bg_hover)))
         .on_drag_move::<DraggedBot>(move |event, window, cx| {
             if event.bounds.contains(&event.event.position) {
@@ -891,11 +871,7 @@ fn pinned_tile(
                 .flex_shrink_0()
                 .child(avatar_view)
                 .when(bot.is_default, |d| {
-                    d.child(star_badge(
-                        tokens::STAR_BADGE_PINNED,
-                        tokens::STAR_GLYPH_PINNED,
-                        palette,
-                    ))
+                    d.child(star_badge(StarSize::Tile, palette))
                 })
                 .when_some(attention_color, |d, color| {
                     d.child(
@@ -917,17 +893,79 @@ fn pinned_tile(
                 .w_full()
                 .truncate()
                 .text_center()
-                .text_size(px(tokens::FONT_SIZE_XS))
-                .line_height(px(tokens::LINE_HEIGHT_XS))
+                .text_size(px(tokens::FONT_SIZE_SM))
+                .line_height(px(tokens::LINE_HEIGHT_SM))
                 .text_color(rgb(palette.text_primary))
                 .child(bot.name.clone()),
         )
+        .when(show_card, |d| {
+            d.child(deferred(preview_card(bot, props.appearance, palette)))
+        })
+        .into_any_element()
+}
+
+fn preview_card(bot: &BotSummary, appearance: Appearance, palette: Palette) -> impl IntoElement {
+    div()
+        .id("pinned-preview")
+        .test_support()
+        .role(Role::Tooltip)
+        .aria_label(bot.name.clone())
+        .absolute()
+        .left(px(tokens::PINNED_TILE_WIDTH + tokens::PREVIEW_CARD_GAP))
+        .top(px(tokens::PREVIEW_CARD_OFFSET_Y))
+        .w(px(tokens::PREVIEW_CARD_WIDTH))
+        .px(px(tokens::PREVIEW_CARD_PAD_X))
+        .pt(px(tokens::PREVIEW_CARD_PAD_TOP))
+        .pb(px(tokens::PREVIEW_CARD_PAD_BOTTOM))
+        .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
+        .bg(rgb(palette.bg_elevated))
+        .border(px(tokens::BORDER_CONTROL))
+        .border_color(rgba(palette.border_secondary))
+        .shadow(tokens::popover_shadows(palette))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .h(px(tokens::PREVIEW_CARD_LINE_HEIGHT))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(tokens::CHAT_SUBROW_GAP))
+                .child(Avatar::themed(
+                    still(bot_identity(bot)),
+                    px(tokens::PREVIEW_CARD_AVATAR_SIZE),
+                    appearance,
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(tokens::FONT_SIZE_SM))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(palette.text_primary))
+                        .child(bot.name.clone()),
+                ),
+        )
+        .when(!bot.preview.is_empty(), |d| {
+            d.child(
+                div()
+                    .id("pinned-preview-text")
+                    .test_support()
+                    .w_full()
+                    .text_size(px(tokens::FONT_SIZE_SM))
+                    .line_height(px(tokens::PREVIEW_CARD_LINE_HEIGHT))
+                    .text_color(rgba(palette.text_secondary))
+                    .line_clamp(tokens::PREVIEW_CARD_LINES)
+                    .child(bot.preview.clone()),
+            )
+        })
 }
 
 fn build_unpinned_sections(
     unpinned: &[&BotSummary],
     pass: &mut RosterPass<'_, '_>,
-    window: &Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let mut sections: Vec<String> = Vec::new();
@@ -954,23 +992,18 @@ fn build_unpinned_sections(
         .collect();
     groups.push(uncategorized_group(&uncategorized, pass, window, cx).into_any_element());
 
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(tokens::ROSTER_ROW_GAP))
-        .children(groups)
-        .into_any_element()
+    div().flex().flex_col().children(groups).into_any_element()
 }
 
 fn section_group(
     name: &str,
     bots: &[&BotSummary],
     pass: &mut RosterPass<'_, '_>,
-    window: &Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let palette = pass.palette;
-    let collapsed = pass.query.is_empty() && pass.props.collapsed_sections.contains(name);
+    let collapsed = pass.props.collapsed_sections.contains(name);
     let drop_active = pass.props.drop_hover == Some(&DropTarget::Section(name.to_owned()));
     let header = section_header(name, collapsed, pass.props, palette, window, cx);
     let mut rows: Vec<AnyElement> = Vec::new();
@@ -978,7 +1011,7 @@ fn section_group(
         for bot in bots {
             pass.visible.insert(bot.profile.clone());
             rows.push(roster_entry_with_chats(
-                bot, pass.props, pass.query, palette, window, cx,
+                bot, pass.props, palette, window, cx,
             ));
         }
     }
@@ -993,7 +1026,6 @@ fn section_group(
         .test_support()
         .flex()
         .flex_col()
-        .gap(px(tokens::ROSTER_ROW_GAP))
         .drag_over::<DraggedBot>(move |style, _, _, _| style.bg(rgba(palette.bg_hover)))
         .on_drag_move::<DraggedBot>(move |event, window, cx| {
             if event.bounds.contains(&event.event.position) {
@@ -1020,7 +1052,7 @@ fn section_group(
 fn uncategorized_group(
     bots: &[&BotSummary],
     pass: &mut RosterPass<'_, '_>,
-    window: &Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let palette = pass.palette;
@@ -1029,7 +1061,7 @@ fn uncategorized_group(
     for bot in bots {
         pass.visible.insert(bot.profile.clone());
         rows.push(roster_entry_with_chats(
-            bot, pass.props, pass.query, palette, window, cx,
+            bot, pass.props, palette, window, cx,
         ));
     }
     let on_drop = pass.props.on_drop_bot.clone();
@@ -1041,7 +1073,6 @@ fn uncategorized_group(
         .test_support()
         .flex()
         .flex_col()
-        .gap(px(tokens::ROSTER_ROW_GAP))
         .when(show_drop_pad, |d| d.min_h(px(28.0)))
         .drag_over::<DraggedBot>(move |style, _, _, _| style.bg(rgba(palette.bg_hover)))
         .on_drag_move::<DraggedBot>(move |event, window, cx| {
@@ -1069,51 +1100,97 @@ fn drop_line(palette: Palette) -> impl IntoElement {
 fn roster_entry_with_chats(
     bot: &BotSummary,
     props: &mut Sidebar<'_>,
-    query: &str,
     palette: Palette,
-    window: &Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let is_selected = props.selected == Some(bot.profile.as_str());
     let row = roster_row(bot, is_selected, props, palette, window, cx);
-    if !is_selected {
-        return row.into_any_element();
-    }
-    let chats = nested_chat_list(&bot.profile, props, query, palette, window, cx);
+    let Some(chats) = chat_reveal(&bot.profile, props, palette, window, cx) else {
+        return row;
+    };
     div()
         .flex()
         .flex_col()
-        .gap(px(tokens::ROSTER_ROW_GAP))
         .child(row)
         .child(chats)
         .into_any_element()
 }
 
-fn nested_chat_list(
+fn chat_reveal(
     profile: &str,
     props: &Sidebar<'_>,
-    query: &str,
+    palette: Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let open = props.selected == Some(profile);
+    let shown = window.use_keyed_state(
+        SharedString::from(format!("sidebar-chats-shown-{profile}")),
+        cx,
+        |_, _| Vec::<ChatSummary>::new(),
+    );
+    if open {
+        let chats = visible_chats_for_selected(props.chats);
+        shown.update(cx, |shown, _| *shown = chats);
+    }
+    let progress = transition(
+        SharedString::from(format!("sidebar-chats-reveal-{profile}")),
+        if open { 1.0 } else { 0.0 },
+        Transition::new(tokens::DURATION_CHAT_REVEAL).easing(Easing::EaseOut),
+        window,
+        cx,
+    );
+    if progress <= 0.0 {
+        return None;
+    }
+    let chats = shown.read(cx).clone();
+    let items = chats.len() as f32 + 1.0;
+    let full = items * tokens::CHAT_SUBROW_HEIGHT
+        + (items - 1.0) * tokens::CHAT_SUBROW_SPACING
+        + row_hit_slop();
+    let list = nested_chat_list(profile, &chats, props, palette, window, cx);
+    Some(
+        div()
+            .id(SharedString::from(format!(
+                "sidebar-chats-reveal-{profile}"
+            )))
+            .test_support()
+            .flex_shrink_0()
+            .when(progress < 1.0, |d| {
+                d.h(px(full * progress)).overflow_hidden()
+            })
+            .opacity(progress)
+            .child(list)
+            .into_any_element(),
+    )
+}
+
+fn nested_chat_list(
+    profile: &str,
+    chats: &[ChatSummary],
+    props: &Sidebar<'_>,
     palette: Palette,
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
-    let visible_chats = visible_chats_for_selected(props.chats, query);
     let selected_chat = props.selected_chat;
-    let rows = visible_chats.into_iter().map(|chat| {
+    let rows = chats.iter().map(|chat| {
         let active = match selected_chat {
             Some(sid) => chat.id == sid,
             None => chat.is_bot_chat,
         };
-        chat_subrow(profile, &chat, active, props, palette, window, cx).into_any_element()
+        chat_subrow(profile, chat, active, props, palette, window, cx).into_any_element()
     });
     let new_chat = new_chat_subrow(profile, palette, props.on_create_chat.clone());
 
     div()
         .id(SharedString::from(format!("sidebar-chats-{profile}")))
         .test_support()
+        .pb(px(row_hit_slop()))
         .flex()
         .flex_col()
-        .gap(px(tokens::ROSTER_ROW_GAP))
+        .gap(px(tokens::CHAT_SUBROW_SPACING))
         .children(rows)
         .child(new_chat)
 }
@@ -1158,14 +1235,14 @@ fn chat_subrow(
             .min_w_0()
             .h(px(tokens::CHAT_SUBROW_HEIGHT))
             .px(px(tokens::CHAT_SUBROW_PAD_X))
-            .rounded(px(tokens::RADIUS_MD))
+            .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
             .flex()
             .flex_row()
             .items_center()
             .gap(px(tokens::CHAT_SUBROW_GAP))
             .cursor_pointer()
-            .when(selected, |d| d.bg(rgba(palette.bg_active)))
-            .when(!selected, |d| d.hover(|s| s.bg(rgba(palette.bg_hover))))
+            .when(selected, |d| d.bg(rgb(palette.bg_elevated)))
+            .when(!selected, |d| d.hover(|s| s.bg(rgb(palette.bg_elevated))))
             .on_click(move |_, window, cx| on_select(&profile_click, &sid_click, window, cx))
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 cx.stop_propagation();
@@ -1209,28 +1286,16 @@ fn chat_subrow(
                 )
             })
             .when(chat.running, |d| {
-                d.child(
-                    div()
-                        .id(SharedString::from(format!("chat-running-{}", chat.id)))
-                        .test_support()
-                        .w(px(tokens::CHAT_DOT_SIZE))
-                        .h(px(tokens::CHAT_DOT_SIZE))
-                        .rounded_full()
-                        .flex_shrink_0()
-                        .bg(rgb(palette.success_primary)),
-                )
+                d.child(chat_dot(
+                    format!("chat-running-{}", chat.id),
+                    palette.success_primary,
+                ))
             })
             .when(chat.unread, |d| {
-                d.child(
-                    div()
-                        .id(SharedString::from(format!("chat-unread-{}", chat.id)))
-                        .test_support()
-                        .w(px(tokens::CHAT_DOT_SIZE))
-                        .h(px(tokens::CHAT_DOT_SIZE))
-                        .rounded_full()
-                        .flex_shrink_0()
-                        .bg(rgb(palette.accent_primary)),
-                )
+                d.child(chat_dot(
+                    format!("chat-unread-{}", chat.id),
+                    palette.accent_primary,
+                ))
             })
             .into_any_element()
     };
@@ -1241,6 +1306,50 @@ fn chat_subrow(
         .flex()
         .flex_row()
         .child(inner)
+}
+
+fn chat_dot(id: String, color: u32) -> impl IntoElement {
+    div()
+        .id(SharedString::from(id))
+        .test_support()
+        .w(px(tokens::CHAT_DOT_SIZE))
+        .h(px(tokens::CHAT_DOT_SIZE))
+        .rounded_full()
+        .flex_shrink_0()
+        .bg(rgb(color))
+}
+
+fn new_chat_row(
+    id: &'static str,
+    palette: Palette,
+) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label("New chat")
+        .h(px(tokens::CHAT_SUBROW_HEIGHT))
+        .px(px(tokens::CHAT_SUBROW_PAD_X))
+        .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(tokens::CHAT_SUBROW_GAP))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(palette.bg_elevated)))
+        .child(icon(
+            Icon::Plus,
+            tokens::SECTION_CHEVRON_SIZE,
+            tokens::SECTION_CHEVRON_SIZE,
+            rgba(palette.icon_tertiary),
+        ))
+        .child(
+            div()
+                .text_size(px(tokens::FONT_SIZE_SM))
+                .line_height(px(tokens::LINE_HEIGHT_SM))
+                .text_color(rgba(palette.text_tertiary))
+                .child("New chat"),
+        )
 }
 
 fn new_chat_subrow(
@@ -1255,36 +1364,10 @@ fn new_chat_subrow(
         .flex()
         .flex_row()
         .child(
-            div()
-                .id("sidebar-new-chat")
-                .test_support()
-                .role(Role::Button)
-                .aria_label("New chat")
+            new_chat_row("sidebar-new-chat", palette)
                 .flex_1()
                 .min_w_0()
-                .h(px(tokens::CHAT_SUBROW_HEIGHT))
-                .px(px(tokens::CHAT_SUBROW_PAD_X))
-                .rounded(px(tokens::RADIUS_MD))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(tokens::CHAT_SUBROW_GAP))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgba(palette.bg_hover)))
-                .on_click(move |_, window, cx| on_create_chat(&profile, window, cx))
-                .child(icon(
-                    Icon::Plus,
-                    tokens::SECTION_CHEVRON_SIZE,
-                    tokens::SECTION_CHEVRON_SIZE,
-                    rgba(palette.icon_tertiary),
-                ))
-                .child(
-                    div()
-                        .text_size(px(tokens::FONT_SIZE_SM))
-                        .line_height(px(tokens::LINE_HEIGHT_SM))
-                        .text_color(rgba(palette.text_tertiary))
-                        .child("New chat"),
-                ),
+                .on_click(move |_, window, cx| on_create_chat(&profile, window, cx)),
         )
 }
 
@@ -1332,91 +1415,6 @@ fn inline_rename_box(
         .child(input.clone())
 }
 
-fn message_search_group(
-    hits: &[MessageSearchHit],
-    palette: Palette,
-    on_select_chat: SelectChatHandler,
-) -> impl IntoElement {
-    let rows = hits.iter().map(|hit| {
-        let profile = hit.profile.clone();
-        let session_id = hit.session_id.clone();
-        let on_select = on_select_chat.clone();
-        let title = if hit.title.trim().is_empty() {
-            BOT_CHAT_TITLE.to_owned()
-        } else {
-            hit.title.clone()
-        };
-        div()
-            .id(SharedString::from(format!("search-hit-{}", hit.session_id)))
-            .test_support()
-            .role(Role::Button)
-            .aria_label(format!("{title}: {}", hit.snippet))
-            .w_full()
-            .px(px(tokens::ROSTER_ROW_PAD))
-            .py(px(6.0))
-            .rounded(px(tokens::RADIUS_MD))
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgba(palette.bg_hover)))
-            .on_click(move |_, window, cx| on_select(&profile, &session_id, window, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(icon(
-                        Icon::Chat,
-                        tokens::SECTION_CHEVRON_SIZE,
-                        tokens::SECTION_CHEVRON_SIZE,
-                        rgba(palette.icon_tertiary),
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(tokens::FONT_SIZE_SM))
-                            .line_height(px(tokens::LINE_HEIGHT_SM))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(palette.text_primary))
-                            .child(title),
-                    ),
-            )
-            .when(!hit.snippet.is_empty(), |d| {
-                d.child(
-                    div()
-                        .w_full()
-                        .truncate()
-                        .text_size(px(tokens::FONT_SIZE_XS))
-                        .line_height(px(tokens::LINE_HEIGHT_XS))
-                        .text_color(rgba(palette.text_secondary))
-                        .child(hit.snippet.clone()),
-                )
-            })
-    });
-
-    div()
-        .id("sidebar-message-results")
-        .test_support()
-        .mt(px(tokens::ROSTER_SECTION_PAD_TOP))
-        .flex()
-        .flex_col()
-        .gap(px(tokens::ROSTER_ROW_GAP))
-        .child(
-            div()
-                .px(px(tokens::ROSTER_SECTION_PAD_X))
-                .pb(px(tokens::ROSTER_SECTION_PAD_BOTTOM))
-                .text_size(px(tokens::FONT_SIZE_XS))
-                .line_height(px(tokens::LINE_HEIGHT_XS))
-                .text_color(rgba(palette.text_secondary))
-                .child("Search messages"),
-        )
-        .children(rows)
-}
-
 fn hidden_group(
     hidden: &[BotSummary],
     props: &mut Sidebar<'_>,
@@ -1427,11 +1425,6 @@ fn hidden_group(
     let expanded = props.hidden_expanded;
     let on_toggle = props.on_toggle_hidden.clone();
     let count = hidden.len();
-    let chevron = if expanded {
-        Icon::ChevronDown
-    } else {
-        Icon::ChevronRight
-    };
     let rows: Vec<AnyElement> = if expanded {
         hidden
             .iter()
@@ -1448,36 +1441,17 @@ fn hidden_group(
         .mt(px(tokens::ROSTER_SECTION_PAD_TOP))
         .flex()
         .flex_col()
-        .gap(px(tokens::ROSTER_ROW_GAP))
+        .gap(px(tokens::CHAT_SUBROW_SPACING))
         .child(
-            div()
-                .id("sidebar-hidden-toggle")
-                .test_support()
-                .role(Role::Button)
-                .aria_label(format!("Hidden ({count})"))
-                .px(px(tokens::ROSTER_SECTION_PAD_X))
-                .py(px(tokens::ROSTER_SECTION_PAD_BOTTOM))
-                .rounded(px(tokens::RADIUS_MD))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(tokens::SECTION_HEADER_GAP))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgba(palette.bg_hover)))
-                .on_click(move |_, window, cx| on_toggle(window, cx))
-                .child(icon(
-                    chevron,
-                    tokens::SECTION_CHEVRON_SIZE,
-                    tokens::SECTION_CHEVRON_SIZE,
-                    rgba(palette.icon_tertiary),
-                ))
-                .child(
-                    div()
-                        .text_size(px(tokens::FONT_SIZE_XS))
-                        .line_height(px(tokens::LINE_HEIGHT_XS))
-                        .text_color(rgba(palette.text_secondary))
-                        .child(format!("Hidden ({count})")),
-                ),
+            section_label_row(
+                "sidebar-hidden-toggle",
+                format!("Hidden ({count})"),
+                expanded,
+                palette,
+            )
+            .py(px(tokens::ROSTER_SECTION_PAD_BOTTOM))
+            .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
+            .on_click(move |_, window, cx| on_toggle(window, cx)),
         )
         .when(expanded, |d| {
             d.child(
@@ -1486,10 +1460,51 @@ fn hidden_group(
                     .test_support()
                     .flex()
                     .flex_col()
-                    .gap(px(tokens::ROSTER_ROW_GAP))
+                    .gap(px(tokens::CHAT_SUBROW_SPACING))
                     .children(rows),
             )
         })
+}
+
+fn section_label_row(
+    id: impl Into<ElementId>,
+    label: String,
+    expanded: bool,
+    palette: Palette,
+) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
+    let chevron = if expanded {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .px(px(tokens::ROSTER_SECTION_PAD_X))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(tokens::SECTION_HEADER_GAP))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(palette.bg_elevated)))
+        .child(icon(
+            chevron,
+            tokens::SECTION_CHEVRON_SIZE,
+            tokens::SECTION_CHEVRON_SIZE,
+            rgba(palette.icon_tertiary),
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(tokens::FONT_SIZE_XS))
+                .line_height(px(tokens::LINE_HEIGHT_XS))
+                .text_color(rgba(palette.text_secondary))
+                .child(label),
+        )
 }
 
 fn hidden_bot_row(
@@ -1512,14 +1527,14 @@ fn hidden_bot_row(
         .role(Role::ListItem)
         .aria_label(bot.name.clone())
         .w_full()
-        .h(px(36.0))
-        .px(px(tokens::ROSTER_ROW_PAD))
-        .rounded(px(tokens::RADIUS_ROW))
+        .h(px(tokens::ROSTER_HIDDEN_ROW_HEIGHT))
+        .px(px(tokens::ROSTER_ROW_PAD_X))
+        .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(tokens::ROSTER_ROW_PAD))
-        .hover(|s| s.bg(rgba(palette.bg_hover)))
+        .gap(px(tokens::ROSTER_ROW_GAP))
+        .hover(|s| s.bg(rgb(palette.bg_elevated)))
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             cx.stop_propagation();
             on_ctx(bot_ctx.clone(), event.position, window, cx);
@@ -1569,19 +1584,17 @@ fn rail_roster(
     palette: Palette,
     cx: &mut App,
 ) -> impl IntoElement {
+    let mut item = |bot: &&BotSummary, height: f32| {
+        visible_profiles.insert(bot.profile.clone());
+        rail_item(bot, height, props, palette, cx)
+    };
     let pinned_items: Vec<AnyElement> = pinned
         .iter()
-        .map(|bot| {
-            visible_profiles.insert(bot.profile.clone());
-            rail_item(bot, props, palette, cx).into_any_element()
-        })
+        .map(|bot| item(bot, tokens::RAIL_PINNED_HEIGHT))
         .collect();
     let unpinned_items: Vec<AnyElement> = unpinned
         .iter()
-        .map(|bot| {
-            visible_profiles.insert(bot.profile.clone());
-            rail_item(bot, props, palette, cx).into_any_element()
-        })
+        .map(|bot| item(bot, tokens::RAIL_ROW_HEIGHT))
         .collect();
     let show_divider = !pinned.is_empty() && !unpinned.is_empty();
 
@@ -1591,19 +1604,22 @@ fn rail_roster(
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .py(px(tokens::ROSTER_ROW_GAP))
+        .pt(px(tokens::RAIL_TOP))
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(tokens::ROSTER_ROW_GAP))
         .children(pinned_items)
         .when(show_divider, |d| {
             d.child(
                 div()
-                    .w(px(tokens::ROSTER_AVATAR_SIZE))
-                    .h(px(tokens::BORDER_HAIRLINE))
-                    .my(px(tokens::ROSTER_ROW_PAD))
-                    .bg(rgba(palette.border_tertiary)),
+                    .id("sidebar-rail-divider")
+                    .test_support()
+                    .flex_shrink_0()
+                    .w(px(tokens::RAIL_ITEM_WIDTH))
+                    .h(px(tokens::SIDEBAR_EDGE_WIDTH))
+                    .mt(px(tokens::RAIL_DIVIDER_GAP_ABOVE))
+                    .mb(px(tokens::RAIL_DIVIDER_GAP_BELOW))
+                    .bg(rgba(palette.border_secondary)),
             )
         })
         .children(unpinned_items)
@@ -1611,10 +1627,11 @@ fn rail_roster(
 
 fn rail_item(
     bot: &BotSummary,
+    height: f32,
     props: &mut Sidebar<'_>,
     palette: Palette,
     cx: &mut App,
-) -> impl IntoElement {
+) -> AnyElement {
     let selected = props.selected == Some(bot.profile.as_str());
     let avatar_view = props
         .avatars
@@ -1625,23 +1642,24 @@ fn rail_item(
     let on_select = props.on_rail_select.clone();
     let on_ctx = props.on_bot_context.clone();
     let attention_color = attention_color(bot.attention, palette);
+    let group = SharedString::from(format!("roster-row-{}", bot.profile));
+    let slop = if bot.pinned {
+        0.0
+    } else {
+        tokens::ROSTER_ROW_PITCH - tokens::RAIL_ROW_HEIGHT
+    };
 
     div()
-        .id(SharedString::from(format!("roster-row-{}", bot.profile)))
+        .id(group.clone())
         .test_support()
+        .group(group.clone())
         .role(Role::ListItem)
-        .aria_label(bot.name.clone())
+        .aria_label(row_label(bot))
         .aria_selected(selected)
-        .w(px(tokens::ROSTER_RAIL_ITEM_SIZE))
-        .h(px(tokens::ROSTER_RAIL_ITEM_SIZE))
-        .rounded(px(tokens::RADIUS_ROW))
         .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
+        .pb(px(slop))
         .cursor_pointer()
-        .when(selected, |d| d.bg(rgba(palette.bg_active)))
-        .when(!selected, |d| d.hover(|s| s.bg(rgba(palette.bg_hover))))
+        .on_hover(props.avatars.attend(&bot.profile))
         .tooltip_show_delay(RAIL_TOOLTIP_DELAY)
         .tooltip(move |_, cx| {
             let name = tooltip_name.clone();
@@ -1654,35 +1672,47 @@ fn rail_item(
         })
         .child(
             div()
-                .id("roster-avatar")
+                .id("roster-row-fill")
                 .test_support()
-                .relative()
-                .w(px(tokens::ROSTER_AVATAR_SIZE))
-                .h(px(tokens::ROSTER_AVATAR_SIZE))
-                .flex_shrink_0()
-                .child(avatar_view)
-                .when(bot.is_default, |d| {
-                    d.child(star_badge(
-                        tokens::STAR_BADGE_ROW,
-                        tokens::STAR_GLYPH_ROW,
-                        palette,
-                    ))
+                .w(px(tokens::RAIL_ITEM_WIDTH))
+                .h(px(height))
+                .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(selected, |d| d.bg(rgb(palette.bg_elevated)))
+                .when(!selected, |d| {
+                    d.group_hover(group, |s| s.bg(rgb(palette.bg_elevated)))
                 })
-                .when_some(attention_color, |d, color| {
-                    d.child(
-                        div()
-                            .id("roster-unread")
-                            .test_support()
-                            .absolute()
-                            .top(px(0.0))
-                            .right(px(0.0))
-                            .w(px(tokens::UNREAD_DOT_ROW))
-                            .h(px(tokens::UNREAD_DOT_ROW))
-                            .rounded_full()
-                            .bg(rgb(color)),
-                    )
-                }),
+                .child(
+                    div()
+                        .id("roster-avatar")
+                        .test_support()
+                        .relative()
+                        .w(px(tokens::ROSTER_AVATAR_SIZE))
+                        .h(px(tokens::ROSTER_AVATAR_SIZE))
+                        .flex_shrink_0()
+                        .child(avatar_view)
+                        .when(bot.is_default, |d| {
+                            d.child(star_badge(StarSize::Row, palette))
+                        })
+                        .when_some(attention_color, |d, color| {
+                            d.child(
+                                div()
+                                    .id("roster-unread")
+                                    .test_support()
+                                    .absolute()
+                                    .top(px(0.0))
+                                    .right(px(0.0))
+                                    .w(px(tokens::UNREAD_DOT_ROW))
+                                    .h(px(tokens::UNREAD_DOT_ROW))
+                                    .rounded_full()
+                                    .bg(rgb(color)),
+                            )
+                        }),
+                ),
         )
+        .into_any_element()
 }
 
 pub(crate) struct RailPopoverSpec<'a> {
@@ -1707,11 +1737,10 @@ pub(crate) fn rail_chats_popover(spec: RailPopoverSpec<'_>) -> impl IntoElement 
         on_chat_context,
         on_dismiss,
     } = spec;
-    let visible = visible_chats_for_selected(chats, "");
     let profile = bot.profile.clone();
     let dismiss_bg = on_dismiss.clone();
     let dismiss_esc = on_dismiss.clone();
-    let rows: Vec<AnyElement> = visible
+    let rows: Vec<AnyElement> = visible_chats_for_selected(chats)
         .into_iter()
         .map(|chat| {
             let active = match selected_chat {
@@ -1762,22 +1791,16 @@ pub(crate) fn rail_chats_popover(spec: RailPopoverSpec<'_>) -> impl IntoElement 
                         .child(label),
                 )
                 .when(chat.running, |d| {
-                    d.child(
-                        div()
-                            .w(px(tokens::CHAT_DOT_SIZE))
-                            .h(px(tokens::CHAT_DOT_SIZE))
-                            .rounded_full()
-                            .bg(rgb(palette.success_primary)),
-                    )
+                    d.child(chat_dot(
+                        format!("rail-chat-running-{}", chat.id),
+                        palette.success_primary,
+                    ))
                 })
                 .when(chat.unread, |d| {
-                    d.child(
-                        div()
-                            .w(px(tokens::CHAT_DOT_SIZE))
-                            .h(px(tokens::CHAT_DOT_SIZE))
-                            .rounded_full()
-                            .bg(rgb(palette.accent_primary)),
-                    )
+                    d.child(chat_dot(
+                        format!("rail-chat-unread-{}", chat.id),
+                        palette.accent_primary,
+                    ))
                 })
                 .into_any_element()
         })
@@ -1809,19 +1832,17 @@ pub(crate) fn rail_chats_popover(spec: RailPopoverSpec<'_>) -> impl IntoElement 
                 .left(px(
                     tokens::SIDEBAR_RAIL_WIDTH + tokens::RAIL_POPOVER_OFFSET_X
                 ))
-                .top(px(
-                    tokens::SIDEBAR_CHROME_HEIGHT + tokens::SIDEBAR_HEADER_BUTTON_SIZE
-                ))
+                .top(px(tokens::RAIL_TOP))
                 .w(px(tokens::RAIL_POPOVER_WIDTH))
                 .p(px(tokens::RAIL_POPOVER_PAD))
-                .rounded(px(tokens::RADIUS_OVERLAY))
+                .rounded(px(tokens::RADIUS_MENU))
                 .bg(rgb(palette.bg_elevated))
-                .border(px(tokens::BORDER_HAIRLINE))
+                .border(px(tokens::BORDER_CONTROL))
                 .border_color(rgba(palette.border_secondary))
                 .shadow(tokens::popover_shadows(palette))
                 .flex()
                 .flex_col()
-                .gap(px(tokens::ROSTER_ROW_GAP))
+                .gap(px(tokens::CHAT_SUBROW_SPACING))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
@@ -1834,131 +1855,155 @@ pub(crate) fn rail_chats_popover(spec: RailPopoverSpec<'_>) -> impl IntoElement 
                         .child(bot.name.clone()),
                 )
                 .children(rows)
-                .child(
-                    div()
-                        .id("rail-new-chat")
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label("New chat")
-                        .w_full()
-                        .h(px(tokens::CHAT_SUBROW_HEIGHT))
-                        .px(px(tokens::CHAT_SUBROW_PAD_X))
-                        .rounded(px(tokens::RADIUS_MD))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(tokens::CHAT_SUBROW_GAP))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgba(palette.bg_hover)))
-                        .on_click(move |_, window, cx| {
-                            on_create_chat(&p_new, window, cx);
-                            on_close_new(window, cx);
-                        })
-                        .child(icon(
-                            Icon::Plus,
-                            tokens::SECTION_CHEVRON_SIZE,
-                            tokens::SECTION_CHEVRON_SIZE,
-                            rgba(palette.icon_tertiary),
-                        ))
-                        .child(
-                            div()
-                                .text_size(px(tokens::FONT_SIZE_SM))
-                                .line_height(px(tokens::LINE_HEIGHT_SM))
-                                .text_color(rgba(palette.text_tertiary))
-                                .child("New chat"),
-                        ),
-                ),
+                .child(new_chat_row("rail-new-chat", palette).w_full().on_click(
+                    move |_, window, cx| {
+                        on_create_chat(&p_new, window, cx);
+                        on_close_new(window, cx);
+                    },
+                )),
         )
 }
 
-fn search_field(search: &Entity<InputState>, palette: Palette, window: &Window, cx: &App) -> Div {
-    let focused = search.read(cx).focus_handle(cx).is_focused(window);
-    let input = search.clone();
+fn server_initial(server: &str) -> String {
+    let host = server
+        .split("://")
+        .last()
+        .unwrap_or(server)
+        .trim_start_matches("www.");
+    host.chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default()
+}
+
+fn server_host(server: &str) -> &str {
+    let host = server.split("://").last().unwrap_or(server);
+    host.split('/').next().unwrap_or(host)
+}
+
+fn server_badge(server: &str, palette: Palette) -> impl IntoElement {
     div()
-        .px(px(tokens::SIDEBAR_PAD_X))
-        .pt(px(tokens::SEARCH_OUTER_PAD_TOP))
+        .id("sidebar-server-avatar")
+        .test_support()
+        .w(px(tokens::SIDEBAR_HEADER_BUTTON_SIZE))
+        .h(px(tokens::SIDEBAR_HEADER_BUTTON_SIZE))
         .flex_shrink_0()
+        .rounded_full()
+        .bg(rgb(palette.bg_elevated))
+        .border(px(tokens::BORDER_CONTROL))
+        .border_color(rgba(palette.border_tertiary))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(tokens::FONT_SIZE_SM))
+        .line_height(px(tokens::LINE_HEIGHT_SM))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgba(palette.text_secondary))
+        .child(server_initial(server))
+}
+
+fn server_trigger(
+    id: &'static str,
+    props: &Sidebar<'_>,
+    palette: Palette,
+) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
+    let on_server = props.on_server.clone();
+    let bounds = Rc::new(Cell::new(Bounds::default()));
+    let measured = bounds.clone();
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(server_host(props.server).to_owned())
+        .relative()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .on_click(move |_, window, cx| on_server(bounds.get(), window, cx))
         .child(
-            div()
-                .id("sidebar-search")
-                .test_support()
-                .h(px(tokens::SEARCH_HEIGHT))
-                .w_full()
-                .rounded(px(tokens::RADIUS_MD))
-                .pl(px(tokens::SEARCH_PAD_LEFT))
-                .pr(px(tokens::SEARCH_PAD_RIGHT))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(tokens::SEARCH_GAP))
-                .bg(rgba(palette.bg_secondary))
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    let handle = input.read(cx).focus_handle(cx);
-                    window.focus(&handle, cx);
-                })
-                .child(icon(
-                    Icon::Search,
-                    tokens::SEARCH_ICON_SIZE,
-                    tokens::SEARCH_ICON_SIZE,
-                    rgba(palette.icon_tertiary),
-                ))
-                .child(
-                    InputBase::new("sidebar-search-input")
-                        .semantic_owner(search.entity_id())
-                        .role(RoleOverride::Presentational)
-                        .focused(focused)
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(tokens::FONT_SIZE_BASE))
-                        .line_height(px(tokens::LINE_HEIGHT_BASE))
-                        .text_color(rgb(palette.text_primary))
-                        .child(search.clone()),
-                ),
+            canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
         )
+        .hover(|s| s.bg(rgba(palette.bg_hover)))
 }
 
 fn expanded_footer(
-    active_footer: Option<FooterRow>,
-    account: &str,
+    props: &Sidebar<'_>,
     palette: Palette,
-    on_plugins: ClickHandler,
-    on_account: ClickHandler,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement {
+    let buttons: Vec<AnyElement> = [
+        (
+            "sidebar-shortcuts",
+            "Keyboard shortcuts",
+            Icon::Keyboard,
+            props.on_shortcuts.clone(),
+        ),
+        (
+            "sidebar-settings",
+            "Settings",
+            Icon::Gear,
+            props.on_settings.clone(),
+        ),
+    ]
+    .into_iter()
+    .map(|(id, label, glyph, on_click)| {
+        let glyph = icon(
+            glyph,
+            tokens::SIDEBAR_HEADER_ICON_SIZE,
+            tokens::SIDEBAR_HEADER_ICON_SIZE,
+            rgba(palette.icon_primary),
+        );
+        elevated_round_button(id, label, glyph, palette, on_click, window, cx)
+    })
+    .collect();
     div()
         .id("sidebar-footer")
         .test_support()
-        .px(px(tokens::FOOTER_PAD))
-        .pb(px(tokens::FOOTER_PAD))
         .flex_shrink_0()
+        .h(px(tokens::SIDEBAR_FOOTER_HEIGHT))
+        .mb(px(tokens::SIDEBAR_FOOTER_PAD_BOTTOM))
+        .pl(px(tokens::SIDEBAR_FOOTER_PAD_LEFT))
+        .pr(px(tokens::SIDEBAR_HEADER_PAD_RIGHT))
         .flex()
-        .flex_col()
-        .gap(px(tokens::ROSTER_ROW_GAP))
-        .child(footer_row(
-            "sidebar-plugins",
-            "Plugins",
-            icon(
-                Icon::Plug,
-                tokens::PLUG_ICON_WIDTH,
-                tokens::PLUG_ICON_HEIGHT,
-                rgba(palette.icon_primary),
-            ),
-            active_footer == Some(FooterRow::Plugins),
-            palette,
-            on_plugins,
-        ))
-        .child(footer_row(
-            "sidebar-account",
-            account,
-            icon(
-                Icon::Person,
-                tokens::PERSON_ICON_SIZE,
-                tokens::PERSON_ICON_SIZE,
-                rgba(palette.icon_secondary),
-            ),
-            active_footer == Some(FooterRow::Account),
-            palette,
-            on_account,
-        ))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(tokens::SIDEBAR_FOOTER_GAP))
+        .child(
+            server_trigger("sidebar-server", props, palette)
+                .flex_shrink(1.0)
+                .min_w_0()
+                .h(px(tokens::SIDEBAR_FOOTER_HEIGHT))
+                .pr(px(tokens::SERVER_PILL_PAD_RIGHT))
+                .rounded_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(tokens::SERVER_PILL_GAP))
+                .child(server_badge(props.server, palette))
+                .child(
+                    div()
+                        .id("sidebar-server-name")
+                        .test_support()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(tokens::FONT_SIZE_BASE))
+                        .line_height(px(tokens::LINE_HEIGHT_BASE))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(palette.text_primary))
+                        .child(server_host(props.server).to_owned()),
+                ),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .flex_row()
+                .gap(px(tokens::SIDEBAR_FOOTER_GAP))
+                .children(buttons),
+        )
 }
 
 fn rail_footer(
@@ -1967,140 +2012,77 @@ fn rail_footer(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let on_new_bot = props.on_new_bot.clone();
-    let on_plugins = props.on_plugins.clone();
-    let on_account = props.on_account.clone();
-    let active_footer = props.active_footer;
-    let account = props.account;
-    let new_bot = elevated_round_button(
-        "sidebar-new-bot",
-        "New Bot",
-        icon(
+    let stack: Vec<AnyElement> = [
+        (
+            "sidebar-search",
+            "Search",
+            Icon::Search,
+            props.on_search.clone(),
+        ),
+        (
+            "sidebar-new-bot",
+            "New Bot",
             Icon::Plus,
-            tokens::SIDEBAR_HEADER_ICON_SIZE,
-            tokens::SIDEBAR_HEADER_ICON_SIZE,
-            rgba(palette.icon_primary),
+            props.on_new_bot.clone(),
         ),
-        palette,
-        on_new_bot,
-        window,
-        cx,
-    );
-    let plugins = round_button(
-        RoundButton {
-            id: "sidebar-plugins",
-            label: "Plugins".into(),
-            size: tokens::SIDEBAR_HEADER_BUTTON_SIZE,
-            bg: if active_footer == Some(FooterRow::Plugins) {
-                rgba(palette.bg_active).into()
-            } else {
-                rgb(palette.bg_elevated).into()
+        (
+            "sidebar-shortcuts",
+            "Keyboard shortcuts",
+            Icon::Keyboard,
+            props.on_shortcuts.clone(),
+        ),
+        (
+            "sidebar-settings",
+            "Settings",
+            Icon::Gear,
+            props.on_settings.clone(),
+        ),
+    ]
+    .into_iter()
+    .map(|(id, label, glyph, on_click)| {
+        round_button(
+            RoundButton {
+                id,
+                label: label.into(),
+                size: tokens::RAIL_STACK_BUTTON_SIZE,
+                bg: transparent_black(),
+                hover_bg: rgba(palette.bg_hover).into(),
+                border: None,
+                shadows: Vec::new(),
+                enabled: true,
             },
-            hover_bg: rgb(palette.bg_elevated_hover).into(),
-            border: Some(rgba(palette.border_tertiary).into()),
-            shadows: tokens::control_shadows(palette),
-            enabled: true,
-        },
-        icon(
-            Icon::Plug,
-            tokens::PLUG_ICON_WIDTH,
-            tokens::PLUG_ICON_HEIGHT,
-            rgba(palette.icon_primary),
-        ),
-        Some(Box::new(move |window, cx| on_plugins(window, cx))),
-        window,
-        cx,
-    );
-    let account_btn = round_button(
-        RoundButton {
-            id: "sidebar-account",
-            label: account.to_owned().into(),
-            size: tokens::SIDEBAR_HEADER_BUTTON_SIZE,
-            bg: if active_footer == Some(FooterRow::Account) {
-                rgba(palette.bg_active).into()
-            } else {
-                rgb(palette.bg_elevated).into()
-            },
-            hover_bg: rgb(palette.bg_elevated_hover).into(),
-            border: Some(rgba(palette.border_tertiary).into()),
-            shadows: tokens::control_shadows(palette),
-            enabled: true,
-        },
-        icon(
-            Icon::Person,
-            tokens::PERSON_ICON_SIZE,
-            tokens::PERSON_ICON_SIZE,
-            rgba(palette.icon_secondary),
-        ),
-        Some(Box::new(move |window, cx| on_account(window, cx))),
-        window,
-        cx,
-    );
+            icon(
+                glyph,
+                tokens::SIDEBAR_HEADER_ICON_SIZE,
+                tokens::SIDEBAR_HEADER_ICON_SIZE,
+                rgba(palette.icon_secondary),
+            ),
+            Some(Box::new(move |window, cx| on_click(window, cx))),
+            window,
+            cx,
+        )
+    })
+    .collect();
 
     div()
         .id("sidebar-footer")
         .test_support()
-        .py(px(tokens::FOOTER_PAD))
         .flex_shrink_0()
+        .pb(px(tokens::RAIL_PAD_BOTTOM))
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(tokens::FOOTER_GAP))
-        .child(new_bot)
-        .child(plugins)
-        .child(account_btn)
-}
-
-fn footer_row(
-    id: &'static str,
-    label: &str,
-    glyph: Svg,
-    selected: bool,
-    palette: Palette,
-    on_click: ClickHandler,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .test_support()
-        .role(Role::Button)
-        .aria_label(label.to_owned())
-        .aria_selected(selected)
-        .w_full()
-        .p(px(tokens::FOOTER_ROW_PAD))
-        .rounded(px(tokens::RADIUS_ROW))
-        .flex_shrink_0()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(tokens::FOOTER_ROW_GAP))
-        .cursor_pointer()
-        .when(selected, |d| d.bg(rgba(palette.bg_active)))
-        .when(!selected, |d| d.hover(|s| s.bg(rgba(palette.bg_hover))))
-        .on_click(move |_, window, cx| on_click(window, cx))
+        .gap(px(tokens::RAIL_STACK_PITCH - tokens::RAIL_STACK_BUTTON_SIZE))
+        .children(stack)
         .child(
-            div()
-                .w(px(tokens::FOOTER_ICON_SIZE))
-                .h(px(tokens::FOOTER_ICON_SIZE))
-                .rounded_full()
-                .flex_shrink_0()
+            server_trigger("sidebar-server", props, palette)
+                .w(px(tokens::RAIL_ITEM_WIDTH))
+                .h(px(tokens::RAIL_PINNED_HEIGHT))
+                .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgb(palette.bg_elevated))
-                .border(px(tokens::BORDER_HAIRLINE))
-                .border_color(rgba(palette.border_tertiary))
-                .child(glyph),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(tokens::FONT_SIZE_SM))
-                .line_height(px(tokens::LINE_HEIGHT_SM))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(palette.text_primary))
-                .child(label.to_owned()),
+                .child(server_badge(props.server, palette)),
         )
 }
 
@@ -2138,49 +2120,22 @@ fn section_header(
     let ctx_name = name.to_owned();
     let on_toggle = props.on_toggle_section.clone();
     let on_ctx = props.on_section_context.clone();
-    let chevron = if collapsed {
-        Icon::ChevronRight
-    } else {
-        Icon::ChevronDown
-    };
 
-    div()
-        .id(SharedString::from(format!("roster-section-{name}")))
-        .test_support()
-        .role(Role::Button)
-        .aria_label(name.to_owned())
-        .px(px(tokens::ROSTER_SECTION_PAD_X))
-        .pt(px(tokens::ROSTER_SECTION_PAD_TOP))
-        .pb(px(tokens::ROSTER_SECTION_PAD_BOTTOM))
-        .rounded(px(tokens::RADIUS_SM))
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(tokens::SECTION_HEADER_GAP))
-        .cursor_pointer()
-        .hover(|s| s.bg(rgba(palette.bg_hover)))
-        .on_click(move |_, window, cx| on_toggle(&toggle_name, window, cx))
-        .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-            cx.stop_propagation();
-            on_ctx(ctx_name.clone(), event.position, window, cx);
-        })
-        .child(icon(
-            chevron,
-            tokens::SECTION_CHEVRON_SIZE,
-            tokens::SECTION_CHEVRON_SIZE,
-            rgba(palette.icon_tertiary),
-        ))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(tokens::FONT_SIZE_XS))
-                .line_height(px(tokens::LINE_HEIGHT_XS))
-                .text_color(rgba(palette.text_secondary))
-                .child(name.to_owned()),
-        )
-        .into_any_element()
+    section_label_row(
+        SharedString::from(format!("roster-section-{name}")),
+        name.to_owned(),
+        !collapsed,
+        palette,
+    )
+    .pt(px(tokens::ROSTER_SECTION_PAD_TOP))
+    .pb(px(tokens::ROSTER_SECTION_PAD_BOTTOM))
+    .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
+    .on_click(move |_, window, cx| on_toggle(&toggle_name, window, cx))
+    .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+        cx.stop_propagation();
+        on_ctx(ctx_name.clone(), event.position, window, cx);
+    })
+    .into_any_element()
 }
 
 fn roster_row(
@@ -2194,11 +2149,6 @@ fn roster_row(
     let avatar_view = props
         .avatars
         .view_for(bot, tokens::ROSTER_AVATAR_SIZE, props.appearance, cx);
-    let local_now = props.now_unix + props.utc_offset;
-    let time_label = bot
-        .last_active_unix
-        .map(|ts| format_timestamp(ts + props.utc_offset, local_now))
-        .unwrap_or_default();
     let attention = attention_color(bot.attention, palette);
     let preview_color = if bot.attention == Attention::NeedsAnswer {
         rgb(palette.warn_text)
@@ -2209,27 +2159,22 @@ fn roster_row(
     let bot_ctx = bot.clone();
     let on_select = props.on_select.clone();
     let on_ctx = props.on_bot_context.clone();
-    let appearance = props.avatars.appearance_cell();
-    let drag_payload = DraggedBot {
-        profile: bot.profile.clone(),
-        name: bot.name.clone(),
-        look: bot_look(bot),
-        was_pinned: false,
-    };
     let renaming = props.inline_rename.as_ref().and_then(|rename| {
         matches!(rename.target, InlineRenameTarget::Bot { profile: p } if p == &bot.profile)
             .then_some(rename.input)
     });
+    let group = SharedString::from(format!("roster-row-{}", bot.profile));
 
     let name_el = if let Some(input) = renaming {
         inline_rename_box("bot-rename-input", input, palette, window, cx).into_any_element()
     } else {
         div()
-            .flex_1()
-            .min_w_0()
+            .id("roster-name")
+            .test_support()
+            .w_full()
             .truncate()
-            .text_size(px(tokens::FONT_SIZE_BASE))
-            .line_height(px(tokens::LINE_HEIGHT_BASE))
+            .text_size(px(tokens::FONT_SIZE_LG))
+            .line_height(px(tokens::ROSTER_NAME_LINE_HEIGHT))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(palette.text_primary))
             .child(bot.name.clone())
@@ -2237,135 +2182,128 @@ fn roster_row(
     };
 
     div()
-        .id(SharedString::from(format!("roster-row-{}", bot.profile)))
+        .id(group.clone())
         .test_support()
+        .group(group.clone())
         .role(Role::ListItem)
-        .aria_label(bot.name.clone())
+        .aria_label(row_label(bot))
         .aria_selected(selected)
         .w_full()
-        .h(px(tokens::ROSTER_ROW_HEIGHT))
-        .px(px(tokens::ROSTER_ROW_PAD))
-        .rounded(px(tokens::RADIUS_ROW))
+        .py(px(row_hit_slop()))
         .flex_shrink_0()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(tokens::ROSTER_ROW_PAD))
         .cursor_pointer()
-        .when(selected, |d| d.bg(rgba(palette.bg_active)))
-        .when(!selected, |d| d.hover(|s| s.bg(rgba(palette.bg_hover))))
         .on_click(move |_, window, cx| on_select(&profile, window, cx))
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             cx.stop_propagation();
             on_ctx(bot_ctx.clone(), event.position, window, cx);
         })
-        .on_drag(drag_payload, move |drag, _, _, cx| {
-            let appearance = appearance.clone();
-            cx.new(|_| BotDragGhost {
-                name: drag.name.clone(),
-                look: drag.look,
-                profile: drag.profile.clone(),
-                appearance,
-            })
-        })
+        .on_drag(dragged(bot), drag_ghost(props.avatars.appearance_cell()))
+        .on_hover(props.avatars.attend(&bot.profile))
         .child(
             div()
-                .id("roster-avatar")
+                .id("roster-row-fill")
                 .test_support()
-                .relative()
-                .w(px(tokens::ROSTER_AVATAR_SIZE))
-                .h(px(tokens::ROSTER_AVATAR_SIZE))
-                .flex_shrink_0()
-                .child(avatar_view)
-                .when(bot.is_default, |d| {
-                    d.child(star_badge(
-                        tokens::STAR_BADGE_ROW,
-                        tokens::STAR_GLYPH_ROW,
-                        palette,
-                    ))
-                }),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
+                .w_full()
+                .h(px(tokens::ROSTER_ROW_HEIGHT))
+                .px(px(tokens::ROSTER_ROW_PAD_X))
+                .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
                 .flex()
-                .flex_col()
-                .justify_center()
+                .flex_row()
+                .items_center()
+                .gap(px(tokens::ROSTER_ROW_GAP))
+                .when(selected, |d| d.bg(rgb(palette.bg_elevated)))
+                .when(!selected, |d| {
+                    d.group_hover(group, |s| s.bg(rgb(palette.bg_elevated)))
+                })
                 .child(
                     div()
-                        .w_full()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(tokens::ROSTER_ROW_PAD))
-                        .child(name_el)
-                        .when(!time_label.is_empty() && renaming.is_none(), |d| {
-                            d.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .text_size(px(tokens::FONT_SIZE_XS))
-                                    .line_height(px(tokens::LINE_HEIGHT_XS))
-                                    .text_color(rgba(palette.text_tertiary))
-                                    .child(time_label),
-                            )
+                        .id("roster-avatar")
+                        .test_support()
+                        .relative()
+                        .w(px(tokens::ROSTER_AVATAR_SIZE))
+                        .h(px(tokens::ROSTER_AVATAR_SIZE))
+                        .flex_shrink_0()
+                        .child(avatar_view)
+                        .when(bot.is_default, |d| {
+                            d.child(star_badge(StarSize::Row, palette))
                         }),
                 )
-                .when(renaming.is_none(), |d| {
-                    d.child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(tokens::ROSTER_ROW_GAP))
-                            .child(
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .child(name_el)
+                        .when(renaming.is_none(), |d| {
+                            d.child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(tokens::FONT_SIZE_SM))
-                                    .line_height(px(tokens::LINE_HEIGHT_SM))
-                                    .text_color(preview_color)
-                                    .child(bot.preview.clone()),
+                                    .w_full()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(tokens::CHAT_SUBROW_GAP))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(tokens::FONT_SIZE_SM))
+                                            .line_height(px(tokens::LINE_HEIGHT_SM))
+                                            .text_color(preview_color)
+                                            .child(bot.preview.clone()),
+                                    )
+                                    .when_some(attention, |d, color| {
+                                        d.child(
+                                            div()
+                                                .id("roster-unread")
+                                                .test_support()
+                                                .w(px(tokens::UNREAD_DOT_ROW))
+                                                .h(px(tokens::UNREAD_DOT_ROW))
+                                                .rounded_full()
+                                                .flex_shrink_0()
+                                                .bg(rgb(color)),
+                                        )
+                                    }),
                             )
-                            .when_some(attention, |d, color| {
-                                d.child(
-                                    div()
-                                        .id("roster-unread")
-                                        .test_support()
-                                        .w(px(tokens::UNREAD_DOT_ROW))
-                                        .h(px(tokens::UNREAD_DOT_ROW))
-                                        .rounded_full()
-                                        .flex_shrink_0()
-                                        .bg(rgb(color)),
-                                )
-                            }),
-                    )
-                }),
+                        }),
+                ),
         )
         .into_any_element()
 }
 
-fn star_badge(size: f32, glyph: f32, palette: Palette) -> impl IntoElement {
+#[derive(Clone, Copy)]
+enum StarSize {
+    Tile,
+    Row,
+}
+
+fn star_badge(size: StarSize, palette: Palette) -> impl IntoElement {
+    let (disc, glyph) = match size {
+        StarSize::Tile => (tokens::STAR_BADGE_DISC, tokens::STAR_BADGE_GLYPH),
+        StarSize::Row => (tokens::STAR_BADGE_DISC_ROW, tokens::STAR_BADGE_GLYPH_ROW),
+    };
+    let outer = disc + tokens::STAR_BADGE_RING * 2.0;
+    let inset = tokens::STAR_BADGE_OVERHANG + tokens::STAR_BADGE_RING;
     div()
         .id("roster-star-badge")
         .test_support()
         .role(Role::Image)
         .aria_label("Default Bot")
         .absolute()
-        .bottom(px(-1.0))
-        .right(px(-1.0))
-        .w(px(size))
-        .h(px(size))
+        .bottom(px(-inset))
+        .right(px(-inset))
+        .w(px(outer))
+        .h(px(outer))
         .rounded_full()
-        .bg(rgb(palette.bg_sidebar))
+        .border(px(tokens::STAR_BADGE_RING))
+        .border_color(rgb(palette.bg_sidebar))
+        .bg(rgb(palette.warn_primary))
         .flex()
         .items_center()
         .justify_center()
-        .child(icon(Icon::Star, glyph, glyph, rgb(palette.warn_primary)))
+        .child(icon(Icon::Star, glyph, glyph, rgb(palette.text_on_primary)))
 }
 
 fn attention_color(attention: Attention, palette: Palette) -> Option<u32> {
@@ -2374,26 +2312,4 @@ fn attention_color(attention: Attention, palette: Palette) -> Option<u32> {
         Attention::Unread => Some(palette.accent_primary),
         Attention::NeedsAnswer => Some(palette.warn_primary),
     }
-}
-
-fn format_timestamp(local: i64, local_now: i64) -> String {
-    let day = local.div_euclid(SECONDS_PER_DAY);
-    let now_day = local_now.div_euclid(SECONDS_PER_DAY);
-    let delta_days = now_day - day;
-    if delta_days == 0 {
-        let sec = local.rem_euclid(SECONDS_PER_DAY);
-        let hour24 = sec / SECONDS_PER_HOUR;
-        let minute = (sec % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE;
-        let suffix = if hour24 >= HOURS_HALF_DAY { "PM" } else { "AM" };
-        let hour12 = match hour24 % HOURS_HALF_DAY {
-            0 => HOURS_HALF_DAY,
-            h => h,
-        };
-        return format!("{hour12}:{minute:02} {suffix}");
-    }
-    if delta_days == 1 {
-        return "Yesterday".to_owned();
-    }
-    let idx = day.rem_euclid(DAYS_IN_WEEK) as usize;
-    WEEKDAYS[idx].to_owned()
 }
