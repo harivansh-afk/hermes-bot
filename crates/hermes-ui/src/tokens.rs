@@ -769,3 +769,49 @@ pub fn bubble_shadows(palette: Palette) -> Vec<BoxShadow> {
         inset: true,
     }]
 }
+
+pub const PALETTE_WIDTH: f32 = 560.0;
+pub const PALETTE_MAX_HEIGHT: f32 = 520.0;
+pub const PALETTE_TOP_INSET: f32 = 84.0;
+pub const PALETTE_HEADER_HEIGHT: f32 = 52.0;
+pub const PALETTE_HEADER_PAD_X: f32 = 16.0;
+pub const PALETTE_LIST_INSET: f32 = 8.0;
+pub const PALETTE_ROW_HEIGHT: f32 = 44.0;
+pub const PALETTE_ROW_INSET: f32 = 8.0;
+pub const PALETTE_ROW_GAP: f32 = 10.0;
+pub const PALETTE_LEADING_SLOT: f32 = 24.0;
+pub const PALETTE_ICON_SIZE: f32 = 14.0;
+pub const PALETTE_SEARCH_ICON_SIZE: f32 = 16.0;
+
+pub const SHORTCUTS_WIDTH: f32 = 580.0;
+pub const SHORTCUTS_MAX_HEIGHT: f32 = 520.0;
+pub const SHORTCUTS_PAD: f32 = 20.0;
+pub const SHORTCUTS_COL_GAP: f32 = 24.0;
+pub const SHORTCUTS_GROUP_GAP: f32 = 16.0;
+pub const SHORTCUTS_ROW_HEIGHT: f32 = 30.0;
+pub const SHORTCUTS_KEYCAP_PAD_X: f32 = 6.0;
+pub const SHORTCUTS_KEYCAP_PAD_Y: f32 = 2.0;
+pub const SHORTCUTS_SINGLE_COL_BREAKPOINT: f32 = 560.0;
+
+pub const SETTINGS_WIDTH: f32 = 720.0;
+pub const SETTINGS_HEIGHT: f32 = 540.0;
+pub const SETTINGS_MODAL_MARGIN_X: f32 = 16.0;
+pub const SETTINGS_MODAL_MARGIN_Y: f32 = 48.0;
+pub const SETTINGS_NAV_WIDTH: f32 = 196.0;
+pub const SETTINGS_NAV_COMPACT_WIDTH: f32 = 53.0;
+pub const SETTINGS_NAV_BREAKPOINT: f32 = 640.0;
+pub const SETTINGS_NAV_PAD: f32 = 12.0;
+pub const SETTINGS_NAV_ROW_HEIGHT: f32 = 36.0;
+pub const SETTINGS_NAV_ICON_SIZE: f32 = 16.0;
+pub const SETTINGS_CONTENT_PAD: f32 = 24.0;
+pub const SETTINGS_SECTION_GAP: f32 = 20.0;
+pub const SETTINGS_ROW_HEIGHT: f32 = 48.0;
+pub const SETTINGS_TOGGLE_WIDTH: f32 = 40.0;
+pub const SETTINGS_TOGGLE_HEIGHT: f32 = 24.0;
+pub const SETTINGS_TOGGLE_KNOB: f32 = 20.0;
+pub const SETTINGS_TOGGLE_PAD: f32 = 2.0;
+pub const SETTINGS_SEGMENT_HEIGHT: f32 = 28.0;
+pub const SETTINGS_SEGMENT_PAD_X: f32 = 10.0;
+
+pub const BANNER_RETRY_HEIGHT: f32 = 22.0;
+pub const BANNER_RETRY_PAD_X: f32 = 8.0;

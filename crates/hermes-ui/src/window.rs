@@ -10,7 +10,7 @@ use gpui_kit::{
     *,
 };
 use hermes_avatar::{Color, Identity, pose};
-use hermes_core::{Activity, BotSummary, Creation, Link, Plugin, Routine, Row};
+use hermes_core::{Activity, BotSummary, ChatSummary, Creation, Link, Plugin, Routine, Row};
 
 use crate::avatar::Avatar;
 use crate::composer::{Composer, InterruptHandler};
@@ -20,6 +20,16 @@ use crate::inspector::{DetailsPanel, inspector};
 use crate::motion::WindowPrefs;
 use crate::new_bot::{CreateBotHandler, NewBot};
 use crate::pages::{plugins_page, settings_page};
+use crate::palette::{CommandPalette, PaletteAction, PaletteChoice, PaletteSpec};
+use crate::settings::{
+    AccentMode, SettingsModal, SettingsModalSpec, SettingsTab, SettingsTabHandler,
+    SettingsViewProps, ThemeMode, UserPrefs, UserPrefsHandler,
+};
+use crate::shortcuts::{
+    CloseWindow, DismissOverlay, FocusSearch, NewBotAction, NewChatAction, NextBot, OpenPalette,
+    OpenSettings, OpenShortcuts, PreviousBot, SelectBot1, SelectBot2, SelectBot3, SelectBot4,
+    SelectBot5, SelectBot6, SelectBot7, SelectBot8, SelectBot9, ShortcutsSheet, ToggleDetails,
+};
 use crate::sidebar::{
     ClickHandler, FooterRow, SelectBotHandler, Sidebar, activity_to_avatar_state, sidebar,
 };
@@ -29,6 +39,7 @@ use crate::transcript::{AnswerHandler, Transcript};
 actions!(hermes_ui, [ToggleSidebar]);
 
 pub type PrefsHandler = Rc<dyn Fn(WindowPrefs, &mut Window, &mut App)>;
+pub type SelectChatHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 const EMPTY_SUBTITLE: &str = "Send a message to start chatting.";
 const SEARCH_PLACEHOLDER: &str = "Search";
@@ -96,6 +107,21 @@ pub struct BotWindow {
     on_plugins: Option<ClickHandler>,
     on_sign_out: Option<ClickHandler>,
     on_prefs: Option<PrefsHandler>,
+    system_appearance: Appearance,
+    user_prefs: UserPrefs,
+    chats: Vec<ChatSummary>,
+    selected_chat: Option<String>,
+    server_version: Option<String>,
+    settings_page_tab: SettingsTab,
+    palette: Option<Entity<CommandPalette>>,
+    shortcuts: Option<Entity<ShortcutsSheet>>,
+    settings_modal: Option<Entity<SettingsModal>>,
+    on_user_prefs: Option<UserPrefsHandler>,
+    on_new_chat: Option<ClickHandler>,
+    on_select_chat: Option<SelectChatHandler>,
+    on_toggle_details: Option<ClickHandler>,
+    on_edit_avatar: Option<ClickHandler>,
+    on_reconnect: Option<ClickHandler>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -148,7 +174,10 @@ impl BotWindow {
             }
         });
         let appearance_changed = cx.observe_window_appearance(window, |this, window, cx| {
-            this.set_appearance(window.appearance().into(), cx);
+            this.system_appearance = Appearance::from(window.appearance());
+            if this.user_prefs.theme == ThemeMode::System {
+                this.set_appearance(this.system_appearance, cx);
+            }
         });
         let bounds_changed = cx.observe_window_bounds(window, |_, _, cx| {
             cx.notify();
@@ -186,6 +215,21 @@ impl BotWindow {
             on_plugins: None,
             on_sign_out: None,
             on_prefs: None,
+            system_appearance: appearance,
+            user_prefs: UserPrefs::default(),
+            chats: Vec::new(),
+            selected_chat: None,
+            server_version: None,
+            settings_page_tab: SettingsTab::Connection,
+            palette: None,
+            shortcuts: None,
+            settings_modal: None,
+            on_user_prefs: None,
+            on_new_chat: None,
+            on_select_chat: None,
+            on_toggle_details: None,
+            on_edit_avatar: None,
+            on_reconnect: None,
             _subscriptions: [search_changed, appearance_changed, bounds_changed],
         }
     }
@@ -224,12 +268,389 @@ impl BotWindow {
         self.on_prefs = Some(handler);
     }
 
+    pub fn set_on_user_prefs_change(&mut self, handler: UserPrefsHandler) {
+        self.on_user_prefs = Some(handler);
+    }
+
+    pub fn set_on_new_chat(&mut self, handler: ClickHandler) {
+        self.on_new_chat = Some(handler);
+    }
+
+    pub fn set_on_select_chat(&mut self, handler: SelectChatHandler) {
+        self.on_select_chat = Some(handler);
+    }
+
+    pub fn set_on_toggle_details(&mut self, handler: ClickHandler) {
+        self.on_toggle_details = Some(handler);
+    }
+
+    pub fn set_on_edit_avatar(&mut self, handler: ClickHandler) {
+        self.on_edit_avatar = Some(handler);
+    }
+
+    pub fn set_on_reconnect(&mut self, handler: ClickHandler) {
+        self.on_reconnect = Some(handler);
+    }
+
+    pub fn user_prefs(&self) -> UserPrefs {
+        self.user_prefs
+    }
+
+    pub fn set_user_prefs(
+        &mut self,
+        prefs: UserPrefs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.user_prefs = prefs;
+        let platform_override = match prefs.theme {
+            ThemeMode::System => None,
+            ThemeMode::Light => Some(WindowAppearance::Light),
+            ThemeMode::Dark => Some(WindowAppearance::Dark),
+        };
+        cx.set_window_appearance(platform_override);
+        if prefs.theme == ThemeMode::System {
+            self.system_appearance = Appearance::from(window.appearance());
+        }
+        let resolved = prefs.theme.resolve(self.system_appearance);
+        self.set_appearance(resolved, cx);
+        self.sync_active_bot(cx);
+        self.sync_overlays(cx);
+        cx.notify();
+    }
+
+    pub fn set_chats(
+        &mut self,
+        chats: &[ChatSummary],
+        selected_chat: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chats == chats && self.selected_chat == selected_chat {
+            return;
+        }
+        self.chats = chats.to_vec();
+        self.selected_chat = selected_chat;
+        self.sync_overlays(cx);
+        cx.notify();
+    }
+
+    pub fn set_server_version(&mut self, version: Option<&str>, cx: &mut Context<Self>) {
+        if self.server_version.as_deref() == version {
+            return;
+        }
+        self.server_version = version.map(str::to_owned);
+        self.sync_overlays(cx);
+        cx.notify();
+    }
+
+    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+            return;
+        }
+        let entity = cx.entity();
+        let on_choose = Rc::new(
+            move |choice: PaletteChoice, window: &mut Window, cx: &mut App| {
+                entity.update(cx, |this, cx| this.run_palette_choice(choice, window, cx));
+            },
+        );
+        let on_close = Self::handler(cx, |this, window, cx| this.close_palette(window, cx));
+        let on_exited = Self::handler(cx, |this, window, cx| this.finish_close_palette(window, cx));
+        let spec = PaletteSpec {
+            bots: self.bots.clone(),
+            chats: self.chats.clone(),
+            theme_mode: self.user_prefs.theme,
+            appearance: self.appearance,
+            on_choose,
+            on_close,
+            on_exited,
+        };
+        self.palette = Some(cx.new(|cx| CommandPalette::new(spec, window, cx)));
+        cx.notify();
+    }
+
+    pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(palette) = &self.palette else {
+            return;
+        };
+        if cx.reduce_motion() {
+            self.finish_close_palette(window, cx);
+            return;
+        }
+        palette.update(cx, |palette, cx| palette.begin_close(cx));
+        cx.notify();
+    }
+
+    fn finish_close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.take().is_none() {
+            return;
+        }
+        self.restore_focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shortcuts.is_some() {
+            self.close_shortcuts(window, cx);
+            return;
+        }
+        let on_close = Self::handler(cx, |this, window, cx| this.close_shortcuts(window, cx));
+        let on_exited = Self::handler(cx, |this, window, cx| {
+            this.finish_close_shortcuts(window, cx)
+        });
+        let appearance = self.appearance;
+        self.shortcuts =
+            Some(cx.new(|cx| ShortcutsSheet::new(appearance, on_close, on_exited, window, cx)));
+        cx.notify();
+    }
+
+    pub fn close_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sheet) = &self.shortcuts else {
+            return;
+        };
+        if cx.reduce_motion() {
+            self.finish_close_shortcuts(window, cx);
+            return;
+        }
+        sheet.update(cx, |sheet, cx| sheet.begin_close(cx));
+        cx.notify();
+    }
+
+    fn finish_close_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shortcuts.take().is_none() {
+            return;
+        }
+        self.restore_focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn open_settings_modal(
+        &mut self,
+        tab: SettingsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(modal) = &self.settings_modal {
+            modal.update(cx, |modal, cx| modal.set_tab(tab, cx));
+            cx.notify();
+            return;
+        }
+        let entity = cx.entity();
+        let on_prefs: UserPrefsHandler = Rc::new(move |prefs, window, cx| {
+            entity.update(cx, |this, cx| this.apply_user_prefs(prefs, window, cx));
+        });
+        let on_close = Self::handler(cx, |this, window, cx| this.close_settings_modal(window, cx));
+        let on_exited = Self::handler(cx, |this, window, cx| {
+            this.finish_close_settings_modal(window, cx)
+        });
+        let spec = SettingsModalSpec {
+            tab,
+            prefs: self.user_prefs,
+            server: self.server.clone(),
+            link: self.link,
+            server_version: self.server_version.clone(),
+            appearance: self.appearance,
+            on_prefs,
+            on_reconnect: self.on_reconnect.clone(),
+            on_sign_out: self.on_sign_out.clone(),
+            on_close,
+            on_exited,
+        };
+        self.settings_modal = Some(cx.new(|cx| SettingsModal::new(spec, window, cx)));
+        cx.notify();
+    }
+
+    pub fn close_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(modal) = &self.settings_modal else {
+            return;
+        };
+        if cx.reduce_motion() {
+            self.finish_close_settings_modal(window, cx);
+            return;
+        }
+        modal.update(cx, |modal, cx| modal.begin_close(cx));
+        cx.notify();
+    }
+
+    fn finish_close_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_modal.take().is_none() {
+            return;
+        }
+        self.restore_focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handler) = self.on_new_chat.clone() {
+            handler(window, cx);
+        }
+    }
+
+    pub fn edit_avatar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handler) = self.on_edit_avatar.clone() {
+            handler(window, cx);
+        }
+    }
+
+    pub fn toggle_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_inspector(window, cx);
+        if let Some(handler) = self.on_toggle_details.clone() {
+            handler(window, cx);
+        }
+    }
+
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prefs.sidebar_compact {
+            self.prefs.sidebar_compact = false;
+            self.emit_prefs(window, cx);
+        }
+        let handle = self.search.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    pub fn select_bot_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let ordered = ordered_visible_profiles(&self.bots);
+        if let Some(profile) = ordered.get(index).cloned() {
+            self.select(&profile, window, cx);
+        }
+    }
+
+    pub fn step_bot(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let ordered = ordered_visible_profiles(&self.bots);
+        if ordered.is_empty() {
+            return;
+        }
+        let current = self
+            .selected
+            .as_deref()
+            .and_then(|sel| ordered.iter().position(|p| p == sel))
+            .unwrap_or(0) as isize;
+        let next = (current + delta).rem_euclid(ordered.len() as isize) as usize;
+        self.select(&ordered[next], window, cx);
+    }
+
+    pub fn select_bot_and_chat(
+        &mut self,
+        profile: &str,
+        session_id: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select(profile, window, cx);
+        if let Some(chat_id) = session_id
+            && let Some(handler) = self.on_select_chat.clone()
+        {
+            handler(chat_id, window, cx);
+        }
+    }
+
+    pub fn dismiss_top_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+        } else if self.shortcuts.is_some() {
+            self.close_shortcuts(window, cx);
+        } else if self.settings_modal.is_some() {
+            self.close_settings_modal(window, cx);
+        } else if self.new_bot.is_some() {
+            self.close_new_bot(window, cx);
+        } else if self.inspector_open {
+            self.close_inspector(cx);
+        }
+    }
+
+    pub fn switch_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.user_prefs.theme.toggle_from(self.appearance);
+        self.apply_user_prefs(
+            UserPrefs {
+                theme: next,
+                ..self.user_prefs
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn apply_user_prefs(&mut self, prefs: UserPrefs, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_user_prefs(prefs, window, cx);
+        if let Some(handler) = self.on_user_prefs.clone() {
+            handler(prefs, window, cx);
+        }
+    }
+
+    fn run_palette_choice(
+        &mut self,
+        choice: PaletteChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_palette(window, cx);
+        match choice {
+            PaletteChoice::Bot(profile) => self.select(&profile, window, cx),
+            PaletteChoice::Chat(chat_id) => {
+                self.pane = Pane::Chat;
+                if let Some(handler) = self.on_select_chat.clone() {
+                    handler(&chat_id, window, cx);
+                }
+            }
+            PaletteChoice::Action(action) => self.run_palette_action(action, window, cx),
+        }
+    }
+
+    fn run_palette_action(
+        &mut self,
+        action: PaletteAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            PaletteAction::NewBot => self.new_bot(window, cx),
+            PaletteAction::NewChat => self.new_chat(window, cx),
+            PaletteAction::ToggleSidebar => self.toggle_sidebar(window, cx),
+            PaletteAction::ToggleDetails => self.toggle_details(window, cx),
+            PaletteAction::Settings => self.open_settings_modal(SettingsTab::General, window, cx),
+            PaletteAction::Shortcuts => self.open_shortcuts(window, cx),
+            PaletteAction::SwitchTheme => self.switch_theme(window, cx),
+            PaletteAction::SignOut => {
+                if let Some(handler) = self.on_sign_out.clone() {
+                    handler(window, cx);
+                }
+            }
+        }
+    }
+
+    fn sync_overlays(&mut self, cx: &mut Context<Self>) {
+        if let Some(modal) = &self.settings_modal {
+            let prefs = self.user_prefs;
+            let link = self.link;
+            let version = self.server_version.clone();
+            modal.update(cx, |modal, cx| {
+                modal.sync(prefs, link, version.as_deref(), cx);
+            });
+        }
+        if let Some(palette) = &self.palette {
+            let bots = self.bots.clone();
+            let chats = self.chats.clone();
+            let theme_mode = self.user_prefs.theme;
+            palette.update(cx, |palette, cx| {
+                palette.set_data(bots, chats, theme_mode, cx);
+            });
+        }
+    }
+
+    fn restore_focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus_handle, cx);
+    }
+
     pub fn prefs(&self) -> WindowPrefs {
         self.prefs
     }
 
     pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prefs.sidebar_compact = !self.prefs.sidebar_compact;
+        if self.prefs.sidebar_compact && self.search.read(cx).focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus_handle, cx);
+        }
         self.emit_prefs(window, cx);
         cx.notify();
     }
@@ -237,6 +658,7 @@ impl BotWindow {
     pub fn set_bots(&mut self, bots: &[BotSummary], cx: &mut Context<Self>) {
         self.bots = bots.to_vec();
         self.sync_active_bot(cx);
+        self.sync_overlays(cx);
         cx.notify();
     }
 
@@ -276,6 +698,7 @@ impl BotWindow {
         if link == Link::Online {
             self.refresh_details(window, cx);
         }
+        self.sync_overlays(cx);
         cx.notify();
     }
 
@@ -336,6 +759,7 @@ impl BotWindow {
     }
 
     pub fn show_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_page_tab = SettingsTab::Connection;
         self.pane = Pane::Settings;
         cx.notify();
     }
@@ -374,6 +798,15 @@ impl BotWindow {
         if let Some(dialog) = &self.new_bot {
             dialog.update(cx, |dialog, cx| dialog.set_appearance(appearance, cx));
         }
+        if let Some(palette) = &self.palette {
+            palette.update(cx, |palette, cx| palette.set_appearance(appearance, cx));
+        }
+        if let Some(sheet) = &self.shortcuts {
+            sheet.update(cx, |sheet, cx| sheet.set_appearance(appearance, cx));
+        }
+        if let Some(modal) = &self.settings_modal {
+            modal.update(cx, |modal, cx| modal.set_appearance(appearance, cx));
+        }
         cx.notify();
     }
 
@@ -392,7 +825,10 @@ impl BotWindow {
 
     fn sync_active_bot(&mut self, cx: &mut Context<Self>) {
         let activity = active_activity(&self.bots, self.selected.as_deref());
-        let color = active_bot_color(&self.bots, self.selected.as_deref());
+        let color = match self.user_prefs.accent {
+            AccentMode::Bot => active_bot_color(&self.bots, self.selected.as_deref()),
+            AccentMode::Fixed => Color::Black,
+        };
         let model = active_bot_model(&self.bots, self.selected.as_deref());
         let running = activity != Activity::Idle;
         self.composer.update(cx, |composer, cx| {
@@ -654,7 +1090,10 @@ impl BotWindow {
             .h_full()
             .flex()
             .flex_col()
-            .when_some(link_banner(self.link, palette), |d, banner| d.child(banner))
+            .when_some(
+                link_banner(self.link, palette, self.on_reconnect.clone()),
+                |d, banner| d.child(banner),
+            )
             .child(body)
             .when(active_bot.is_some(), |d| d.child(self.composer.clone()))
             .child(header);
@@ -674,17 +1113,51 @@ impl BotWindow {
             .into_any_element()
     }
 
-    fn page(&self, palette: Palette) -> AnyElement {
+    fn page(
+        &self,
+        pane_width: f32,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (name, body) = match self.pane {
             Pane::Plugins => (
                 "Plugins",
                 plugins_page(self.plugins.as_deref(), self.link, palette).into_any_element(),
             ),
-            Pane::Chat | Pane::Settings => (
-                "Settings",
-                settings_page(&self.server, self.link, palette, self.on_sign_out.clone())
-                    .into_any_element(),
-            ),
+            Pane::Chat | Pane::Settings => {
+                let entity = cx.entity();
+                let on_tab: SettingsTabHandler = Rc::new(move |tab, _, cx| {
+                    entity.update(cx, |this, cx| {
+                        this.settings_page_tab = tab;
+                        cx.notify();
+                    });
+                });
+                let prefs_entity = cx.entity();
+                let on_prefs: UserPrefsHandler = Rc::new(move |prefs, window, cx| {
+                    prefs_entity.update(cx, |this, cx| this.apply_user_prefs(prefs, window, cx));
+                });
+                let body = settings_page(
+                    SettingsViewProps {
+                        tab: self.settings_page_tab,
+                        prefs: self.user_prefs,
+                        server: &self.server,
+                        link: self.link,
+                        server_version: self.server_version.as_deref(),
+                        appearance: self.appearance,
+                        compact_nav: pane_width < tokens::SETTINGS_NAV_BREAKPOINT,
+                        on_tab,
+                        on_prefs,
+                        on_reconnect: self.on_reconnect.clone(),
+                        on_sign_out: self.on_sign_out.clone(),
+                        on_close: None,
+                    },
+                    window,
+                    cx,
+                )
+                .into_any_element();
+                ("Settings", body)
+            }
         };
         div()
             .id("page")
@@ -768,7 +1241,12 @@ impl Render for BotWindow {
                 window,
                 cx,
             ),
-            Pane::Plugins | Pane::Settings => self.page(palette),
+            Pane::Plugins | Pane::Settings => self.page(
+                (window_width - animated_sidebar_w).max(0.0),
+                palette,
+                window,
+                cx,
+            ),
         };
 
         div()
@@ -778,6 +1256,66 @@ impl Render for BotWindow {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.toggle_sidebar(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| {
+                this.open_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewBotAction, window, cx| {
+                this.new_bot(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewChatAction, window, cx| {
+                this.new_chat(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDetails, window, cx| {
+                this.toggle_details(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings_modal(SettingsTab::General, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenShortcuts, window, cx| {
+                this.open_shortcuts(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                this.focus_search(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousBot, window, cx| {
+                this.step_bot(-1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextBot, window, cx| {
+                this.step_bot(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectBot1, window, cx| {
+                this.select_bot_index(0, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectBot2, window, cx| {
+                this.select_bot_index(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectBot3, window, cx| {
+                this.select_bot_index(2, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectBot4, window, cx| {
+                this.select_bot_index(3, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectBot5, window, cx| {
+                this.select_bot_index(4, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectBot6, window, cx| {
+                this.select_bot_index(5, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectBot7, window, cx| {
+                this.select_bot_index(6, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectBot8, window, cx| {
+                this.select_bot_index(7, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectBot9, window, cx| {
+                this.select_bot_index(8, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+                this.dismiss_top_overlay(window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &CloseWindow, window, _| {
+                window.remove_window();
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if event.pressed_button == Some(MouseButton::Left) {
@@ -797,6 +1335,9 @@ impl Render for BotWindow {
             .child(side)
             .child(main)
             .children(self.new_bot.clone())
+            .children(self.settings_modal.clone())
+            .children(self.shortcuts.clone())
+            .children(self.palette.clone())
     }
 }
 
@@ -806,7 +1347,19 @@ fn bind_keys_once(cx: &mut App) {
         return;
     }
     bound.0 = true;
-    cx.bind_keys([KeyBinding::new("cmd-b", ToggleSidebar, Some("BotWindow"))]);
+    cx.bind_keys(crate::shortcuts::key_bindings());
+}
+
+fn ordered_visible_profiles(bots: &[BotSummary]) -> Vec<String> {
+    let visible = bots.iter().filter(|bot| !bot.hidden);
+    let pinned = visible
+        .clone()
+        .filter(|bot| bot.pinned)
+        .map(|bot| bot.profile.clone());
+    let unpinned = visible
+        .filter(|bot| !bot.pinned)
+        .map(|bot| bot.profile.clone());
+    pinned.chain(unpinned).collect()
 }
 
 fn can_dock_details(window_width: f32, sidebar_width: f32) -> bool {
@@ -834,7 +1387,9 @@ fn active_activity(bots: &[BotSummary], selected: Option<&str>) -> Activity {
 fn active_bot_color(bots: &[BotSummary], selected: Option<&str>) -> Color {
     selected
         .and_then(|profile| bots.iter().find(|bot| bot.profile == profile))
-        .map_or(Color::Blue, |bot| Identity::from_name(&bot.profile).color)
+        .map_or(Color::Blue, |bot| {
+            Color::parse(&bot.look_color).unwrap_or_else(|| Identity::from_name(&bot.profile).color)
+        })
 }
 
 fn active_bot_model(bots: &[BotSummary], selected: Option<&str>) -> String {
@@ -952,23 +1507,30 @@ fn no_bot(link: Link, server: &str, palette: Palette) -> impl IntoElement {
         )
 }
 
-fn link_banner(link: Link, palette: Palette) -> Option<impl IntoElement> {
-    let (bg, fg, label) = match link {
+fn link_banner(
+    link: Link,
+    palette: Palette,
+    on_reconnect: Option<ClickHandler>,
+) -> Option<impl IntoElement> {
+    let (bg, fg, label, can_retry) = match link {
         Link::Online => return None,
         Link::Connecting => (
             palette.warn_secondary,
             palette.warn_text,
             "Connecting to Hermes...".to_owned(),
+            true,
         ),
         Link::Offline => (
             palette.danger_secondary,
             palette.danger_text,
             "Offline. Showing saved messages.".to_owned(),
+            true,
         ),
         Link::Refused => (
             palette.danger_secondary,
             palette.danger_text,
             format!("Sign-in needed. {REFUSED_ADVICE}"),
+            false,
         ),
     };
 
@@ -1002,11 +1564,42 @@ fn link_banner(link: Link, palette: Palette) -> Option<impl IntoElement> {
                 div()
                     .id("link-banner-label")
                     .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(tokens::FONT_SIZE_XS))
                     .line_height(px(tokens::LINE_HEIGHT_XS))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(fg))
                     .child(label),
-            ),
+            )
+            .when(can_retry, |d| {
+                d.child(
+                    div()
+                        .id("link-banner-retry")
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label("Retry")
+                        .flex_shrink_0()
+                        .h(px(tokens::BANNER_RETRY_HEIGHT))
+                        .px(px(tokens::BANNER_RETRY_PAD_X))
+                        .rounded_full()
+                        .bg(rgba(palette.bg_secondary))
+                        .hover(|s| s.bg(rgba(palette.bg_secondary_hover)))
+                        .border(px(tokens::BORDER_HAIRLINE))
+                        .border_color(rgba(palette.border_secondary))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .text_size(px(tokens::FONT_SIZE_XS))
+                        .line_height(px(tokens::LINE_HEIGHT_XS))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(fg))
+                        .when_some(on_reconnect, |d, handler| {
+                            d.on_click(move |_, window, cx| handler(window, cx))
+                        })
+                        .child("Retry"),
+                )
+            }),
     )
 }

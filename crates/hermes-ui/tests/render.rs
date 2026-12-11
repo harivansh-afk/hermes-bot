@@ -11,10 +11,13 @@ use gpui_kit::{
     *,
 };
 use hermes_avatar::{Color, Identity, Shape, State, pose, still};
-use hermes_core::{Activity, Attention, BotSummary, Creation, Link, Plugin, Routine, Row, Session};
+use hermes_core::{
+    Activity, Attention, BotSummary, ChatSummary, Creation, Link, Plugin, Routine, Row, Session,
+};
 use hermes_proto::{Envelope, Event, Inbound, Json, MessageComplete, MessageDelta, decode};
 use hermes_ui::{
-    Appearance, Avatar, BotWindow, ConnectView, Shell, WindowPrefs, WindowState, tokens,
+    AccentMode, Appearance, Avatar, BotWindow, ConnectView, PaletteAction, SendKey, Shell,
+    ThemeMode, WindowPrefs, WindowState, shortcuts::SHORTCUTS, tokens,
 };
 
 const BG_HEX: u32 = 0xf9f8f7;
@@ -2416,4 +2419,562 @@ fn main() {
     assert_bubbles_and_banners_fit_at_all_widths(&mut cx);
     assert_connect_view(&mut cx);
     assert_dialog_details_and_pages(&mut cx);
+    assert_command_palette(&mut cx);
+    assert_shortcuts_sheet_and_bindings(&mut cx);
+    assert_settings_modal_tabs_and_theme(&mut cx);
+    assert_banner_retry_and_edit_actions(&mut cx);
+}
+
+fn sample_chats() -> Vec<ChatSummary> {
+    vec![
+        ChatSummary {
+            id: "chat-main".to_owned(),
+            title: "Bot Chat".to_owned(),
+            preview: "Main conversation".to_owned(),
+            last_active_unix: Some(NOW_UNIX - 30),
+            pinned: false,
+            unread: false,
+            running: false,
+            is_bot_chat: true,
+            model: "fake-model".to_owned(),
+        },
+        ChatSummary {
+            id: "chat-release".to_owned(),
+            title: "Release plan".to_owned(),
+            preview: "Checklist ready".to_owned(),
+            last_active_unix: Some(NOW_UNIX - 120),
+            pinned: true,
+            unread: false,
+            running: false,
+            is_bot_chat: false,
+            model: "fake-model".to_owned(),
+        },
+    ]
+}
+
+fn assert_command_palette(cx: &mut HeadlessAppContext) {
+    let selected = Rc::new(RefCell::new(Vec::<String>::new()));
+    let selected_chat = Rc::new(RefCell::new(Vec::<String>::new()));
+    let selected_ref = selected.clone();
+    let chat_ref = selected_chat.clone();
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                let mut view = BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows: Vec::new(),
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+                view.set_chats(&sample_chats(), Some("chat-main".to_owned()), cx);
+                view.set_on_select(Rc::new(move |profile, _, _| {
+                    selected_ref.borrow_mut().push(profile.to_owned());
+                }));
+                view.set_on_select_chat(Rc::new(move |chat_id, _, _| {
+                    chat_ref.borrow_mut().push(chat_id.to_owned());
+                }));
+                view
+            })
+        },
+    );
+
+    drive(cx, handle, |window, cx| window.press("cmd-k", cx));
+    let start_w: f32 = cx
+        .update_window(handle, |_, window, _| {
+            window.find("palette-card").bounds().size.width.into()
+        })
+        .unwrap();
+    assert!(
+        (start_w - tokens::PALETTE_WIDTH * tokens::DIALOG_CLOSED_SCALE).abs() <= 1.0,
+        "palette should start at 0.97 scale, got {start_w}"
+    );
+    advance(cx, handle, 220);
+    drive(cx, handle, |window, _| {
+        let card = window.find("palette-card").bounds();
+        assert_eq!(card.size.width, px(tokens::PALETTE_WIDTH));
+        assert_eq!(card.origin.y, px(tokens::PALETTE_TOP_INSET));
+        let header = window.find("palette-header").bounds();
+        assert_eq!(header.size.height, px(tokens::PALETTE_HEADER_HEIGHT));
+        assert!(window.try_find("palette-group-bots").is_some());
+        assert!(window.try_find("palette-group-chats").is_some());
+        assert!(window.try_find("palette-group-actions").is_some());
+        let first_bot = window.find("palette-item-bot-kenny");
+        assert_eq!(
+            first_bot.bounds().size.height,
+            px(tokens::PALETTE_ROW_HEIGHT)
+        );
+        assert_eq!(first_bot.selected(), Some(true));
+        for action in PaletteAction::ALL {
+            let id = format!("palette-item-action-{}", action.slug());
+            assert!(
+                window.try_find(SharedString::from(id.clone())).is_some(),
+                "missing palette action {id}"
+            );
+        }
+    });
+    save(cx, handle, &view, BotWindow::set_appearance, "palette");
+
+    drive(cx, handle, |window, cx| window.input("rel", cx));
+    drive(cx, handle, |window, cx| {
+        assert_eq!(
+            window.find("palette-item-chat-chat-release").selected(),
+            Some(true)
+        );
+        window.press("enter", cx);
+    });
+    advance(cx, handle, 80);
+    let mid_exit_w: f32 = cx
+        .update_window(handle, |_, window, _| {
+            window.find("palette-card").bounds().size.width.into()
+        })
+        .unwrap();
+    assert!(
+        mid_exit_w < tokens::PALETTE_WIDTH,
+        "palette should scale down during 160ms exit, got {mid_exit_w}"
+    );
+    advance(cx, handle, 120);
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("palette").is_none());
+    });
+    assert_eq!(selected_chat.borrow().as_slice(), ["chat-release"]);
+
+    drive(cx, handle, |window, cx| window.press("cmd-k", cx));
+    advance(cx, handle, 220);
+    drive(cx, handle, |window, cx| {
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("up", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find("palette-item-bot-ada").selected(), Some(true));
+        window.press("enter", cx);
+    });
+    advance(cx, handle, 200);
+    assert_eq!(selected.borrow().as_slice(), ["ada"]);
+
+    drive(cx, handle, |window, cx| window.press("cmd-k", cx));
+    advance(cx, handle, 220);
+    drive(cx, handle, |window, cx| window.press("escape", cx));
+    advance(cx, handle, 200);
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("palette").is_none());
+    });
+
+    drive(cx, handle, |window, cx| window.press("cmd-k", cx));
+    advance(cx, handle, 220);
+    drive(cx, handle, |window, cx| {
+        window.dispatch_event(
+            MouseDownEvent {
+                position: point(px(12.0), px(12.0)),
+                button: MouseButton::Left,
+                click_count: 1,
+                modifiers: Modifiers::none(),
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
+    advance(cx, handle, 200);
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("palette").is_none());
+    });
+}
+
+fn assert_shortcuts_sheet_and_bindings(cx: &mut HeadlessAppContext) {
+    let new_chat_hits = Rc::new(RefCell::new(0usize));
+    let new_chat_ref = new_chat_hits.clone();
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                let mut view = BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows: Vec::new(),
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+                view.set_on_create(Rc::new(|_, _, _, _| {}));
+                view.set_on_new_chat(Rc::new(move |_, _| {
+                    *new_chat_ref.borrow_mut() += 1;
+                }));
+                view
+            })
+        },
+    );
+
+    drive(cx, handle, |window, cx| window.press("cmd-/", cx));
+    advance(cx, handle, 220);
+    drive(cx, handle, |window, _| {
+        let card = window.find("shortcuts-card").bounds();
+        assert_eq!(card.size.width, px(tokens::SHORTCUTS_WIDTH));
+        let left = window.find("shortcuts-group-essentials").bounds();
+        let right = window.find("shortcuts-group-navigation").bounds();
+        assert!(right.left() > left.right());
+        for row in SHORTCUTS {
+            let id = format!("shortcuts-row-{}", row.id.slug());
+            assert!(
+                window.try_find(SharedString::from(id.clone())).is_some(),
+                "missing shortcut sheet row {id}"
+            );
+        }
+    });
+    save(cx, handle, &view, BotWindow::set_appearance, "shortcuts");
+    drive(cx, handle, |window, cx| window.press("escape", cx));
+    advance(cx, handle, 200);
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("shortcuts-sheet").is_none());
+    });
+
+    drive(cx, handle, |window, cx| window.press("cmd-2", cx));
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("roster-row-ada").selected(), Some(true));
+    });
+    drive(cx, handle, |window, cx| {
+        window.click("composer-input", cx);
+        window.press("cmd-]", cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("roster-row-tyler").selected(), Some(true));
+    });
+    drive(cx, handle, |window, cx| window.press("cmd-[", cx));
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("roster-row-ada").selected(), Some(true));
+    });
+
+    drive(cx, handle, |window, cx| window.press("cmd-t", cx));
+    assert_eq!(*new_chat_hits.borrow(), 1);
+
+    drive(cx, handle, |window, cx| {
+        window.click("composer-input", cx);
+        window.press("cmd-f", cx);
+        window.input("tyler", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("roster-row-ada").is_none());
+        assert!(window.try_find("roster-row-tyler").is_some());
+        window.press("escape", cx);
+    });
+
+    drive(cx, handle, |window, cx| window.press("cmd-b", cx));
+    advance(cx, handle, 240);
+    drive(cx, handle, |window, _| {
+        assert_eq!(
+            window.find("sidebar").bounds().size.width,
+            px(tokens::SIDEBAR_RAIL_WIDTH)
+        );
+    });
+    drive(cx, handle, |window, cx| window.press("cmd-b", cx));
+    advance(cx, handle, 240);
+
+    drive(cx, handle, |window, cx| window.press("cmd-i", cx));
+    advance(cx, handle, 320);
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("inspector").is_some());
+    });
+    drive(cx, handle, |window, cx| window.press("cmd-i", cx));
+    advance(cx, handle, 320);
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("inspector").is_none());
+    });
+
+    drive(cx, handle, |window, cx| window.press("cmd-n", cx));
+    advance(cx, handle, 220);
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("new-bot").is_some());
+    });
+    drive(cx, handle, |window, cx| window.press("escape", cx));
+    advance(cx, handle, 200);
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("new-bot").is_none());
+    });
+
+    cx.update_window(handle, |_, window, cx| window.press("cmd-w", cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.update(|cx| cx.windows().contains(&handle)));
+}
+
+fn assert_settings_modal_tabs_and_theme(cx: &mut HeadlessAppContext) {
+    let reconnected = Rc::new(RefCell::new(0usize));
+    let signed_out = Rc::new(RefCell::new(0usize));
+    let recon_ref = reconnected.clone();
+    let sign_ref = signed_out.clone();
+    let rows = vec![
+        serde_json::from_value::<Row>(serde_json::json!({
+            "id": 1,
+            "body": {"User": {"submission_id": "s1", "text": "Accent check"}}
+        }))
+        .unwrap(),
+    ];
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                let mut view = BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows,
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+                view.set_server_version(Some("1.0.0"), cx);
+                view.set_on_reconnect(Rc::new(move |_, _| {
+                    *recon_ref.borrow_mut() += 1;
+                }));
+                view.set_on_sign_out(Rc::new(move |_, _| {
+                    *sign_ref.borrow_mut() += 1;
+                }));
+                view
+            })
+        },
+    );
+
+    drive(cx, handle, |window, cx| window.press("cmd-,", cx));
+    advance(cx, handle, 220);
+    drive(cx, handle, |window, _| {
+        let card = window.find("settings-card").bounds();
+        assert_eq!(
+            card.size,
+            size(px(tokens::SETTINGS_WIDTH), px(tokens::SETTINGS_HEIGHT))
+        );
+        let nav = window.find("settings-nav").bounds();
+        assert_eq!(nav.size.width, px(tokens::SETTINGS_NAV_WIDTH));
+        assert!(window.try_find("settings-panel-general").is_some());
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "settings-general",
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.click("settings-theme-dark", cx);
+        window.click("settings-accent-fixed", cx);
+        window.click("settings-send-cmd-enter", cx);
+    });
+    cx.update(|cx| {
+        let prefs = view.read(cx).user_prefs();
+        assert_eq!(prefs.theme, ThemeMode::Dark);
+        assert_eq!(prefs.accent, AccentMode::Fixed);
+        assert_eq!(prefs.send_key, SendKey::CmdEnter);
+    });
+    let dark_sample = cx
+        .update_window(handle, |_, window, _| {
+            let content = window.find("settings-content").bounds();
+            point(content.origin.x + px(8.0), content.bottom() - px(8.0))
+        })
+        .unwrap();
+    assert_rgb_close(
+        sample_pixel(cx, handle, dark_sample),
+        hex_rgb(tokens::DARK.bg_pane),
+        "settings dark surface",
+    );
+    drive(cx, handle, |window, cx| {
+        window.click("settings-theme-light", cx);
+    });
+    assert_rgb_close(
+        sample_pixel(cx, handle, dark_sample),
+        hex_rgb(tokens::LIGHT.bg_pane),
+        "settings light surface",
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.click("settings-tab-notifications", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("settings-panel-notifications").is_some());
+        window.click("settings-notif-sound-toggle", cx);
+    });
+    cx.update(|cx| {
+        assert!(!view.read(cx).user_prefs().notification_sound);
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "settings-notifications",
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.click("settings-tab-connection", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("settings-panel-connection").is_some());
+        assert_eq!(
+            window.find("settings-server").label(),
+            Some("hermes.example.com")
+        );
+        assert_eq!(window.find("settings-status").label(), Some("Connected"));
+        window.click("settings-reconnect", cx);
+        window.click("settings-sign-out", cx);
+    });
+    assert_eq!(*reconnected.borrow(), 1);
+    assert_eq!(*signed_out.borrow(), 1);
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "settings-connection",
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.click("settings-tab-about", cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("settings-panel-about").is_some());
+        assert_eq!(
+            window.find("settings-app-version").label(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            window.find("settings-server-version").label(),
+            Some("1.0.0")
+        );
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "settings-about",
+    );
+
+    resize_window(cx, handle, 512.0, 520.0);
+    drive(cx, handle, |window, _| {
+        let nav = window.find("settings-nav").bounds();
+        assert_eq!(nav.size.width, px(tokens::SETTINGS_NAV_COMPACT_WIDTH));
+        let card = window.find("settings-card").bounds();
+        assert!(card.right() <= px(512.0));
+    });
+}
+
+fn assert_banner_retry_and_edit_actions(cx: &mut HeadlessAppContext) {
+    let retries = Rc::new(RefCell::new(0usize));
+    let retries_ref = retries.clone();
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                let mut view = BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows: Vec::new(),
+                        link: Link::Offline,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+                view.set_on_reconnect(Rc::new(move |_, _| {
+                    *retries_ref.borrow_mut() += 1;
+                }));
+                view
+            })
+        },
+    );
+
+    for width in [1040.0, 760.0, 512.0] {
+        resize_window(cx, handle, width, tokens::WINDOW_HEIGHT);
+        advance(cx, handle, 240);
+        for link in [Link::Connecting, Link::Offline] {
+            drive(cx, handle, |window, cx| {
+                view.update(cx, |this, cx| this.set_link(link, window, cx));
+            });
+            drive(cx, handle, |window, _| {
+                let banner = window.find("link-banner").bounds();
+                let label = window.find("link-banner-label").bounds();
+                let retry = window.find("link-banner-retry").bounds();
+                assert_eq!(banner.size.height, px(tokens::BANNER_HEIGHT));
+                assert!(label.right() <= retry.left());
+                assert!(retry.right() < banner.right());
+            });
+        }
+        drive(cx, handle, |window, cx| {
+            view.update(cx, |this, cx| this.set_link(Link::Refused, window, cx));
+        });
+        drive(cx, handle, |window, _| {
+            assert!(window.try_find("link-banner-retry").is_none());
+        });
+    }
+
+    drive(cx, handle, |window, cx| {
+        view.update(cx, |this, cx| this.set_link(Link::Offline, window, cx));
+    });
+    drive(cx, handle, |window, cx| {
+        window.click("link-banner-retry", cx);
+    });
+    assert_eq!(*retries.borrow(), 1);
+
+    drive(cx, handle, |window, cx| {
+        use gpui_kit::base::input::{Copy, Paste, SelectAll};
+        window.click("composer-input", cx);
+        window.input("hello", cx);
+        window.dispatch_action(Box::new(SelectAll), cx);
+        window.dispatch_action(Box::new(Copy), cx);
+        window.dispatch_action(Box::new(Paste), cx);
+        window.dispatch_action(Box::new(Paste), cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("composer-input").value(), Some("hellohello"));
+    });
+    drive(cx, handle, |window, cx| {
+        window.press("cmd-k", cx);
+    });
+    advance(cx, handle, 220);
+    drive(cx, handle, |window, cx| {
+        use gpui_kit::base::input::Paste;
+        window.dispatch_action(Box::new(Paste), cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("palette-input").value(), Some("hello"));
+    });
 }

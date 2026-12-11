@@ -1,7 +1,7 @@
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use hermes_core::{Link, Plugin};
 
-use crate::sidebar::ClickHandler;
+use crate::settings::{SettingsViewProps, settings_layout};
 use crate::tokens::{self, Palette};
 
 fn page_body(id: &'static str, content: impl IntoElement) -> impl IntoElement {
@@ -50,60 +50,18 @@ fn group_row(first: bool, palette: Palette) -> Div {
         })
 }
 
-fn value(id: &'static str, text: String, palette: Palette) -> impl IntoElement {
-    div()
-        .id(id)
-        .test_support()
-        .role(Role::Label)
-        .aria_label(text.clone())
-        .min_w_0()
-        .truncate()
-        .text_color(rgba(palette.text_secondary))
-        .child(text)
-}
-
 pub(crate) fn settings_page(
-    server: &str,
-    link: Link,
-    palette: Palette,
-    on_sign_out: Option<ClickHandler>,
+    props: SettingsViewProps<'_>,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement {
-    let status = match link {
-        Link::Online => "Connected",
-        Link::Connecting => "Connecting",
-        Link::Offline => "Offline",
-        Link::Refused => "Sign-in needed",
-    };
-    page_body(
-        "settings-page",
-        group(palette)
-            .child(group_row(true, palette).child("Server").child(value(
-                "settings-server",
-                server.to_owned(),
-                palette,
-            )))
-            .child(group_row(false, palette).child("Status").child(value(
-                "settings-status",
-                status.to_owned(),
-                palette,
-            )))
-            .when_some(on_sign_out, |d, sign_out| {
-                d.child(
-                    group_row(false, palette).child(
-                        div()
-                            .id("settings-sign-out")
-                            .test_support()
-                            .role(Role::Button)
-                            .aria_label("Sign out")
-                            .cursor_pointer()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(palette.danger_text))
-                            .on_click(move |_, window, cx| sign_out(window, cx))
-                            .child("Sign out"),
-                    ),
-                )
-            }),
-    )
+    div()
+        .id("settings-page")
+        .test_support()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(settings_layout(props, window, cx))
 }
 
 fn note(id: &'static str, text: &'static str, palette: Palette) -> impl IntoElement {

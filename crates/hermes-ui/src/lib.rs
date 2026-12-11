@@ -8,6 +8,9 @@ mod inspector;
 mod motion;
 mod new_bot;
 mod pages;
+mod palette;
+mod settings;
+pub mod shortcuts;
 mod sidebar;
 pub mod tokens;
 mod transcript;
@@ -21,10 +24,12 @@ pub use connect::{ConnectHandler, ConnectView};
 pub use icon::Assets;
 pub use motion::WindowPrefs;
 pub use new_bot::CreateBotHandler;
+pub use palette::{FuzzyMatch, PaletteAction, fuzzy_match};
+pub use settings::{AccentMode, SendKey, SettingsTab, ThemeMode, UserPrefs, UserPrefsHandler};
 pub use sidebar::{ClickHandler, SelectBotHandler};
 pub use tokens::{Appearance, Palette};
 pub use transcript::{AnswerHandler, Transcript};
-pub use window::{BotWindow, PrefsHandler, ToggleSidebar, WindowState};
+pub use window::{BotWindow, PrefsHandler, SelectChatHandler, ToggleSidebar, WindowState};
 
 pub struct Shell;
 
