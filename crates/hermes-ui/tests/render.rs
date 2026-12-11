@@ -11,10 +11,13 @@ use gpui_kit::{
     *,
 };
 use hermes_avatar::{Color, Identity, Shape, State, pose, still};
-use hermes_core::{Activity, Attention, BotSummary, Creation, Link, Plugin, Routine, Row, Session};
+use hermes_core::{
+    Activity, Attention, BotSummary, ChatSummary, Creation, Link, Plugin, Routine, Row, Session,
+};
 use hermes_proto::{Envelope, Event, Inbound, Json, MessageComplete, MessageDelta, decode};
 use hermes_ui::{
-    Appearance, Avatar, BotWindow, ConnectView, Shell, WindowPrefs, WindowState, tokens,
+    Appearance, Avatar, BotLook, BotWindow, ConnectView, MessageSearchHit, Shell, SidebarActions,
+    WindowPrefs, WindowState, tokens,
 };
 
 const BG_HEX: u32 = 0xf9f8f7;
@@ -2392,6 +2395,829 @@ fn assert_dialog_details_and_pages(cx: &mut HeadlessAppContext) {
     assert_pages(cx, handle, &view, &asked);
 }
 
+#[derive(Default)]
+struct SidebarLog {
+    selected_chats: Vec<(String, String)>,
+    created_chats: Vec<String>,
+    renamed_chats: Vec<(String, String, String)>,
+    pinned_chats: Vec<(String, String, bool)>,
+    unread_chats: Vec<(String, String, bool)>,
+    deleted_chats: Vec<(String, String)>,
+    pinned_bots: Vec<(String, Option<u64>)>,
+    unpinned_bots: Vec<String>,
+    moved_sections: Vec<(String, Option<String>, Option<String>)>,
+    hidden_bots: Vec<String>,
+    shown_bots: Vec<String>,
+    renamed_bots: Vec<(String, String)>,
+    unread_bots: Vec<(String, bool)>,
+    deleted_bots: Vec<String>,
+    saved_looks: Vec<(String, BotLook)>,
+    searched: Vec<String>,
+    created_with_look: Vec<(String, String, BotLook)>,
+}
+
+fn recording_sidebar_actions(log: &Rc<RefCell<SidebarLog>>) -> SidebarActions {
+    SidebarActions {
+        on_select_chat: Some(Rc::new({
+            let log = log.clone();
+            move |p, sid, _, _| {
+                log.borrow_mut()
+                    .selected_chats
+                    .push((p.to_owned(), sid.to_owned()));
+            }
+        })),
+        on_create_chat: Some(Rc::new({
+            let log = log.clone();
+            move |p, _, _| log.borrow_mut().created_chats.push(p.to_owned())
+        })),
+        on_rename_chat: Some(Rc::new({
+            let log = log.clone();
+            move |p, sid, t, _, _| {
+                log.borrow_mut()
+                    .renamed_chats
+                    .push((p.to_owned(), sid.to_owned(), t.to_owned()));
+            }
+        })),
+        on_pin_chat: Some(Rc::new({
+            let log = log.clone();
+            move |p, sid, pinned, _, _| {
+                log.borrow_mut()
+                    .pinned_chats
+                    .push((p.to_owned(), sid.to_owned(), pinned));
+            }
+        })),
+        on_mark_chat_unread: Some(Rc::new({
+            let log = log.clone();
+            move |p, sid, unread, _, _| {
+                log.borrow_mut()
+                    .unread_chats
+                    .push((p.to_owned(), sid.to_owned(), unread));
+            }
+        })),
+        on_delete_chat: Some(Rc::new({
+            let log = log.clone();
+            move |p, sid, _, _| {
+                log.borrow_mut()
+                    .deleted_chats
+                    .push((p.to_owned(), sid.to_owned()));
+            }
+        })),
+        on_pin_bot: Some(Rc::new({
+            let log = log.clone();
+            move |p, order, _, _| log.borrow_mut().pinned_bots.push((p.to_owned(), order))
+        })),
+        on_unpin_bot: Some(Rc::new({
+            let log = log.clone();
+            move |p, _, _| log.borrow_mut().unpinned_bots.push(p.to_owned())
+        })),
+        on_move_bot_section: Some(Rc::new({
+            let log = log.clone();
+            move |p, sid, sname, _, _| {
+                log.borrow_mut().moved_sections.push((
+                    p.to_owned(),
+                    sid.map(str::to_owned),
+                    sname.map(str::to_owned),
+                ));
+            }
+        })),
+        on_hide_bot: Some(Rc::new({
+            let log = log.clone();
+            move |p, _, _| log.borrow_mut().hidden_bots.push(p.to_owned())
+        })),
+        on_show_bot: Some(Rc::new({
+            let log = log.clone();
+            move |p, _, _| log.borrow_mut().shown_bots.push(p.to_owned())
+        })),
+        on_rename_bot: Some(Rc::new({
+            let log = log.clone();
+            move |p, name, _, _| {
+                log.borrow_mut()
+                    .renamed_bots
+                    .push((p.to_owned(), name.to_owned()));
+            }
+        })),
+        on_mark_bot_unread: Some(Rc::new({
+            let log = log.clone();
+            move |p, unread, _, _| log.borrow_mut().unread_bots.push((p.to_owned(), unread))
+        })),
+        on_delete_bot: Some(Rc::new({
+            let log = log.clone();
+            move |p, _, _| log.borrow_mut().deleted_bots.push(p.to_owned())
+        })),
+        on_save_look: Some(Rc::new({
+            let log = log.clone();
+            move |p, look, _, _| log.borrow_mut().saved_looks.push((p.to_owned(), look))
+        })),
+        on_message_search: Some(Rc::new({
+            let log = log.clone();
+            move |q, _, _| log.borrow_mut().searched.push(q.to_owned())
+        })),
+    }
+}
+
+fn sample_sidebar_v2_bots() -> Vec<BotSummary> {
+    vec![
+        BotSummary {
+            profile: "main".to_owned(),
+            name: "Main".to_owned(),
+            preview: "Ready to help".to_owned(),
+            last_active_unix: Some(NOW_UNIX - 30),
+            activity: Activity::Idle,
+            attention: Attention::None,
+            pinned: false,
+            pin_order: None,
+            section: None,
+            description: "Default assistant".to_owned(),
+            model: "fake-model".to_owned(),
+            is_default: true,
+            look_shape: "heart".to_owned(),
+            look_color: "cyan".to_owned(),
+            hidden: false,
+        },
+        BotSummary {
+            profile: "dev".to_owned(),
+            name: "Dev".to_owned(),
+            preview: "Shipped PR #12".to_owned(),
+            last_active_unix: Some(NOW_UNIX - 120),
+            activity: Activity::Idle,
+            attention: Attention::Unread,
+            pinned: false,
+            pin_order: None,
+            section: Some("Work".to_owned()),
+            description: "Coding helper".to_owned(),
+            model: "fake-model".to_owned(),
+            is_default: false,
+            look_shape: "star".to_owned(),
+            look_color: "violet".to_owned(),
+            hidden: false,
+        },
+        BotSummary {
+            profile: "ghost".to_owned(),
+            name: "Hidden Helper".to_owned(),
+            preview: "Quiet".to_owned(),
+            last_active_unix: Some(NOW_UNIX - 900),
+            activity: Activity::Idle,
+            attention: Attention::None,
+            pinned: false,
+            pin_order: None,
+            section: None,
+            description: String::new(),
+            model: "fake-model".to_owned(),
+            is_default: false,
+            look_shape: "cloud".to_owned(),
+            look_color: "blue".to_owned(),
+            hidden: true,
+        },
+    ]
+}
+
+fn sample_sidebar_v2_chats() -> Vec<ChatSummary> {
+    vec![
+        ChatSummary {
+            id: "sid-bot".to_owned(),
+            title: "Bot Chat".to_owned(),
+            preview: "Main thread".to_owned(),
+            last_active_unix: Some(NOW_UNIX - 30),
+            pinned: false,
+            unread: false,
+            running: false,
+            is_bot_chat: true,
+            model: "fake-model".to_owned(),
+            source: "cli".to_owned(),
+        },
+        ChatSummary {
+            id: "sid-run".to_owned(),
+            title: "Deploy check".to_owned(),
+            preview: "Checking...".to_owned(),
+            last_active_unix: Some(NOW_UNIX - 10),
+            pinned: true,
+            unread: false,
+            running: true,
+            is_bot_chat: false,
+            model: "fake-model".to_owned(),
+            source: "gui".to_owned(),
+        },
+        ChatSummary {
+            id: "sid-unread".to_owned(),
+            title: "Design review".to_owned(),
+            preview: "Looks good".to_owned(),
+            last_active_unix: Some(NOW_UNIX - 60),
+            pinned: false,
+            unread: true,
+            running: false,
+            is_bot_chat: false,
+            model: "fake-model".to_owned(),
+            source: "local".to_owned(),
+        },
+        ChatSummary {
+            id: "sid-cron".to_owned(),
+            title: "nightly cron".to_owned(),
+            preview: "Cron finished".to_owned(),
+            last_active_unix: Some(NOW_UNIX - 5),
+            pinned: false,
+            unread: false,
+            running: false,
+            is_bot_chat: false,
+            model: "fake-model".to_owned(),
+            source: "cron".to_owned(),
+        },
+    ]
+}
+
+fn open_sidebar_v2_window(
+    cx: &mut HeadlessAppContext,
+    bots: Vec<BotSummary>,
+    selected: &str,
+    chats: Vec<ChatSummary>,
+    selected_chat: Option<&str>,
+    log: &Rc<RefCell<SidebarLog>>,
+) -> (AnyWindowHandle, Entity<BotWindow>) {
+    let selected = selected.to_owned();
+    let selected_chat = selected_chat.map(str::to_owned);
+    let actions = recording_sidebar_actions(log);
+    let log_create = log.clone();
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                let mut win = BotWindow::new(
+                    WindowState {
+                        bots,
+                        selected: Some(selected),
+                        rows: Vec::new(),
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: 0.0,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+                win.set_sidebar_actions(actions);
+                win.set_on_create_with_look(Rc::new(move |name, desc, look, _, _| {
+                    log_create.borrow_mut().created_with_look.push((
+                        name.to_owned(),
+                        desc.to_owned(),
+                        look,
+                    ));
+                }));
+                win.set_chats(&chats, cx);
+                win.set_selected_chat(selected_chat, cx);
+                win
+            })
+        },
+    );
+    cx.simulate_window_scale_factor_change(handle, SCALE_2X);
+    drive(cx, handle, |_, _| {});
+    (handle, view)
+}
+
+fn assert_sidebar_v2_chats_sections_hidden_and_search(cx: &mut HeadlessAppContext) {
+    let log = Rc::new(RefCell::new(SidebarLog::default()));
+    let (handle, view) = open_sidebar_v2_window(
+        cx,
+        sample_sidebar_v2_bots(),
+        "main",
+        sample_sidebar_v2_chats(),
+        Some("sid-bot"),
+        &log,
+    );
+
+    drive(cx, handle, |window, _| {
+        let bot_bounds = window.find("roster-row-main").bounds();
+        let bot_chat = window.find("chat-row-sid-bot").bounds();
+        let run_chat = window.find("chat-row-sid-run").bounds();
+        let unread_chat = window.find("chat-row-sid-unread").bounds();
+        let new_chat = window.find("sidebar-new-chat").bounds();
+
+        assert!(window.try_find("chat-row-sid-cron").is_none());
+        assert!(window.try_find("chat-running-sid-run").is_some());
+        assert!(window.try_find("chat-pinned-sid-run").is_some());
+        assert!(window.try_find("chat-unread-sid-unread").is_some());
+
+        assert!(bot_chat.top() < run_chat.top());
+        assert!(run_chat.top() < unread_chat.top());
+        assert!(unread_chat.top() < new_chat.top());
+        assert_eq!(bot_chat.size.height, px(tokens::CHAT_SUBROW_HEIGHT));
+        assert_eq!(
+            bot_chat.left(),
+            bot_bounds.left() + px(tokens::CHAT_SUBROW_INDENT)
+        );
+        assert_eq!(
+            new_chat.left(),
+            bot_bounds.left() + px(tokens::CHAT_SUBROW_INDENT)
+        );
+        assert!(window.try_find("roster-row-ghost").is_none());
+        assert!(window.try_find("sidebar-hidden-toggle").is_some());
+    });
+
+    let visible_avatars = view.read_with(cx, |win, _| win.active_sidebar_avatar_count());
+    assert_eq!(visible_avatars, 2);
+    assert!(!view.read_with(cx, |win, _| win.any_idle_sidebar_avatar_animating()));
+
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        drive(cx, handle, |_, cx| {
+            view.update(cx, |win, cx| win.set_appearance(appearance, cx));
+        });
+        let (gutter_pt, fill_pt) = cx
+            .update_window(handle, |_, window, _| {
+                let bot_row = window.find("roster-row-main").bounds();
+                let chat_row = window.find("chat-row-sid-bot").bounds();
+                (
+                    point(bot_row.left() + px(8.0), chat_row.center().y),
+                    point(chat_row.left() + px(8.0), chat_row.top() + px(4.0)),
+                )
+            })
+            .unwrap();
+        let sidebar_rgb = hex_rgb(tokens::palette(appearance).bg_sidebar);
+        assert_rgb_close(
+            sample_pixel(cx, handle, gutter_pt),
+            sidebar_rgb,
+            "indent gutter stays uncovered by selection fill",
+        );
+        assert_ne!(
+            &sample_pixel(cx, handle, fill_pt)[..3],
+            &sidebar_rgb,
+            "selected chat sub-row must paint fill starting at indent"
+        );
+    }
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "sidebar-chats",
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.click("chat-row-sid-unread", cx);
+        window.click("sidebar-new-chat", cx);
+        window.press("cmd-t", cx);
+    });
+    assert_eq!(
+        log.borrow().selected_chats.as_slice(),
+        [("main".to_owned(), "sid-unread".to_owned())]
+    );
+    assert_eq!(
+        log.borrow().created_chats.as_slice(),
+        ["main".to_owned(), "main".to_owned()]
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.click("roster-section-Work", cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("roster-row-dev").is_none());
+    });
+    assert_eq!(
+        view.read_with(cx, |win, _| win.active_sidebar_avatar_count()),
+        1
+    );
+    drive(cx, handle, |window, cx| {
+        window.click("roster-section-Work", cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("roster-row-dev").is_some());
+    });
+
+    drive(cx, handle, |window, cx| {
+        window.right_click("roster-section-Work", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("ctx-section-rename").is_some());
+        assert!(window.try_find("ctx-section-delete").is_some());
+        window.click("ctx-section-delete", cx);
+    });
+    assert_eq!(
+        log.borrow().moved_sections.as_slice(),
+        [("dev".to_owned(), None, None)]
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.click("sidebar-hidden-toggle", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("sidebar-hidden-list").is_some());
+        assert!(window.try_find("roster-row-ghost").is_some());
+        window.click("roster-unhide-ghost", cx);
+    });
+    assert_eq!(log.borrow().shown_bots.as_slice(), ["ghost".to_owned()]);
+
+    drive(cx, handle, |window, cx| {
+        window.click("sidebar-search-input", cx);
+        window.input("deploy", cx);
+    });
+    assert!(!log.borrow().searched.is_empty());
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |win, cx| {
+            win.set_message_search_results(
+                vec![MessageSearchHit {
+                    profile: "main".to_owned(),
+                    session_id: "sid-run".to_owned(),
+                    title: "Deploy check".to_owned(),
+                    snippet: "deploy succeeded on staging".to_owned(),
+                }],
+                cx,
+            );
+        });
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "sidebar-search-hits",
+    );
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("sidebar-message-results").is_some());
+        window.click("search-hit-sid-run", cx);
+    });
+    assert_eq!(
+        log.borrow().selected_chats.last(),
+        Some(&("main".to_owned(), "sid-run".to_owned()))
+    );
+}
+
+fn assert_sidebar_v2_context_menus_and_dialogs(cx: &mut HeadlessAppContext) {
+    let log = Rc::new(RefCell::new(SidebarLog::default()));
+    let (handle, view) = open_sidebar_v2_window(
+        cx,
+        sample_sidebar_v2_bots(),
+        "main",
+        sample_sidebar_v2_chats(),
+        Some("sid-bot"),
+        &log,
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.right_click("chat-row-sid-bot", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        let menu = window.find("context-menu").bounds();
+        assert!(menu.size.width >= px(tokens::MENU_MIN_WIDTH));
+        assert_eq!(
+            window.find("ctx-chat-rename").bounds().size.height,
+            px(tokens::MENU_ROW_HEIGHT)
+        );
+        assert!(window.try_find("ctx-chat-pin").is_some());
+        assert!(window.try_find("ctx-chat-unread").is_some());
+        assert!(window.try_find("ctx-chat-delete").is_none());
+        window.press("escape", cx);
+    });
+
+    drive(cx, handle, |window, cx| {
+        window.right_click("chat-row-sid-run", cx);
+    });
+    save(cx, handle, &view, BotWindow::set_appearance, "ctx-chat");
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("ctx-chat-delete").is_some());
+        window.click("ctx-chat-rename", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("chat-rename-input").is_some());
+        window.press("escape", cx);
+    });
+    assert!(log.borrow().renamed_chats.is_empty());
+
+    drive(cx, handle, |window, cx| {
+        window.right_click("chat-row-sid-run", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        window.click("ctx-chat-rename", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        window.input("Ops Notes", cx);
+        window.press("enter", cx);
+    });
+    assert_eq!(
+        log.borrow().renamed_chats.as_slice(),
+        [(
+            "main".to_owned(),
+            "sid-run".to_owned(),
+            "Ops Notes".to_owned()
+        )]
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.right_click("chat-row-sid-run", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        window.click("ctx-chat-delete", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find("confirm-dialog").role(), Some(Role::Dialog));
+        window.click("confirm-accept", cx);
+    });
+    assert_eq!(
+        log.borrow().deleted_chats.as_slice(),
+        [("main".to_owned(), "sid-run".to_owned())]
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.right_click("roster-row-main", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("ctx-bot-delete").is_none());
+        window.press("escape", cx);
+    });
+
+    drive(cx, handle, |window, cx| {
+        window.right_click("roster-row-dev", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        let ids = [
+            "ctx-bot-pin",
+            "ctx-bot-move-section",
+            "ctx-bot-unread",
+            "ctx-bot-rename",
+            "ctx-bot-edit-avatar",
+            "ctx-bot-hide",
+            "ctx-bot-delete",
+        ];
+        let tops: Vec<Pixels> = ids
+            .iter()
+            .map(|id| window.find(*id).bounds().top())
+            .collect();
+        for pair in tops.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "bot context menu order violated: {tops:?}"
+            );
+        }
+        window.click("ctx-bot-move-section", cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("context-submenu").is_some());
+        assert!(window.try_find("ctx-section-opt-Work").is_some());
+        assert!(window.try_find("ctx-section-new").is_some());
+        assert!(window.try_find("ctx-section-remove").is_some());
+    });
+    save(cx, handle, &view, BotWindow::set_appearance, "ctx-bot-menu");
+
+    drive(cx, handle, |window, cx| {
+        window.click("ctx-bot-edit-avatar", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find("avatar-editor").role(), Some(Role::Dialog));
+        assert_eq!(
+            window.find("avatar-editor-card").bounds().size.width,
+            px(tokens::CONNECT_CARD_WIDTH)
+        );
+        assert_eq!(
+            window.find("avatar-editor-preview").bounds().size,
+            size(
+                px(tokens::AVATAR_EDITOR_PREVIEW_SIZE),
+                px(tokens::AVATAR_EDITOR_PREVIEW_SIZE)
+            )
+        );
+        for shape in Shape::PICKER {
+            let id = SharedString::from(format!("avatar-editor-shape-{}", shape.as_str()));
+            assert_eq!(
+                window.find(id).bounds().size,
+                size(px(tokens::PICKER_SHAPE_CELL), px(tokens::PICKER_SHAPE_CELL))
+            );
+        }
+        for color in Color::ALL {
+            let id = SharedString::from(format!("avatar-editor-color-{}", color.as_str()));
+            assert_eq!(
+                window.find(id).bounds().size,
+                size(
+                    px(tokens::PICKER_COLOR_SWATCH),
+                    px(tokens::PICKER_COLOR_SWATCH)
+                )
+            );
+        }
+        window.click("avatar-editor-preview", cx);
+        window.click("avatar-editor-shape-heart", cx);
+        window.click("avatar-editor-color-violet", cx);
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "avatar-editor",
+    );
+    drive(cx, handle, |window, cx| {
+        window.click("avatar-editor-cancel", cx);
+    });
+    assert!(log.borrow().saved_looks.is_empty());
+
+    drive(cx, handle, |window, cx| {
+        view.update(cx, |win, cx| win.open_avatar_editor("dev", window, cx));
+    });
+    drive(cx, handle, |window, cx| {
+        window.click("avatar-editor-shape-heart", cx);
+        window.click("avatar-editor-color-violet", cx);
+        window.click("avatar-editor-save", cx);
+    });
+    assert_eq!(
+        log.borrow().saved_looks.as_slice(),
+        [(
+            "dev".to_owned(),
+            BotLook {
+                shape: "heart".to_owned(),
+                desktop_shape: "drop".to_owned(),
+                color: "violet".to_owned(),
+            }
+        )]
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.click("sidebar-new-bot", cx);
+    });
+    advance(cx, handle, 220);
+    drive(cx, handle, |window, cx| {
+        assert_eq!(
+            window.find("new-bot-preview").bounds().size,
+            size(
+                px(tokens::NEW_BOT_PREVIEW_SIZE),
+                px(tokens::NEW_BOT_PREVIEW_SIZE)
+            )
+        );
+        for shape in Shape::PICKER {
+            let id = SharedString::from(format!("new-bot-shape-{}", shape.as_str()));
+            assert!(window.try_find(id).is_some());
+        }
+        for color in Color::ALL {
+            let id = SharedString::from(format!("new-bot-color-{}", color.as_str()));
+            assert!(window.try_find(id).is_some());
+        }
+        window.input("planner", cx);
+        window.click("new-bot-shape-hex", cx);
+        window.click("new-bot-color-green", cx);
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "new-bot-picker",
+    );
+    drive(cx, handle, |window, cx| {
+        window.click("new-bot-create", cx);
+    });
+    assert_eq!(
+        log.borrow().created_with_look.as_slice(),
+        [(
+            "planner".to_owned(),
+            String::new(),
+            BotLook {
+                shape: "hex".to_owned(),
+                desktop_shape: "hexagon".to_owned(),
+                color: "green".to_owned(),
+            }
+        )]
+    );
+}
+
+fn assert_sidebar_v2_rail_popover_and_drag_indicator(cx: &mut HeadlessAppContext) {
+    let mut bots = sample_sidebar_v2_bots();
+    bots[0].pinned = true;
+    bots[0].pin_order = Some(0);
+    let mut p2 = bots[1].clone();
+    p2.profile = "p2".to_owned();
+    p2.name = "Second".to_owned();
+    p2.pinned = true;
+    p2.pin_order = Some(1);
+    p2.section = None;
+    bots.push(p2);
+
+    let log = Rc::new(RefCell::new(SidebarLog::default()));
+    let (handle, view) = open_sidebar_v2_window(
+        cx,
+        bots,
+        "main",
+        sample_sidebar_v2_chats(),
+        Some("sid-bot"),
+        &log,
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.click("sidebar-toggle", cx);
+    });
+    advance(cx, handle, 240);
+    drive(cx, handle, |window, cx| {
+        assert_eq!(
+            window.find("sidebar").bounds().size.width,
+            px(tokens::SIDEBAR_RAIL_WIDTH)
+        );
+        window.click("roster-row-main", cx);
+    });
+    drive(cx, handle, |window, _| {
+        let pop = window.find("rail-chats-popover").bounds();
+        assert_eq!(
+            pop.left(),
+            px(tokens::SIDEBAR_RAIL_WIDTH + tokens::RAIL_POPOVER_OFFSET_X)
+        );
+        assert_eq!(pop.size.width, px(tokens::RAIL_POPOVER_WIDTH));
+        assert!(window.try_find("rail-chat-row-sid-bot").is_some());
+        assert!(window.try_find("rail-chat-row-sid-run").is_some());
+        assert!(window.try_find("rail-new-chat").is_some());
+    });
+    save(cx, handle, &view, BotWindow::set_appearance, "rail-popover");
+
+    drive(cx, handle, |window, cx| {
+        window.press("escape", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("rail-chats-popover").is_none());
+        window.right_click("roster-row-dev", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("context-menu").is_some());
+        window.press("escape", cx);
+        window.click("sidebar-toggle", cx);
+    });
+    advance(cx, handle, 240);
+
+    let (from, to) = cx
+        .update_window(handle, |_, window, _| {
+            (
+                window.find("roster-row-p2").bounds().center(),
+                window.find("roster-row-main").bounds().center(),
+            )
+        })
+        .unwrap();
+    drive(cx, handle, |window, cx| {
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: from,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            MouseMoveEvent {
+                position: point(from.x + px(4.0), from.y),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            MouseMoveEvent {
+                position: to,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
+    drive(cx, handle, |window, _| {
+        let ind = window.find("sidebar-drop-indicator").bounds();
+        assert_eq!(ind.size.width, px(tokens::DROP_INDICATOR_HEIGHT));
+        assert!(ind.size.height > px(20.0));
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "drag-indicator",
+    );
+    drive(cx, handle, |window, cx| {
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: to,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
+    assert_eq!(
+        log.borrow().pinned_bots.as_slice(),
+        [("p2".to_owned(), Some(0)), ("main".to_owned(), Some(1))]
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.drag_to("roster-row-p2", "roster-section-group-Work", cx);
+    });
+    assert_eq!(log.borrow().unpinned_bots.as_slice(), ["p2".to_owned()]);
+    assert_eq!(
+        log.borrow().moved_sections.as_slice(),
+        [(
+            "p2".to_owned(),
+            Some("work".to_owned()),
+            Some("Work".to_owned())
+        )]
+    );
+}
+
 fn main() {
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
@@ -2416,4 +3242,7 @@ fn main() {
     assert_bubbles_and_banners_fit_at_all_widths(&mut cx);
     assert_connect_view(&mut cx);
     assert_dialog_details_and_pages(&mut cx);
+    assert_sidebar_v2_chats_sections_hidden_and_search(&mut cx);
+    assert_sidebar_v2_context_menus_and_dialogs(&mut cx);
+    assert_sidebar_v2_rail_popover_and_drag_indicator(&mut cx);
 }

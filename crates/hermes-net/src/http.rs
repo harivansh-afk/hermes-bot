@@ -141,11 +141,13 @@ impl HttpClient {
         self.request_bytes("GET", request_target).await
     }
 
-    async fn request_bytes(&self, method: &str, request_target: &str) -> Result<Vec<u8>, HttpError> {
+    async fn request_bytes(
+        &self,
+        method: &str,
+        request_target: &str,
+    ) -> Result<Vec<u8>, HttpError> {
         let target = parse_target(&self.endpoint)?;
-        let req_fut = self
-            .perform_request(method, &target, request_target)
-            .fuse();
+        let req_fut = self.perform_request(method, &target, request_target).fuse();
         let timer = Timer::after(self.timeout).fuse();
         pin_mut!(req_fut, timer);
         select_biased! {

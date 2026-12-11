@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -10,23 +11,33 @@ use gpui_kit::{
     *,
 };
 use hermes_avatar::{Color, Identity, pose};
-use hermes_core::{Activity, BotSummary, Creation, Link, Plugin, Routine, Row};
+use hermes_core::{
+    Activity, Attention, BotSummary, ChatSummary, Creation, Link, Plugin, Routine, Row,
+};
 
 use crate::avatar::Avatar;
+use crate::avatar_editor::{AvatarEditor, bot_look};
 use crate::composer::{Composer, InterruptHandler};
+use crate::context_menu::{
+    BotMenuCallbacks, ChatMenuCallbacks, ConfirmSpec, ContextMenuState, NamePrompt,
+    NamePromptConfig, NameSubmitHandler, SectionChoiceHandler, build_bot_menu, build_chat_menu,
+    build_section_menu, confirm_dialog, context_menu_overlay,
+};
 use crate::form::field_editor_style;
 use crate::header::{ChatHeader, chat_header, page_header, panel_header};
 use crate::inspector::{DetailsPanel, inspector};
 use crate::motion::WindowPrefs;
-use crate::new_bot::{CreateBotHandler, NewBot};
+use crate::new_bot::{CreateBotHandler, CreateBotWithLookHandler, NewBot, NewBotConfig};
 use crate::pages::{plugins_page, settings_page};
 use crate::sidebar::{
-    ClickHandler, FooterRow, SelectBotHandler, Sidebar, activity_to_avatar_state, sidebar,
+    ClickHandler, DraggedBot, DropTarget, FooterRow, InlineRename, InlineRenameTarget,
+    MessageSearchHit, RailPopoverSpec, SelectBotHandler, Sidebar, SidebarActions, SidebarAvatars,
+    activity_to_avatar_state, rail_chats_popover, sidebar,
 };
 use crate::tokens::{self, Appearance, Palette};
 use crate::transcript::{AnswerHandler, Transcript};
 
-actions!(hermes_ui, [ToggleSidebar]);
+actions!(hermes_ui, [ToggleSidebar, NewChat]);
 
 pub type PrefsHandler = Rc<dyn Fn(WindowPrefs, &mut Window, &mut App)>;
 
@@ -96,6 +107,22 @@ pub struct BotWindow {
     on_plugins: Option<ClickHandler>,
     on_sign_out: Option<ClickHandler>,
     on_prefs: Option<PrefsHandler>,
+    chats: Vec<ChatSummary>,
+    selected_chat: Option<String>,
+    shown_chat: Option<String>,
+    message_hits: Vec<MessageSearchHit>,
+    avatars: SidebarAvatars,
+    collapsed_sections: HashSet<String>,
+    hidden_expanded: bool,
+    rail_chats_open: bool,
+    context_menu: Option<ContextMenuState>,
+    confirm: Option<ConfirmSpec>,
+    name_prompt: Option<Entity<NamePrompt>>,
+    inline_rename: Option<(InlineRenameTarget, Entity<InputState>, Subscription)>,
+    avatar_editor: Option<Entity<AvatarEditor>>,
+    drop_hover: Option<DropTarget>,
+    on_create_with_look: Option<CreateBotWithLookHandler>,
+    sidebar_actions: SidebarActions,
     _subscriptions: [Subscription; 3],
 }
 
@@ -142,11 +169,21 @@ impl BotWindow {
         });
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
-        let search_changed = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        });
+        let search_changed = cx.subscribe_in(
+            &search,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = input.read(cx).value().trim().to_owned();
+                    if query.is_empty() {
+                        this.message_hits.clear();
+                    } else if let Some(handler) = this.sidebar_actions.on_message_search.clone() {
+                        handler(&query, window, cx);
+                    }
+                    cx.notify();
+                }
+            },
+        );
         let appearance_changed = cx.observe_window_appearance(window, |this, window, cx| {
             this.set_appearance(window.appearance().into(), cx);
         });
@@ -186,6 +223,22 @@ impl BotWindow {
             on_plugins: None,
             on_sign_out: None,
             on_prefs: None,
+            chats: Vec::new(),
+            selected_chat: None,
+            shown_chat: None,
+            message_hits: Vec::new(),
+            avatars: SidebarAvatars::default(),
+            collapsed_sections: HashSet::new(),
+            hidden_expanded: false,
+            rail_chats_open: false,
+            context_menu: None,
+            confirm: None,
+            name_prompt: None,
+            inline_rename: None,
+            avatar_editor: None,
+            drop_hover: None,
+            on_create_with_look: None,
+            sidebar_actions: SidebarActions::default(),
             _subscriptions: [search_changed, appearance_changed, bounds_changed],
         }
     }
@@ -224,6 +277,86 @@ impl BotWindow {
         self.on_prefs = Some(handler);
     }
 
+    pub fn set_on_create_with_look(&mut self, handler: CreateBotWithLookHandler) {
+        self.on_create_with_look = Some(handler);
+    }
+
+    pub fn set_sidebar_actions(&mut self, actions: SidebarActions) {
+        self.sidebar_actions = actions;
+    }
+
+    pub fn set_chats(&mut self, chats: &[ChatSummary], cx: &mut Context<Self>) {
+        if self.chats.as_slice() == chats {
+            return;
+        }
+        self.chats = chats.to_vec();
+        cx.notify();
+    }
+
+    pub fn set_selected_chat(&mut self, selected: Option<String>, cx: &mut Context<Self>) {
+        if self.selected_chat == selected {
+            return;
+        }
+        self.selected_chat = selected;
+        cx.notify();
+    }
+
+    pub fn set_message_search_results(
+        &mut self,
+        hits: Vec<MessageSearchHit>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.message_hits == hits {
+            return;
+        }
+        self.message_hits = hits;
+        cx.notify();
+    }
+
+    pub fn open_avatar_editor(
+        &mut self,
+        profile: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bot) = self.bots.iter().find(|b| b.profile == profile) else {
+            return;
+        };
+        let initial = bot_look(bot);
+        let appearance = self.appearance;
+        let on_save = self
+            .sidebar_actions
+            .on_save_look
+            .clone()
+            .unwrap_or_else(|| Rc::new(|_, _, _, _| {}));
+        let on_close = Self::handler(cx, |this, _, cx| {
+            this.avatar_editor = None;
+            cx.notify();
+        });
+        let profile = profile.to_owned();
+        self.avatar_editor = Some(
+            cx.new(|cx| AvatarEditor::new(profile, initial, appearance, on_save, on_close, cx)),
+        );
+        cx.notify();
+    }
+
+    pub fn create_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(profile) = self.selected.clone() else {
+            return;
+        };
+        if let Some(handler) = self.sidebar_actions.on_create_chat.clone() {
+            handler(&profile, window, cx);
+        }
+    }
+
+    pub fn active_sidebar_avatar_count(&self) -> usize {
+        self.avatars.count()
+    }
+
+    pub fn any_idle_sidebar_avatar_animating(&self) -> bool {
+        self.avatars.any_idle_animating()
+    }
+
     pub fn prefs(&self) -> WindowPrefs {
         self.prefs
     }
@@ -256,8 +389,9 @@ impl BotWindow {
     }
 
     pub fn set_rows(&mut self, rows: &[Row], cx: &mut Context<Self>) {
-        let same_chat = self.shown == self.selected;
+        let same_chat = self.shown == self.selected && self.shown_chat == self.selected_chat;
         self.shown.clone_from(&self.selected);
+        self.shown_chat.clone_from(&self.selected_chat);
         self.transcript.update(cx, |transcript, cx| {
             if same_chat {
                 transcript.set_rows(rows, cx);
@@ -320,16 +454,27 @@ impl BotWindow {
         if self.new_bot.is_some() {
             return;
         }
-        let Some(on_create) = self.on_create.clone() else {
+        if self.on_create.is_none() && self.on_create_with_look.is_none() {
             return;
-        };
+        }
         let pending = matches!(self.creation, Creation::Pending { .. });
+        let on_create = self.on_create.clone();
+        let on_create_with_look = self.on_create_with_look.clone();
         let on_close = Self::handler(cx, |this, window, cx| this.close_new_bot(window, cx));
         let on_exited = Self::handler(cx, |this, window, cx| this.finish_close_new_bot(window, cx));
         let appearance = self.appearance;
         self.new_bot = Some(cx.new(|cx| {
             NewBot::new(
-                pending, appearance, on_create, on_close, on_exited, window, cx,
+                NewBotConfig {
+                    pending,
+                    appearance,
+                    on_create,
+                    on_create_with_look,
+                    on_close,
+                    on_exited,
+                },
+                window,
+                cx,
             )
         }));
         cx.notify();
@@ -373,6 +518,18 @@ impl BotWindow {
         });
         if let Some(dialog) = &self.new_bot {
             dialog.update(cx, |dialog, cx| dialog.set_appearance(appearance, cx));
+        }
+        if let Some(editor) = &self.avatar_editor {
+            editor.update(cx, |editor, cx| editor.set_appearance(appearance, cx));
+        }
+        if let Some(prompt) = &self.name_prompt {
+            prompt.update(cx, |prompt, cx| prompt.set_appearance(appearance, cx));
+        }
+        if let Some((_, input, _)) = &self.inline_rename {
+            input.update(cx, |state, cx| {
+                state.set_editor_style(field_editor_style(appearance));
+                cx.notify();
+            });
         }
         cx.notify();
     }
@@ -699,6 +856,566 @@ impl BotWindow {
             .child(body)
             .into_any_element()
     }
+
+    fn rail_select(&mut self, profile: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected.as_deref() == Some(profile) && self.pane == Pane::Chat {
+            self.rail_chats_open = !self.rail_chats_open;
+            cx.notify();
+            return;
+        }
+        self.select(profile, window, cx);
+        self.rail_chats_open = true;
+        cx.notify();
+    }
+
+    fn select_chat(
+        &mut self,
+        profile: &str,
+        session_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pane = Pane::Chat;
+        self.selected_chat = Some(session_id.to_owned());
+        self.rail_chats_open = false;
+        if let Some(handler) = self.sidebar_actions.on_select_chat.clone() {
+            handler(profile, session_id, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_section(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.collapsed_sections.remove(name) {
+            self.collapsed_sections.insert(name.to_owned());
+        }
+        cx.notify();
+    }
+
+    fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
+        self.hidden_expanded = !self.hidden_expanded;
+        cx.notify();
+    }
+
+    fn existing_sections(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for section in self.bots.iter().filter_map(|b| b.section.as_deref()) {
+            if !out.iter().any(|s| s == section) {
+                out.push(section.to_owned());
+            }
+        }
+        out
+    }
+
+    fn begin_inline_rename(
+        &mut self,
+        target: InlineRenameTarget,
+        initial: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let appearance = self.appearance;
+        let initial_val = initial.to_owned();
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_editor_style(field_editor_style(appearance));
+            state.set_value(initial_val, window, cx);
+            state.select_all(window, cx);
+            state
+        });
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.commit_inline_rename(window, cx);
+            }
+        });
+        self.inline_rename = Some((target, input, sub));
+        cx.notify();
+    }
+
+    fn commit_inline_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((target, input, _)) = self.inline_rename.take() else {
+            return;
+        };
+        window.focus(&self.focus_handle, cx);
+        let value = input.read(cx).value().trim().to_owned();
+        if value.is_empty() {
+            cx.notify();
+            return;
+        }
+        match target {
+            InlineRenameTarget::Chat {
+                profile,
+                session_id,
+            } => {
+                if let Some(handler) = self.sidebar_actions.on_rename_chat.clone() {
+                    handler(&profile, &session_id, &value, window, cx);
+                }
+            }
+            InlineRenameTarget::Bot { profile } => {
+                if let Some(handler) = self.sidebar_actions.on_rename_bot.clone() {
+                    handler(&profile, &value, window, cx);
+                }
+            }
+            InlineRenameTarget::Section { name: old_name } => {
+                self.rename_section(&old_name, &value, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some()
+            || self.confirm.take().is_some()
+            || self.name_prompt.take().is_some()
+            || self.avatar_editor.take().is_some()
+            || self.inline_rename.take().is_some()
+        {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+            return;
+        }
+        if self.rail_chats_open {
+            self.rail_chats_open = false;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    fn rename_section(
+        &mut self,
+        old_name: &str,
+        new_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(handler) = self.sidebar_actions.on_move_bot_section.clone() else {
+            return;
+        };
+        let slug = section_slug(new_name);
+        let profiles: Vec<String> = self
+            .bots
+            .iter()
+            .filter(|b| b.section.as_deref() == Some(old_name))
+            .map(|b| b.profile.clone())
+            .collect();
+        for profile in profiles {
+            handler(&profile, Some(&slug), Some(new_name), window, cx);
+        }
+        if self.collapsed_sections.remove(old_name) {
+            self.collapsed_sections.insert(new_name.to_owned());
+        }
+    }
+
+    fn delete_section(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(handler) = self.sidebar_actions.on_move_bot_section.clone() else {
+            return;
+        };
+        let profiles: Vec<String> = self
+            .bots
+            .iter()
+            .filter(|b| b.section.as_deref() == Some(name))
+            .map(|b| b.profile.clone())
+            .collect();
+        for profile in profiles {
+            handler(&profile, None, None, window, cx);
+        }
+        self.collapsed_sections.remove(name);
+    }
+
+    fn open_name_prompt(
+        &mut self,
+        title: &'static str,
+        placeholder: &'static str,
+        initial: &str,
+        on_submit: NameSubmitHandler,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let appearance = self.appearance;
+        let on_close = Self::handler(cx, |this, _, cx| {
+            this.name_prompt = None;
+            cx.notify();
+        });
+        self.name_prompt = Some(cx.new(|cx| {
+            NamePrompt::new(
+                NamePromptConfig {
+                    title,
+                    placeholder,
+                    initial,
+                    appearance,
+                    on_submit,
+                    on_close,
+                },
+                window,
+                cx,
+            )
+        }));
+        cx.notify();
+    }
+
+    fn open_bot_context(
+        &mut self,
+        bot: BotSummary,
+        position: Point<Pixels>,
+        rail: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        let sections = self.existing_sections();
+        let profile = bot.profile.clone();
+        let bot_name = bot.name.clone();
+        let pinned = bot.pinned;
+        let hidden = bot.hidden;
+        let unread = bot.attention == Attention::Unread;
+        let actions = self.sidebar_actions.clone();
+        let next_pin_order = self.bots.iter().filter(|b| b.pinned).count() as u64;
+        let entity = cx.entity();
+
+        let on_pin_toggle: ClickHandler = Rc::new({
+            let actions = actions.clone();
+            let profile = profile.clone();
+            move |window, cx| {
+                if pinned {
+                    if let Some(h) = actions.on_unpin_bot.clone() {
+                        h(&profile, window, cx);
+                    }
+                } else if let Some(h) = actions.on_pin_bot.clone() {
+                    h(&profile, Some(next_pin_order), window, cx);
+                }
+            }
+        });
+        let on_move_to_section: SectionChoiceHandler = Rc::new({
+            let actions = actions.clone();
+            let profile = profile.clone();
+            move |section, window, cx| {
+                if let Some(h) = actions.on_move_bot_section.clone() {
+                    let slug = section.as_deref().map(section_slug);
+                    h(&profile, slug.as_deref(), section.as_deref(), window, cx);
+                }
+            }
+        });
+        let on_new_section: ClickHandler = Rc::new({
+            let entity = entity.clone();
+            let actions = actions.clone();
+            let profile = profile.clone();
+            move |window, cx| {
+                let actions_submit = actions.clone();
+                let profile_submit = profile.clone();
+                entity.update(cx, |this, cx| {
+                    this.open_name_prompt(
+                        "New section",
+                        "Section name",
+                        "",
+                        Rc::new(move |name, window, cx| {
+                            if let Some(h) = actions_submit.on_move_bot_section.clone() {
+                                let slug = section_slug(&name);
+                                h(&profile_submit, Some(&slug), Some(&name), window, cx);
+                            }
+                        }),
+                        window,
+                        cx,
+                    );
+                });
+            }
+        });
+        let on_unread_toggle: ClickHandler = Rc::new({
+            let actions = actions.clone();
+            let profile = profile.clone();
+            move |window, cx| {
+                if let Some(h) = actions.on_mark_bot_unread.clone() {
+                    h(&profile, !unread, window, cx);
+                }
+            }
+        });
+        let on_rename: ClickHandler = Rc::new({
+            let entity = entity.clone();
+            let actions = actions.clone();
+            let profile = profile.clone();
+            let current_name = bot_name.clone();
+            move |window, cx| {
+                if pinned || rail || hidden {
+                    let actions_submit = actions.clone();
+                    let profile_submit = profile.clone();
+                    entity.update(cx, |this, cx| {
+                        this.open_name_prompt(
+                            "Rename Bot",
+                            "Bot name",
+                            &current_name,
+                            Rc::new(move |name, window, cx| {
+                                if let Some(h) = actions_submit.on_rename_bot.clone() {
+                                    h(&profile_submit, &name, window, cx);
+                                }
+                            }),
+                            window,
+                            cx,
+                        );
+                    });
+                } else {
+                    entity.update(cx, |this, cx| {
+                        this.begin_inline_rename(
+                            InlineRenameTarget::Bot {
+                                profile: profile.clone(),
+                            },
+                            &current_name,
+                            window,
+                            cx,
+                        );
+                    });
+                }
+            }
+        });
+        let on_edit_avatar: ClickHandler = Rc::new({
+            let entity = entity.clone();
+            let profile = profile.clone();
+            move |window, cx| {
+                entity.update(cx, |this, cx| this.open_avatar_editor(&profile, window, cx));
+            }
+        });
+        let on_hide_toggle: ClickHandler = Rc::new({
+            let actions = actions.clone();
+            let profile = profile.clone();
+            move |window, cx| {
+                if hidden {
+                    if let Some(h) = actions.on_show_bot.clone() {
+                        h(&profile, window, cx);
+                    }
+                } else if let Some(h) = actions.on_hide_bot.clone() {
+                    h(&profile, window, cx);
+                }
+            }
+        });
+        let on_delete: ClickHandler = Rc::new({
+            let entity = entity.clone();
+            let profile = profile.clone();
+            let bot_name = bot_name.clone();
+            move |_, cx| {
+                let actions_confirm = actions.clone();
+                let profile_confirm = profile.clone();
+                entity.update(cx, |this, cx| {
+                    this.confirm = Some(ConfirmSpec {
+                        title: format!("Delete {bot_name}?").into(),
+                        body: "This removes the Bot and its chats from Hermes.".into(),
+                        confirm_label: "Delete".into(),
+                        danger: true,
+                        on_confirm: Rc::new(move |window, cx| {
+                            if let Some(h) = actions_confirm.on_delete_bot.clone() {
+                                h(&profile_confirm, window, cx);
+                            }
+                        }),
+                    });
+                    cx.notify();
+                });
+            }
+        });
+
+        self.context_menu = Some(build_bot_menu(
+            &bot,
+            &sections,
+            position,
+            BotMenuCallbacks {
+                on_pin_toggle,
+                on_move_to_section,
+                on_new_section,
+                on_unread_toggle,
+                on_rename,
+                on_edit_avatar,
+                on_hide_toggle,
+                on_delete,
+            },
+        ));
+        cx.notify();
+    }
+
+    fn open_chat_context(
+        &mut self,
+        profile: String,
+        chat: ChatSummary,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        let session_id = chat.id.clone();
+        let current_title = chat.title.clone();
+        let pinned = chat.pinned;
+        let unread = chat.unread;
+        let actions = self.sidebar_actions.clone();
+        let entity = cx.entity();
+
+        let on_rename: ClickHandler = Rc::new({
+            let entity = entity.clone();
+            let profile = profile.clone();
+            let session_id = session_id.clone();
+            let current_title = current_title.clone();
+            move |window, cx| {
+                entity.update(cx, |this, cx| {
+                    this.rail_chats_open = false;
+                    this.begin_inline_rename(
+                        InlineRenameTarget::Chat {
+                            profile: profile.clone(),
+                            session_id: session_id.clone(),
+                        },
+                        &current_title,
+                        window,
+                        cx,
+                    );
+                });
+            }
+        });
+        let on_pin_toggle: ClickHandler = Rc::new({
+            let actions = actions.clone();
+            let profile = profile.clone();
+            let session_id = session_id.clone();
+            move |window, cx| {
+                if let Some(h) = actions.on_pin_chat.clone() {
+                    h(&profile, &session_id, !pinned, window, cx);
+                }
+            }
+        });
+        let on_unread_toggle: ClickHandler = Rc::new({
+            let actions = actions.clone();
+            let profile = profile.clone();
+            let session_id = session_id.clone();
+            move |window, cx| {
+                if let Some(h) = actions.on_mark_chat_unread.clone() {
+                    h(&profile, &session_id, !unread, window, cx);
+                }
+            }
+        });
+        let on_delete: ClickHandler = Rc::new({
+            let entity = entity.clone();
+            let profile = profile.clone();
+            let session_id = session_id.clone();
+            let label = if current_title.is_empty() {
+                "this chat".to_owned()
+            } else {
+                current_title
+            };
+            move |_, cx| {
+                let actions_confirm = actions.clone();
+                let profile_confirm = profile.clone();
+                let sid_confirm = session_id.clone();
+                entity.update(cx, |this, cx| {
+                    this.confirm = Some(ConfirmSpec {
+                        title: format!("Delete {label}?").into(),
+                        body: "This chat will be permanently removed.".into(),
+                        confirm_label: "Delete".into(),
+                        danger: true,
+                        on_confirm: Rc::new(move |window, cx| {
+                            if let Some(h) = actions_confirm.on_delete_chat.clone() {
+                                h(&profile_confirm, &sid_confirm, window, cx);
+                            }
+                        }),
+                    });
+                    cx.notify();
+                });
+            }
+        });
+
+        self.context_menu = Some(build_chat_menu(
+            &chat,
+            position,
+            ChatMenuCallbacks {
+                on_rename,
+                on_pin_toggle,
+                on_unread_toggle,
+                on_delete,
+            },
+        ));
+        cx.notify();
+    }
+
+    fn open_section_context(
+        &mut self,
+        name: String,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        let entity = cx.entity();
+        let on_rename: ClickHandler = Rc::new({
+            let entity = entity.clone();
+            let name = name.clone();
+            move |window, cx| {
+                entity.update(cx, |this, cx| {
+                    this.begin_inline_rename(
+                        InlineRenameTarget::Section { name: name.clone() },
+                        &name,
+                        window,
+                        cx,
+                    );
+                });
+            }
+        });
+        let on_delete: ClickHandler = Rc::new(move |window, cx| {
+            entity.update(cx, |this, cx| this.delete_section(&name, window, cx));
+        });
+        self.context_menu = Some(build_section_menu(position, on_rename, on_delete));
+        cx.notify();
+    }
+
+    fn handle_bot_drop(
+        &mut self,
+        drag: DraggedBot,
+        target: DropTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_hover = None;
+        match target {
+            DropTarget::PinEmpty => {
+                if let Some(h) = self.sidebar_actions.on_pin_bot.clone() {
+                    h(&drag.profile, Some(0), window, cx);
+                }
+            }
+            DropTarget::PinAt(target_index) => {
+                let mut order: Vec<String> = {
+                    let mut pinned: Vec<&BotSummary> =
+                        self.bots.iter().filter(|b| !b.hidden && b.pinned).collect();
+                    pinned.sort_by(|a, b| {
+                        a.pin_order
+                            .unwrap_or(u64::MAX)
+                            .cmp(&b.pin_order.unwrap_or(u64::MAX))
+                            .then_with(|| a.profile.cmp(&b.profile))
+                    });
+                    pinned.into_iter().map(|b| b.profile.clone()).collect()
+                };
+                order.retain(|p| p != &drag.profile);
+                let idx = target_index.min(order.len());
+                order.insert(idx, drag.profile);
+                if let Some(h) = self.sidebar_actions.on_pin_bot.clone() {
+                    for (pos, profile) in order.iter().enumerate() {
+                        h(profile, Some(pos as u64), window, cx);
+                    }
+                }
+            }
+            DropTarget::Section(section_name) => {
+                if drag.was_pinned
+                    && let Some(h) = self.sidebar_actions.on_unpin_bot.clone()
+                {
+                    h(&drag.profile, window, cx);
+                }
+                if let Some(h) = self.sidebar_actions.on_move_bot_section.clone() {
+                    let slug = section_slug(&section_name);
+                    h(&drag.profile, Some(&slug), Some(&section_name), window, cx);
+                }
+            }
+            DropTarget::Uncategorized => {
+                if drag.was_pinned
+                    && let Some(h) = self.sidebar_actions.on_unpin_bot.clone()
+                {
+                    h(&drag.profile, window, cx);
+                }
+                if let Some(h) = self.sidebar_actions.on_move_bot_section.clone() {
+                    h(&drag.profile, None, None, window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
 }
 
 impl Render for BotWindow {
@@ -716,10 +1433,94 @@ impl Render for BotWindow {
             .sample(effective_sidebar_w, sidebar_policy, window, cx)
             .value;
         let rail = animated_sidebar_w <= RAIL_TRANSITION_THRESHOLD;
+        if !rail && self.rail_chats_open {
+            self.rail_chats_open = false;
+        }
+        if !cx.has_active_drag() && self.drop_hover.is_some() {
+            self.drop_hover = None;
+        }
 
         let entity = cx.entity();
-        let on_select: SelectBotHandler = Rc::new(move |profile, window, cx| {
-            entity.update(cx, |this, cx| this.select(profile, window, cx));
+        let on_select: SelectBotHandler = Rc::new({
+            let entity = entity.clone();
+            move |profile, window, cx| {
+                entity.update(cx, |this, cx| this.select(profile, window, cx));
+            }
+        });
+        let on_rail_select: SelectBotHandler = Rc::new({
+            let entity = entity.clone();
+            move |profile, window, cx| {
+                entity.update(cx, |this, cx| this.rail_select(profile, window, cx));
+            }
+        });
+        let on_select_chat = Rc::new({
+            let entity = entity.clone();
+            move |profile: &str, sid: &str, window: &mut Window, cx: &mut App| {
+                entity.update(cx, |this, cx| this.select_chat(profile, sid, window, cx));
+            }
+        });
+        let on_create_chat = self
+            .sidebar_actions
+            .on_create_chat
+            .clone()
+            .unwrap_or_else(|| Rc::new(|_, _, _| {}));
+        let on_bot_context = Rc::new({
+            let entity = entity.clone();
+            move |bot: BotSummary, pos: Point<Pixels>, window: &mut Window, cx: &mut App| {
+                entity.update(cx, |this, cx| {
+                    this.open_bot_context(bot, pos, rail, window, cx)
+                });
+            }
+        });
+        let on_chat_context = Rc::new({
+            let entity = entity.clone();
+            move |profile: String,
+                  chat: ChatSummary,
+                  pos: Point<Pixels>,
+                  window: &mut Window,
+                  cx: &mut App| {
+                entity.update(cx, |this, cx| {
+                    this.open_chat_context(profile, chat, pos, window, cx)
+                });
+            }
+        });
+        let on_section_context = Rc::new({
+            let entity = entity.clone();
+            move |name: String, pos: Point<Pixels>, window: &mut Window, cx: &mut App| {
+                entity.update(cx, |this, cx| {
+                    this.open_section_context(name, pos, window, cx)
+                });
+            }
+        });
+        let on_toggle_section = Rc::new({
+            let entity = entity.clone();
+            move |name: &str, _: &mut Window, cx: &mut App| {
+                entity.update(cx, |this, cx| this.toggle_section(name, cx));
+            }
+        });
+        let on_unhide_bot = self
+            .sidebar_actions
+            .on_show_bot
+            .clone()
+            .unwrap_or_else(|| Rc::new(|_, _, _| {}));
+        let on_drop_bot = Rc::new({
+            let entity = entity.clone();
+            move |drag: DraggedBot, target: DropTarget, window: &mut Window, cx: &mut App| {
+                entity.update(cx, |this, cx| {
+                    this.handle_bot_drop(drag, target, window, cx)
+                });
+            }
+        });
+        let on_drop_hover = Rc::new({
+            let entity = entity.clone();
+            move |target: Option<DropTarget>, _: &mut Window, cx: &mut App| {
+                entity.update(cx, |this, cx| {
+                    if this.drop_hover != target {
+                        this.drop_hover = target;
+                        cx.notify();
+                    }
+                });
+            }
         });
         let resize_entity = cx.entity();
         let on_sidebar_resize = Rc::new(move |_: Point<Pixels>, _: &mut Window, cx: &mut App| {
@@ -733,10 +1534,24 @@ impl Render for BotWindow {
             Pane::Plugins => Some(FooterRow::Plugins),
             Pane::Settings => Some(FooterRow::Account),
         };
+        let on_new_bot = Self::handler(cx, |this, window, cx| this.new_bot(window, cx));
+        let on_toggle_compact =
+            Self::handler(cx, |this, window, cx| this.toggle_sidebar(window, cx));
+        let on_plugins = Self::handler(cx, |this, window, cx| this.show_plugins(window, cx));
+        let on_account = Self::handler(cx, |this, _, cx| this.show_settings(cx));
+        let on_toggle_hidden = Self::handler(cx, |this, _, cx| this.toggle_hidden(cx));
+        let inline_rename = self
+            .inline_rename
+            .as_ref()
+            .map(|(target, input, _)| InlineRename { target, input });
+
         let side = sidebar(
             Sidebar {
                 bots: &self.bots,
                 selected: self.selected.as_deref().filter(|_| self.pane == Pane::Chat),
+                chats: &self.chats,
+                selected_chat: self.selected_chat.as_deref(),
+                message_hits: &self.message_hits,
                 active_footer,
                 search: &self.search,
                 account: &self.server,
@@ -745,15 +1560,28 @@ impl Render for BotWindow {
                 rail,
                 now_unix: self.now_unix,
                 utc_offset: self.utc_offset,
-                avatar_t: self.avatar_t,
+                collapsed_sections: &self.collapsed_sections,
+                hidden_expanded: self.hidden_expanded,
+                inline_rename,
+                drop_hover: self.drop_hover.as_ref(),
+                avatars: &mut self.avatars,
                 on_select,
-                on_new_bot: Self::handler(cx, |this, window, cx| this.new_bot(window, cx)),
-                on_toggle_compact: Self::handler(cx, |this, window, cx| {
-                    this.toggle_sidebar(window, cx)
-                }),
-                on_plugins: Self::handler(cx, |this, window, cx| this.show_plugins(window, cx)),
-                on_account: Self::handler(cx, |this, _, cx| this.show_settings(cx)),
+                on_rail_select,
+                on_select_chat: on_select_chat.clone(),
+                on_create_chat: on_create_chat.clone(),
+                on_new_bot,
+                on_toggle_compact,
+                on_plugins,
+                on_account,
                 on_resize_start: on_sidebar_resize,
+                on_bot_context,
+                on_chat_context: on_chat_context.clone(),
+                on_section_context,
+                on_toggle_section,
+                on_toggle_hidden,
+                on_unhide_bot,
+                on_drop_bot,
+                on_drop_hover,
             },
             window,
             cx,
@@ -771,6 +1599,54 @@ impl Render for BotWindow {
             Pane::Plugins | Pane::Settings => self.page(palette),
         };
 
+        let rail_popover = (rail && self.rail_chats_open)
+            .then(|| self.active_bot().cloned())
+            .flatten()
+            .map(|bot| {
+                rail_chats_popover(RailPopoverSpec {
+                    bot: &bot,
+                    chats: &self.chats,
+                    selected_chat: self.selected_chat.as_deref(),
+                    palette,
+                    on_select_chat,
+                    on_create_chat,
+                    on_chat_context,
+                    on_dismiss: Self::handler(cx, |this, _, cx| {
+                        this.rail_chats_open = false;
+                        cx.notify();
+                    }),
+                })
+                .into_any_element()
+            });
+        let menu_el = self.context_menu.as_ref().map(|menu| {
+            let dismiss = Self::handler(cx, |this, _, cx| {
+                this.context_menu = None;
+                cx.notify();
+            });
+            let entity = cx.entity();
+            let on_submenu = Rc::new(
+                move |sub: Option<SharedString>, _: &mut Window, cx: &mut App| {
+                    entity.update(cx, |this, cx| {
+                        if let Some(m) = &mut this.context_menu
+                            && m.open_submenu != sub
+                        {
+                            m.open_submenu = sub;
+                            cx.notify();
+                        }
+                    });
+                },
+            );
+            context_menu_overlay(menu, window.viewport_size(), palette, dismiss, on_submenu)
+                .into_any_element()
+        });
+        let confirm_el = self.confirm.clone().map(|spec| {
+            let on_close = Self::handler(cx, |this, _, cx| {
+                this.confirm = None;
+                cx.notify();
+            });
+            confirm_dialog(&spec, palette, on_close, window, cx).into_any_element()
+        });
+
         div()
             .id("app-window")
             .test_support()
@@ -778,6 +1654,14 @@ impl Render for BotWindow {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.toggle_sidebar(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewChat, window, cx| {
+                this.create_chat(window, cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.handle_escape(window, cx);
+                }
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if event.pressed_button == Some(MouseButton::Left) {
@@ -796,7 +1680,12 @@ impl Render for BotWindow {
             .text_color(rgb(palette.text_primary))
             .child(side)
             .child(main)
+            .children(rail_popover)
+            .children(menu_el)
             .children(self.new_bot.clone())
+            .children(self.avatar_editor.clone())
+            .children(self.name_prompt.clone())
+            .children(confirm_el)
     }
 }
 
@@ -806,7 +1695,22 @@ fn bind_keys_once(cx: &mut App) {
         return;
     }
     bound.0 = true;
-    cx.bind_keys([KeyBinding::new("cmd-b", ToggleSidebar, Some("BotWindow"))]);
+    cx.bind_keys([
+        KeyBinding::new("cmd-b", ToggleSidebar, Some("BotWindow")),
+        KeyBinding::new("cmd-t", NewChat, Some("BotWindow")),
+    ]);
+}
+
+fn section_slug(name: &str) -> String {
+    let mut slug = String::new();
+    for ch in name.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    slug.trim_matches('-').to_owned()
 }
 
 fn can_dock_details(window_width: f32, sidebar_width: f32) -> bool {
@@ -834,7 +1738,9 @@ fn active_activity(bots: &[BotSummary], selected: Option<&str>) -> Activity {
 fn active_bot_color(bots: &[BotSummary], selected: Option<&str>) -> Color {
     selected
         .and_then(|profile| bots.iter().find(|bot| bot.profile == profile))
-        .map_or(Color::Blue, |bot| Identity::from_name(&bot.profile).color)
+        .map_or(Color::Blue, |bot| {
+            Color::parse(&bot.look_color).unwrap_or_else(|| Identity::from_name(&bot.profile).color)
+        })
 }
 
 fn active_bot_model(bots: &[BotSummary], selected: Option<&str>) -> String {

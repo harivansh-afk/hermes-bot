@@ -1532,6 +1532,9 @@ fn cron_sessions_carry_source_and_are_excluded_from_chats() {
         NOW,
     ));
     assert_eq!(open_unlisted.call.method(), "session.resume");
-    assert_eq!(open_unlisted.call.params()["session_id"], json!("search-hit-sid"));
+    assert_eq!(
+        open_unlisted.call.params()["session_id"],
+        json!("search-hit-sid")
+    );
     assert_eq!(client.selected_chat(), Some("search-hit-sid"));
 }

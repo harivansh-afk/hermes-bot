@@ -12,6 +12,8 @@ use hermes_net::{Command, Endpoint};
 use hermes_proto::{CallId, ConnState, Output, Reply, RpcError};
 use hermes_ui::{BotWindow, ConnectView, WindowPrefs, WindowState, tokens};
 
+use crate::wire_sidebar::{self, SidebarEvent, SidebarWiring};
+
 const COMMAND_CAPACITY: usize = 256;
 const OUTPUT_CAPACITY: usize = 1024;
 const ACTIVE_FRAME: Duration = Duration::from_millis(33);
@@ -85,6 +87,7 @@ struct Shell {
     started: Instant,
     saved: SavedRoster,
     busy: bool,
+    sidebar: SidebarWiring,
 }
 
 pub fn ask(setup: Setup, cx: &mut App) -> Task<Result<AnyWindowHandle>> {
@@ -142,10 +145,14 @@ fn show(
 
     let (commands, command_queue) = bounded(COMMAND_CAPACITY);
     let (output_queue, outputs) = bounded(OUTPUT_CAPACITY);
+    let (endpoint_tx, endpoint_rx) = bounded::<Endpoint>(1);
     cx.background_executor()
         .spawn(async move {
             match endpoint.await {
-                Some(endpoint) => hermes_net::run(endpoint, command_queue, output_queue).await,
+                Some(endpoint) => {
+                    let _ = endpoint_tx.try_send(endpoint.clone());
+                    hermes_net::run(endpoint, command_queue, output_queue).await
+                }
                 None => {
                     let _ = output_queue.send(Output::State(ConnState::Refused)).await;
                 }
@@ -178,9 +185,11 @@ fn show(
         .spawn(write(cache.clone(), pending));
     let (sign_out, signed_out) = bounded::<()>(1);
     let (ask, asked) = bounded::<Input>(COMMAND_CAPACITY);
+    let (sidebar_tx, sidebar_rx) = bounded::<SidebarEvent>(COMMAND_CAPACITY);
     let opening = gpui_kit::open_window(window_options(), cx, {
         let ask = ask.clone();
         let pref_saves = saves.clone();
+        let sidebar_tx = sidebar_tx.clone();
         move |window, cx| {
             cx.new(|cx| {
                 let send = ask.clone();
@@ -193,6 +202,7 @@ fn show(
                     cx,
                 );
                 wire(&mut view, &ask, sign_out, pref_saves, cx);
+                wire_sidebar::wire(&mut view, &ask, &sidebar_tx);
                 view
             })
         }
@@ -221,8 +231,10 @@ fn show(
             started: Instant::now(),
             saved,
             busy: false,
+            sidebar: SidebarWiring::default(),
         });
         run(&shell, outputs, asked, signed_out, cx);
+        run_sidebar(&shell, endpoint_rx, sidebar_rx, cx);
         Ok(handle)
     })
 }
@@ -353,6 +365,41 @@ fn run(
     .detach();
 }
 
+fn run_sidebar(
+    shell: &Entity<Shell>,
+    endpoint_rx: Receiver<Endpoint>,
+    sidebar_rx: Receiver<SidebarEvent>,
+    cx: &mut AsyncApp,
+) {
+    cx.spawn({
+        let shell = shell.clone();
+        async move |cx| {
+            if let Ok(endpoint) = endpoint_rx.recv().await {
+                shell.update(cx, |shell, _| shell.sidebar.set_endpoint(endpoint));
+            }
+        }
+    })
+    .detach();
+    cx.spawn({
+        let shell = shell.clone();
+        async move |cx| {
+            while let Ok(event) = sidebar_rx.recv().await {
+                shell.update(cx, |shell, cx| {
+                    shell.sidebar.handle_event(
+                        event,
+                        &shell.client,
+                        &shell.asks,
+                        &shell.view,
+                        shell.window,
+                        cx,
+                    );
+                });
+            }
+        }
+    })
+    .detach();
+}
+
 impl Shell {
     fn output(&mut self, output: Output, cx: &mut Context<Self>) {
         match output {
@@ -442,6 +489,7 @@ impl Shell {
             view.update(cx, |view, cx| {
                 view.set_bots(&bots, cx);
                 view.set_selected(selected, window, cx);
+                self.sidebar.on_present(&self.client, &self.asks, view, cx);
                 view.set_rows(&rows, cx);
                 view.set_link(link, window, cx);
                 view.set_routines(self.client.routines(), cx);

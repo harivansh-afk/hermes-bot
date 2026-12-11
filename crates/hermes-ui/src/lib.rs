@@ -1,6 +1,8 @@
 mod avatar;
+mod avatar_editor;
 mod composer;
 mod connect;
+mod context_menu;
 mod form;
 mod header;
 mod icon;
@@ -20,11 +22,16 @@ pub use composer::{Composer, InterruptHandler, SendHandler};
 pub use connect::{ConnectHandler, ConnectView};
 pub use icon::Assets;
 pub use motion::WindowPrefs;
-pub use new_bot::CreateBotHandler;
-pub use sidebar::{ClickHandler, SelectBotHandler};
+pub use new_bot::{CreateBotHandler, CreateBotWithLookHandler};
+pub use sidebar::{
+    BotLook, BotProfileHandler, ClickHandler, CreateChatHandler, DeleteChatHandler,
+    MarkBotUnreadHandler, MarkChatUnreadHandler, MessageSearchHandler, MessageSearchHit,
+    MoveBotSectionHandler, PinBotHandler, PinChatHandler, RenameBotHandler, RenameChatHandler,
+    SaveLookHandler, SelectBotHandler, SelectChatHandler, SidebarActions, UnpinBotHandler,
+};
 pub use tokens::{Appearance, Palette};
 pub use transcript::{AnswerHandler, Transcript};
-pub use window::{BotWindow, PrefsHandler, ToggleSidebar, WindowState};
+pub use window::{BotWindow, NewChat, PrefsHandler, ToggleSidebar, WindowState};
 
 pub struct Shell;
 

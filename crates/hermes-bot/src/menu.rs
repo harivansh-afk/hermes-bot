@@ -1,6 +1,6 @@
 use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
-use hermes_ui::{BotWindow, ToggleSidebar};
+use hermes_ui::{BotWindow, NewChat, ToggleSidebar};
 
 use crate::app::in_active_window;
 
@@ -52,6 +52,7 @@ pub fn init(cx: &mut App) {
         ]),
         Menu::new("File").items([
             MenuItem::action("New Bot", NewBot),
+            MenuItem::action("New Chat", NewChat),
             MenuItem::separator(),
             MenuItem::action("Close Window", CloseWindow),
         ]),
