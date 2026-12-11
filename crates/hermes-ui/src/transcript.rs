@@ -1178,11 +1178,14 @@ impl Transcript {
             (args.max_w - tokens::BUBBLE_PAD_X * 2.0).max(0.0)
         };
         let rendered_blocks = self.render_message_blocks(row.id, &parsed_blocks, inner_max_w, cx);
-        let has_table = parsed_blocks
-            .iter()
-            .any(|block| matches!(block.kind, BlockKind::Table { .. }));
-        let bubble = if has_table {
-            render_assistant_with_tables(text, &parsed_blocks, rendered_blocks, args)
+        let has_card = parsed_blocks.iter().any(|block| {
+            matches!(
+                block.kind,
+                BlockKind::Table { .. } | BlockKind::Callout { .. }
+            )
+        });
+        let bubble = if has_card {
+            render_assistant_with_cards(text, &parsed_blocks, rendered_blocks, args)
         } else {
             render_assistant_bubble(
                 "transcript-assistant",
@@ -1757,7 +1760,7 @@ fn render_assistant_bubble(
         .into_any_element()
 }
 
-fn render_assistant_with_tables(
+fn render_assistant_with_cards(
     text: &str,
     parsed_blocks: &[Block],
     rendered_blocks: Vec<AnyElement>,
@@ -1778,7 +1781,10 @@ fn render_assistant_with_tables(
         )
     };
     for (block, element) in parsed_blocks.iter().zip(rendered_blocks) {
-        if matches!(block.kind, BlockKind::Table { .. }) {
+        if matches!(
+            block.kind,
+            BlockKind::Table { .. } | BlockKind::Callout { .. }
+        ) {
             if !prose.is_empty() {
                 parts.push(bubble_of(
                     std::mem::take(&mut prose),

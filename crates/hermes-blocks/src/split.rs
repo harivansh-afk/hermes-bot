@@ -66,6 +66,19 @@ pub enum BlockKind {
         checked: bool,
         text: String,
     },
+    Callout {
+        kind: CalloutKind,
+        body: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalloutKind {
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -544,6 +557,18 @@ fn collect_raw_items(seg: &str, children: &[Node], streaming_tail: bool) -> Vec<
                 items.push(build_paragraph_item(seg, para, is_last, streaming_tail));
                 idx += 1;
             }
+            Node::Blockquote(_)
+                if let Some((start, end)) = node_span(&children[idx])
+                    && let Some((kind, body)) = parse_callout(&seg[start..end]) =>
+            {
+                let closed = !streaming_tail || !is_last || has_blank_line(&seg[end..]);
+                items.push(RawItem {
+                    start,
+                    kind: BlockKind::Callout { kind, body },
+                    closed,
+                });
+                idx += 1;
+            }
             other => {
                 if let Some((start, end)) = node_span(other) {
                     let closed = !streaming_tail || !is_last || has_blank_line(&seg[end..]);
@@ -903,6 +928,31 @@ fn map_alignment(kind: &AlignKind) -> Alignment {
         AlignKind::Right => Alignment::Right,
         AlignKind::Center => Alignment::Center,
     }
+}
+
+fn parse_callout(quote: &str) -> Option<(CalloutKind, String)> {
+    let mut lines = quote.lines().map(|line| {
+        let rest = line.trim_start().strip_prefix('>').unwrap_or(line);
+        rest.strip_prefix(' ').unwrap_or(rest)
+    });
+    let first = lines.next()?.trim_start();
+    let close = first.find(']')?;
+    let marker = first.strip_prefix("[!")?.get(..close - 2)?;
+    let kind = match marker.to_ascii_uppercase().as_str() {
+        "NOTE" => CalloutKind::Note,
+        "TIP" => CalloutKind::Tip,
+        "IMPORTANT" => CalloutKind::Important,
+        "WARNING" => CalloutKind::Warning,
+        "CAUTION" => CalloutKind::Caution,
+        _ => return None,
+    };
+    let lead = first[close + 1..].trim();
+    let body = std::iter::once(lead)
+        .filter(|text| !text.is_empty())
+        .chain(lines)
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some((kind, body.trim().to_owned()))
 }
 
 fn node_span(node: &Node) -> Option<(usize, usize)> {

@@ -342,21 +342,6 @@ fn e2e_sidebar() {
         |window| window.try_find("sidebar-chats-reveal-default").is_none(),
     );
 
-    right_click(&mut cx, handle, "roster-row-default");
-    wait_until(
-        &mut cx,
-        handle,
-        "default bot menu without Unpin",
-        |window| {
-            window.try_find("ctx-bot-unread").is_some() && window.try_find("ctx-bot-pin").is_none()
-        },
-    );
-    cx.update_window(handle, |_, window, cx| window.press("escape", cx))
-        .expect("window open");
-    wait_until(&mut cx, handle, "the menu closes", |window| {
-        window.try_find("context-menu").is_none()
-    });
-
     click(&mut cx, handle, "chat-header-identity");
     wait_settled(
         &mut cx,
@@ -388,6 +373,83 @@ fn e2e_sidebar() {
         default_profile.ui_meta.as_ref().unwrap()["hermes-bot"]["pinned"],
         serde_json::json!(true)
     );
+
+    right_click(&mut cx, handle, "roster-row-default");
+    wait_until(&mut cx, handle, "Unpin on the default bot", |window| {
+        window
+            .try_find("ctx-bot-pin")
+            .is_some_and(|el| el.label() == Some("Unpin"))
+    });
+    click(&mut cx, handle, "ctx-bot-pin");
+    let default_is_row = |window: &mut Window| {
+        window.try_find("roster-row-default").is_some()
+            && window.try_find("sidebar-pinned").is_none_or(|_| {
+                window
+                    .within("sidebar-pinned")
+                    .try_find("roster-row-default")
+                    .is_none()
+            })
+    };
+    wait_until(
+        &mut cx,
+        handle,
+        "the unpinned default bot is a row",
+        |window| default_is_row(window),
+    );
+    wait_for_profile(&direct, "default", "server unpin on default", |row| {
+        row.ui_meta
+            .as_ref()
+            .is_some_and(|meta| meta["hermes-bot"]["pinned"] == serde_json::json!(false))
+    });
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .expect("close window before restart");
+    cx.run_until_parked();
+
+    let restarting = cx.update(|cx| {
+        let ep = endpoint.clone();
+        hermes_bot::open(
+            ep.clone(),
+            setup(&cache1, 10, move || Some(ep.clone()), &forgotten),
+            cx,
+        )
+    });
+    let handle = opened(&mut cx, restarting);
+    cx.update_window(handle, |_, window, _| {
+        assert!(
+            default_is_row(window),
+            "the cache keeps the default unpinned"
+        );
+    })
+    .expect("window open");
+    wait_until(
+        &mut cx,
+        handle,
+        "the default bot is still a row once online",
+        |window| default_is_row(window) && window.try_find("link-banner").is_none(),
+    );
+    wait_for_history(
+        &mut cx,
+        handle,
+        "Bot Chat history with the default unpinned",
+    );
+    right_click(&mut cx, handle, "roster-row-default");
+    wait_until(&mut cx, handle, "Pin on the default bot", |window| {
+        window
+            .try_find("ctx-bot-pin")
+            .is_some_and(|el| el.label() == Some("Pin"))
+    });
+    click(&mut cx, handle, "ctx-bot-pin");
+    wait_until(
+        &mut cx,
+        handle,
+        "the default bot is a tile again",
+        |window| !default_is_row(window),
+    );
+    wait_for_profile(&direct, "default", "server pin on default", |row| {
+        row.ui_meta
+            .as_ref()
+            .is_some_and(|meta| meta["hermes-bot"]["pinned"] == serde_json::json!(true))
+    });
 
     cx.update_window(handle, |_, window, _| window.remove_window())
         .expect("close first window");

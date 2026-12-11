@@ -871,6 +871,9 @@ pub const STEP_ICON_SIZE: f32 = 14.0;
 
 pub const BLOCK_GAP: f32 = 10.0;
 pub const MESSAGE_SEGMENT_GAP: f32 = 12.0;
+pub const CALLOUT_TITLE_GAP: f32 = 6.0;
+pub const CALLOUT_ICON_GAP: f32 = 8.0;
+pub const CALLOUT_ICON_SIZE: f32 = 16.0;
 pub const BLOCK_RADIUS: f32 = 12.0;
 pub const CODE_BLOCK_RADIUS: f32 = 10.0;
 pub const CODE_BLOCK_PAD_X: f32 = 10.0;
@@ -1040,21 +1043,22 @@ pub const CHAT_SUBROW_SPACING: f32 = 2.0;
 pub const CHAT_DOT_SIZE: f32 = 7.0;
 pub const CHAT_PIN_ICON_SIZE: f32 = 12.0;
 
-pub const MENU_WIDTH: f32 = 200.0;
+pub const MENU_WIDTH: f32 = 202.0;
 pub const MENU_PINNED_WIDTH: f32 = 212.0;
 pub const MENU_SERVER_WIDTH: f32 = 244.0;
 pub const MENU_SUBMENU_WIDTH: f32 = 180.0;
 pub const MENU_ITEM_GAP: f32 = 2.0;
-pub const MENU_SEPARATOR_HEIGHT: f32 = 6.0;
-pub const MENU_SEPARATOR_LINE_TOP: f32 = 4.0;
-pub const MENU_ROW_PAD_X: f32 = 8.0;
-pub const MENU_ROW_GAP: f32 = 8.0;
+pub const MENU_SEPARATOR_HEIGHT: f32 = 11.0;
+pub const MENU_SEPARATOR_LINE_TOP: f32 = 5.0;
+pub const MENU_ROW_PAD_X: f32 = 12.0;
+pub const MENU_ROW_GAP: f32 = 4.0;
 pub const MENU_ICON_SIZE: f32 = 16.0;
-pub const MENU_POINTER_OFFSET_X: f32 = 8.0;
-pub const MENU_POINTER_OFFSET_Y: f32 = 1.0;
+pub const MENU_POINTER_OFFSET_X: f32 = 1.0;
+pub const MENU_POINTER_OFFSET_Y: f32 = -6.0;
 pub const MENU_ANCHOR_GAP: f32 = 4.0;
 pub const MENU_VIEWPORT_MARGIN: f32 = 8.0;
-pub const RADIUS_MENU: f32 = 12.0;
+pub const RADIUS_MENU: f32 = 16.0;
+pub const RADIUS_MENU_ITEM: f32 = 10.0;
 
 pub const RAIL_POPOVER_WIDTH: f32 = 224.0;
 pub const RAIL_POPOVER_OFFSET_X: f32 = 8.0;
@@ -1062,6 +1066,13 @@ pub const RAIL_POPOVER_PAD: f32 = 8.0;
 
 pub const DROP_INDICATOR_HEIGHT: f32 = 2.0;
 pub const PIN_DROP_ZONE_HEIGHT: f32 = 52.0;
+pub const DRAG_GHOST_WIDTH: f32 = 82.0;
+pub const DRAG_GHOST_HEIGHT: f32 = 80.0;
+pub const DRAG_GHOST_AVATAR: f32 = 48.0;
+pub const DRAG_GHOST_PAD_TOP: f32 = 6.0;
+pub const DRAG_SOURCE_OPACITY: f32 = 0.35;
+pub const HIDDEN_DROP_HEIGHT: f32 = 30.0;
+pub const HIDDEN_DROP_GAP: f32 = 10.0;
 pub const SECTION_CHEVRON_SIZE: f32 = 12.0;
 pub const SECTION_HEADER_GAP: f32 = 4.0;
 

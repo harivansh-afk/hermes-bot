@@ -19,4 +19,4 @@ pub use links::{
     GitHubKind, InlineCodeKind, InlineSpan, LinkKind, bind_trailing_punctuation,
     classify_inline_code, classify_link, inline_spans,
 };
-pub use split::{Alignment, Block, BlockKind, Image, MediaKind, split};
+pub use split::{Alignment, Block, BlockKind, CalloutKind, Image, MediaKind, split};

@@ -716,7 +716,10 @@ impl BotWindow {
     }
 
     pub fn dismiss_top_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.context_menu.take().is_some()
+        if cx.stop_active_drag(window) {
+            self.drop_hover = None;
+            cx.notify();
+        } else if self.context_menu.take().is_some()
             || self.confirm.take().is_some()
             || self.name_prompt.take().is_some()
             || self.avatar_editor.take().is_some()
@@ -1430,7 +1433,12 @@ impl BotWindow {
         let entity = cx.entity();
         DetailsCallbacks {
             on_close: close_details,
-            on_manage: Self::handler(cx, |this, window, cx| this.open_bot_menu(window, cx)),
+            on_manage: Rc::new({
+                let entity = entity.clone();
+                move |anchor, window, cx| {
+                    entity.update(cx, |this, cx| this.open_bot_menu(anchor, window, cx));
+                }
+            }),
             on_resize_start: start_details_resize,
             on_resize_reset: reset_details,
             on_select_tab: Rc::new({
@@ -1985,10 +1993,17 @@ impl BotWindow {
         cx.notify();
     }
 
-    fn open_bot_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_bot_menu(
+        &mut self,
+        anchor: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(bot) = self.active_bot().cloned() {
-            let anchor = window.mouse_position();
-            self.open_bot_context(bot, anchor, false, window, cx);
+            self.open_bot_context(bot, anchor.origin, false, window, cx);
+            if let Some(menu) = &mut self.context_menu {
+                menu.position = point(anchor.left(), anchor.bottom() + px(tokens::MENU_ANCHOR_GAP));
+            }
         }
     }
 
@@ -2283,6 +2298,13 @@ impl BotWindow {
         cx: &mut Context<Self>,
     ) {
         self.drop_hover = None;
+        if target == DropTarget::Hide {
+            if let Some(hide) = self.sidebar_actions.on_hide_bot.clone() {
+                hide(&drag.profile, window, cx);
+            }
+            cx.notify();
+            return;
+        }
         let (pinned, _) = roster_order(self.bots.iter().filter(|b| !b.hidden));
         let order: Vec<String> = pinned.into_iter().map(|b| b.profile.clone()).collect();
         let section = self
@@ -2293,7 +2315,7 @@ impl BotWindow {
         let pin_index = match target {
             DropTarget::PinAt(index) => Some(index),
             DropTarget::PinEmpty => Some(0),
-            DropTarget::Section(_) | DropTarget::Uncategorized => None,
+            DropTarget::Section(_) | DropTarget::Uncategorized | DropTarget::Hide => None,
         };
         let to_section = match &target {
             DropTarget::Section(name) => Some(name.as_str()),
@@ -2447,11 +2469,7 @@ impl Render for BotWindow {
             });
         });
         let on_new_bot = Self::handler(cx, |this, window, cx| this.new_bot(window, cx));
-        let on_shortcuts = Self::handler(cx, |this, window, cx| this.open_shortcuts(window, cx));
         let on_search = Self::handler(cx, |this, window, cx| this.open_palette(window, cx));
-        let on_settings = Self::handler(cx, |this, window, cx| {
-            this.open_settings_modal(SettingsTab::General, window, cx)
-        });
         let on_server: BoundsHandler = Rc::new({
             let entity = entity.clone();
             move |anchor, window, cx| {
@@ -2485,8 +2503,6 @@ impl Render for BotWindow {
                 on_create_chat: on_create_chat.clone(),
                 on_new_bot,
                 on_search,
-                on_settings,
-                on_shortcuts,
                 on_server,
                 on_resize_start: on_sidebar_resize,
                 on_bot_context,
