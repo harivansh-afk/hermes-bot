@@ -23,6 +23,9 @@ use hermes_ui::{
     WindowPrefs, WindowState, shortcuts::SHORTCUTS, steps, tokens,
 };
 
+#[path = "render/runner.rs"]
+mod runner;
+
 const BG_HEX: u32 = 0xf9f8f7;
 const BG_RGBA: [u8; 4] = [0xf9, 0xf8, 0xf7, 0xff];
 const PAD: f32 = 16.0;
@@ -6933,66 +6936,66 @@ fn assert_drag_to_pin_ghost_and_drops(cx: &mut HeadlessAppContext) {
         "dropping a tile on another reorders the tiles"
     );
 }
+
+#[rustfmt::skip]
+const SECTIONS: &[runner::Section] = &[
+    ("render_shell", "chrome", render_shell),
+    ("render_avatars", "avatar", render_avatars),
+    ("render_window_and_assert", "chrome", render_window_and_assert),
+    ("assert_sidebar_resize_rail_and_persistence", "sidebar", assert_sidebar_resize_rail_and_persistence),
+    ("assert_pinned_tiles_and_star_badge", "sidebar", assert_pinned_tiles_and_star_badge),
+    ("assert_header_and_details_responsive", "details", assert_header_and_details_responsive),
+    ("assert_titlebar_buttons_and_pressed_state", "chrome", assert_titlebar_buttons_and_pressed_state),
+    ("assert_header_and_menu_centring", "chrome", assert_header_and_menu_centring),
+    ("assert_details_divider", "details", assert_details_divider),
+    ("assert_bubbles_tint_emoji_and_grouping", "chat", assert_bubbles_tint_emoji_and_grouping),
+    ("assert_composer_shape_model_and_keys", "chat", assert_composer_shape_model_and_keys),
+    ("assert_scroll_to_bottom_and_motion", "chat", assert_scroll_to_bottom_and_motion),
+    ("assert_roster_ordering_and_streaming_tail", "sidebar", assert_roster_ordering_and_streaming_tail),
+    ("assert_approval_card_answers", "cards", assert_approval_card_answers),
+    ("assert_stop_button_and_working_indicator", "chat", assert_stop_button_and_working_indicator),
+    ("assert_empty_chat", "chat", assert_empty_chat),
+    ("render_markdown", "markdown", render_markdown),
+    ("assert_selection_spans_blocks", "markdown", assert_selection_spans_blocks),
+    ("assert_icons_centred", "chrome", assert_icons_centred),
+    ("assert_wide_table_card_and_scroll", "markdown", assert_wide_table_card_and_scroll),
+    ("assert_code_block_card", "markdown", assert_code_block_card),
+    ("assert_callout_card", "markdown", assert_callout_card),
+    ("assert_many_columns_scroll", "markdown", assert_many_columns_scroll),
+    ("assert_top_fade_over_table", "markdown", assert_top_fade_over_table),
+    ("assert_bubbles_and_banners_fit_at_all_widths", "chat", assert_bubbles_and_banners_fit_at_all_widths),
+    ("assert_connect_view", "chrome", assert_connect_view),
+    ("assert_dialog_details_and_pages", "chrome", assert_dialog_details_and_pages),
+    ("assert_chrome_blocks_both_themes", "markdown", assert_chrome_blocks_both_themes),
+    ("assert_chrome_activity_and_step_list", "chat", assert_chrome_activity_and_step_list),
+    ("assert_chrome_hover_tray_reactions_context_and_attachments", "chat", assert_chrome_hover_tray_reactions_context_and_attachments),
+    ("assert_chrome_dates_unread_system_and_grouped_corners", "chat", assert_chrome_dates_unread_system_and_grouped_corners),
+    ("assert_chrome_streaming_stability", "chat", assert_chrome_streaming_stability),
+    ("assert_details_sections_and_routine_dialog", "details", assert_details_sections_and_routine_dialog),
+    ("assert_composer_states_picker_attachments_reply_drafts_slash", "chat", assert_composer_states_picker_attachments_reply_drafts_slash),
+    ("assert_composer_send_with_cmd_enter", "chat", assert_composer_send_with_cmd_enter),
+    ("assert_command_palette", "palette", assert_command_palette),
+    ("assert_shortcuts_sheet_and_bindings", "chrome", assert_shortcuts_sheet_and_bindings),
+    ("assert_settings_modal_tabs_and_theme", "settings", assert_settings_modal_tabs_and_theme),
+    ("assert_banner_retry_and_edit_actions", "chat", assert_banner_retry_and_edit_actions),
+    ("assert_cards_approval_and_clarify", "cards", assert_cards_approval_and_clarify),
+    ("assert_cards_batch_and_form", "cards", assert_cards_batch_and_form),
+    ("assert_cards_masked_secret_and_sudo", "cards", assert_cards_masked_secret_and_sudo),
+    ("assert_cards_subagent_and_checklist", "cards", assert_cards_subagent_and_checklist),
+    ("assert_sidebar_v2_chats_sections_and_hidden", "sidebar", assert_sidebar_v2_chats_sections_and_hidden),
+    ("assert_row_hover_menus_and_jitter_clicks", "sidebar", assert_row_hover_menus_and_jitter_clicks),
+    ("assert_avatar_attend_and_fill_shape", "avatar", assert_avatar_attend_and_fill_shape),
+    ("assert_first_launch_rows_and_subrows", "sidebar", assert_first_launch_rows_and_subrows),
+    ("assert_chat_reveal_animates", "sidebar", assert_chat_reveal_animates),
+    ("assert_sidebar_v2_context_menus_and_dialogs", "sidebar", assert_sidebar_v2_context_menus_and_dialogs),
+    ("assert_sidebar_v2_rail_popover_and_drag_indicator", "sidebar", assert_sidebar_v2_rail_popover_and_drag_indicator),
+    ("assert_avatars_scale_with_zoom", "avatar", assert_avatars_scale_with_zoom),
+    ("assert_long_chat_list_scrolls_above_the_bottom_bar", "sidebar", assert_long_chat_list_scrolls_above_the_bottom_bar),
+    ("assert_drag_to_pin_ghost_and_drops", "sidebar", assert_drag_to_pin_ghost_and_drops),
+];
+
 fn main() {
-    let mut cx = HeadlessAppContext::with_platform(
-        gpui_kit::platform::current_platform(true).text_system(),
-        Arc::new(hermes_ui::Assets),
-        gpui_kit::platform::current_headless_renderer,
-    );
-    cx.update(gpui_kit::init);
-    render_shell(&mut cx);
-    render_avatars(&mut cx);
-    render_window_and_assert(&mut cx);
-    assert_sidebar_resize_rail_and_persistence(&mut cx);
-    assert_pinned_tiles_and_star_badge(&mut cx);
-    assert_header_and_details_responsive(&mut cx);
-    assert_titlebar_buttons_and_pressed_state(&mut cx);
-    assert_header_and_menu_centring(&mut cx);
-    assert_details_divider(&mut cx);
-    assert_bubbles_tint_emoji_and_grouping(&mut cx);
-    assert_composer_shape_model_and_keys(&mut cx);
-    assert_scroll_to_bottom_and_motion(&mut cx);
-    assert_roster_ordering_and_streaming_tail(&mut cx);
-    assert_approval_card_answers(&mut cx);
-    assert_stop_button_and_working_indicator(&mut cx);
-    assert_empty_chat(&mut cx);
-    render_markdown(&mut cx);
-    assert_selection_spans_blocks(&mut cx);
-    assert_icons_centred(&mut cx);
-    assert_wide_table_card_and_scroll(&mut cx);
-    assert_code_block_card(&mut cx);
-    assert_callout_card(&mut cx);
-    assert_many_columns_scroll(&mut cx);
-    assert_top_fade_over_table(&mut cx);
-    assert_bubbles_and_banners_fit_at_all_widths(&mut cx);
-    assert_connect_view(&mut cx);
-    assert_dialog_details_and_pages(&mut cx);
-    assert_chrome_blocks_both_themes(&mut cx);
-    assert_chrome_activity_and_step_list(&mut cx);
-    assert_chrome_hover_tray_reactions_context_and_attachments(&mut cx);
-    assert_chrome_dates_unread_system_and_grouped_corners(&mut cx);
-    assert_chrome_streaming_stability(&mut cx);
-    assert_details_sections_and_routine_dialog(&mut cx);
-    assert_composer_states_picker_attachments_reply_drafts_slash(&mut cx);
-    assert_composer_send_with_cmd_enter(&mut cx);
-    assert_command_palette(&mut cx);
-    assert_shortcuts_sheet_and_bindings(&mut cx);
-    assert_settings_modal_tabs_and_theme(&mut cx);
-    assert_banner_retry_and_edit_actions(&mut cx);
-    assert_cards_approval_and_clarify(&mut cx);
-    assert_cards_batch_and_form(&mut cx);
-    assert_cards_masked_secret_and_sudo(&mut cx);
-    assert_cards_subagent_and_checklist(&mut cx);
-    assert_sidebar_v2_chats_sections_and_hidden(&mut cx);
-    assert_row_hover_menus_and_jitter_clicks(&mut cx);
-    assert_avatar_attend_and_fill_shape(&mut cx);
-    assert_first_launch_rows_and_subrows(&mut cx);
-    assert_chat_reveal_animates(&mut cx);
-    assert_sidebar_v2_context_menus_and_dialogs(&mut cx);
-    assert_sidebar_v2_rail_popover_and_drag_indicator(&mut cx);
-    assert_avatars_scale_with_zoom(&mut cx);
-    assert_long_chat_list_scrolls_above_the_bottom_bar(&mut cx);
-    assert_drag_to_pin_ghost_and_drops(&mut cx);
+    runner::run(SECTIONS);
 }
 
 fn sample_chats() -> Vec<ChatSummary> {
