@@ -3394,61 +3394,52 @@ fn halo_to_shape_ratio(
     )
 }
 
-fn assert_look_grids(window: &mut Window, prefix: &str, lift: f32) {
+fn assert_look_grids(window: &mut Window, prefix: &str) {
     let card = window
-        .find(SharedString::from(format!("{prefix}-card")))
+        .find(SharedString::from(format!("{prefix}-avatar-card")))
         .bounds();
+    assert_eq!(card.size, size(px(408.0), px(186.0)), "avatar card");
+    let shape_pitch = 48.0 + 20.0 / 3.0;
     let shapes = Shape::PICKER.map(|shape| format!("{prefix}-shape-{}", shape.as_str()));
     for (index, id) in shapes.iter().enumerate() {
-        let (row, col) = if index < 10 {
-            (index / 5, index % 5)
+        let (x, y) = if index < 7 {
+            (16.0 + shape_pitch * index as f32, 12.0)
         } else {
-            (2, index - 10)
+            (
+                16.0 + shape_pitch / 2.0 + shape_pitch * (index - 7) as f32,
+                68.0,
+            )
         };
-        let row_x = if row < 2 { 84.0 } else { 140.0 };
-        assert_offset(
-            card,
-            window,
-            id,
-            (row_x + 56.0 * col as f32, 237.0 + 56.0 * row as f32 - lift),
-            (48.0, 48.0),
-        );
+        assert_offset(card, window, id, (x, y), (48.0, 48.0));
     }
+    assert_offset(
+        card,
+        window,
+        &format!("{prefix}-hairline"),
+        (16.0, 131.0),
+        (376.0, 1.0),
+    );
+    let color_pitch = 28.0 + 40.0 / 11.0;
     for (index, color) in Color::ALL.iter().enumerate() {
         let id = format!("{prefix}-color-{}", color.as_str());
-        let (row, col) = (index / 6, index % 6);
         assert_offset(
             card,
             window,
             &id,
-            (104.0 + 40.0 * col as f32, 422.0 + 40.0 * row as f32 - lift),
-            (32.0, 32.0),
+            (16.0 + color_pitch * index as f32, 145.0),
+            (28.0, 28.0),
         );
         let swatch = window
             .within(SharedString::from(id.clone()))
             .find("swatch")
             .bounds();
-        assert_eq!(swatch.size, size(px(24.0), px(24.0)));
+        assert_eq!(swatch.size, size(px(22.0), px(22.0)));
     }
     let selected_shapes = shapes
         .iter()
         .filter(|id| window.find(SharedString::from((*id).clone())).selected() == Some(true))
         .count();
     assert_eq!(selected_shapes, 1);
-    assert_offset(
-        card,
-        window,
-        &format!("{prefix}-close"),
-        (398.0, 10.0),
-        (32.0, 32.0),
-    );
-    assert_offset(
-        card,
-        window,
-        &format!("{prefix}-preview"),
-        (164.0, 60.0),
-        (112.0, 112.0),
-    );
 }
 
 fn picked_look(window: &Window) -> (String, String) {
@@ -3484,60 +3475,71 @@ fn picked_look(window: &Window) -> (String, String) {
 fn assert_new_bot_geometry(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
     drive(cx, handle, |window, _| {
         let card = window.find("new-bot-card").bounds();
-        let close = window.find("new-bot-close").bounds();
-        assert_eq!(close.size, size(px(32.0), px(32.0)));
-        assert_eq!(card.right() - close.right(), px(10.5));
-        assert_eq!(close.center().y - card.top(), px(26.0));
-        let preview = window.find("new-bot-preview").bounds();
-        assert_eq!(preview.size, size(px(112.0), px(112.0)));
-        assert_eq!(preview.top() - card.top(), px(60.5));
-        assert_eq!(preview.center().x, card.center().x);
-        let field = window.find("new-bot-name").bounds();
-        assert_eq!(field.size, size(px(408.0), px(36.0)));
-        assert_eq!(field.top() - preview.bottom(), px(8.0));
-        assert_eq!(field.center().x, card.center().x);
-    });
-    drive(cx, handle, |window, _| {
-        let cell = |shape: Shape| {
-            window
-                .find(SharedString::from(format!(
-                    "new-bot-shape-{}",
-                    shape.as_str()
-                )))
-                .bounds()
-        };
-        let first = cell(Shape::PICKER[0]);
-        assert_eq!(first.size, size(px(48.0), px(48.0)));
-        assert_eq!(cell(Shape::PICKER[1]).left() - first.left(), px(56.0));
-        assert_eq!(cell(Shape::PICKER[5]).top() - first.top(), px(56.0));
-        assert_eq!(cell(Shape::PICKER[10]).top() - first.top(), px(112.0));
-        assert_eq!(
-            cell(Shape::PICKER[12]).center().x,
-            cell(Shape::PICKER[7]).center().x + px(56.0)
+        assert_eq!(card.origin.x, px(300.0), "card x");
+        assert_eq!(card.size.width, px(440.0), "card width");
+        assert!(
+            (f32::from(card.size.height) - 527.0).abs() <= 1.0,
+            "card height {card:?}"
         );
-    });
-    drive(cx, handle, |window, _| {
-        let swatch = |color: Color| {
-            window
-                .find(SharedString::from(format!(
-                    "new-bot-color-{}",
-                    color.as_str()
-                )))
-                .bounds()
-        };
-        let first = swatch(Color::ALL[0]);
-        assert_eq!(first.size, size(px(32.0), px(32.0)));
-        assert_eq!(swatch(Color::ALL[1]).left() - first.left(), px(40.0));
-        assert_eq!(swatch(Color::ALL[6]).top() - first.top(), px(40.0));
-        let card = window.find("new-bot-card").bounds();
-        let cancel = window.find("new-bot-cancel").bounds();
+        assert!(
+            (116.0..=117.0).contains(&f32::from(card.top())),
+            "card top {card:?}"
+        );
+        let title = window.find("new-bot-title").bounds();
+        assert_near(title.center().x, 520.0, "title centred");
+        assert_offset(card, window, "new-bot-close", (392.0, 16.0), (32.0, 32.0));
+        assert_offset(
+            card,
+            window,
+            "new-bot-preview",
+            (164.0, 64.0),
+            (112.0, 112.0),
+        );
+        assert_offset(card, window, "new-bot-name", (16.0, 199.0), (408.0, 36.0));
+        assert_offset(
+            card,
+            window,
+            "new-bot-avatar-card",
+            (16.0, 272.0),
+            (408.0, 186.0),
+        );
+        assert_offset(card, window, "new-bot-cancel", (16.0, 479.0), (200.0, 33.0));
+        assert_offset(
+            card,
+            window,
+            "new-bot-create",
+            (224.0, 479.0),
+            (200.0, 33.0),
+        );
+        assert_near(title.top() - card.top(), 20.0, "title top");
+        assert_near(title.size.height, 25.0, "title height");
         let create = window.find("new-bot-create").bounds();
-        assert_eq!(cancel.size, size(px(71.0), px(32.0)));
-        assert_eq!(create.size, size(px(68.0), px(32.0)));
-        assert_eq!(card.right() - create.right(), px(12.5));
-        assert_eq!(create.left() - cancel.right(), px(8.0));
-        assert_eq!(card.bottom() - create.bottom(), px(12.5));
+        assert_near(
+            card.bottom() - create.bottom(),
+            15.0,
+            "card bottom below the buttons",
+        );
+        assert!(window.try_find("new-bot-description").is_none());
     });
+    let field = cx
+        .update_window(handle, |_, window, _| window.find("new-bot-name").bounds())
+        .unwrap();
+    let inner = bounds(
+        point(
+            (field.left() + px(8.0)) * SCALE_2X,
+            (field.center().y - px(8.0)) * SCALE_2X,
+        ),
+        size(
+            (field.size.width - px(16.0)) * SCALE_2X,
+            px(16.0) * SCALE_2X,
+        ),
+    );
+    let ink = Shot::take(cx, handle).ink(inner, false, inner.origin);
+    assert!(
+        (332.0..=335.0).contains(&(ink[0] / SCALE_2X)),
+        "the placeholder text box starts at x=332 (ink after the glyph bearing), got {}",
+        ink[0] / SCALE_2X
+    );
     assert_icon_centred(cx, handle, "new-bot-close");
 }
 
@@ -3581,19 +3583,7 @@ fn assert_new_bot_dialog(
     let mut looks = HashSet::new();
     drive(cx, handle, |window, _| {
         assert_eq!(window.find("new-bot").role(), Some(Role::Dialog));
-        let card = window.find("new-bot-card").bounds();
-        assert_eq!(card.size.width, px(440.0));
-        assert!((f32::from(card.size.height) - 576.0).abs() <= 1.0);
-        assert_look_grids(window, "new-bot", 0.0);
-        assert_offset(card, window, "new-bot-name", (16.0, 180.0), (408.0, 36.0));
-        let create = window.find("new-bot-create").bounds();
-        let cancel = window.find("new-bot-cancel").bounds();
-        assert_near(card.right() - create.right(), 12.0, "create right inset");
-        assert_near(create.origin.x - cancel.right(), 8.0, "button gap");
-        assert_near(create.origin.y - card.origin.y, 532.0, "create y");
-        assert_eq!(create.size.height, px(32.0));
-        assert_eq!(cancel.size.height, px(32.0));
-        assert!(window.try_find("new-bot-description").is_none());
+        assert_look_grids(window, "new-bot");
         looks.insert(picked_look(window));
     });
     assert_new_bot_geometry(cx, handle);
@@ -6215,7 +6205,7 @@ fn assert_sidebar_v2_context_menus_and_dialogs(cx: &mut HeadlessAppContext) {
             px(440.0)
         );
         assert!(window.try_find("avatar-editor-reset").is_some());
-        assert_look_grids(window, "avatar-editor", 44.0);
+        assert_look_grids(window, "avatar-editor");
         window.click("avatar-editor-preview", cx);
         window.click("avatar-editor-shape-heart", cx);
         window.click("avatar-editor-color-violet", cx);
