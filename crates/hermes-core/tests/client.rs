@@ -886,6 +886,36 @@ fn chats_per_bot_merge_live_and_stored_crud_and_protect_bot_chat() {
 }
 
 #[test]
+fn a_mutation_refused_for_revision_conflict_is_resent_at_the_revision_hermes_reports() {
+    let rec = Recording::new(CHATS);
+    let (mut client, side_sid) = open_side_chat(&rec);
+    let delete = one(client.step(
+        Input::DeleteChat {
+            profile: "default".to_owned(),
+            session_id: side_sid,
+        },
+        NOW,
+    ));
+    let retry = one(client.step(
+        Input::Reply {
+            tag: delete.tag,
+            reply: Err(RpcError {
+                code: 4001,
+                message: "revision_conflict".to_owned(),
+                data: Some(json!({
+                    "reason": "revision_conflict",
+                    "revision": 7,
+                    "execution_generation": 1
+                })),
+            }),
+        },
+        NOW,
+    ));
+    assert_eq!(retry.call.params()["operation"], json!("delete"));
+    assert_eq!(retry.call.params()["expected_revision"], json!(7));
+}
+
+#[test]
 fn side_chat_keeps_outbox_and_resumes_across_reconnect() {
     let rec = Recording::new(CHATS);
     let (mut client, side_sid) = open_side_chat(&rec);

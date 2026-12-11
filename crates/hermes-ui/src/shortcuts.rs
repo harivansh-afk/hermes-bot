@@ -141,14 +141,6 @@ impl ShortcutId {
             Self::ScrollToBottom => "scroll-to-bottom",
         }
     }
-
-    pub fn display_keys(self) -> String {
-        SHORTCUTS
-            .iter()
-            .find(|row| row.id == self)
-            .map(|row| row.display_keys.concat())
-            .unwrap_or_default()
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

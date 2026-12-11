@@ -183,7 +183,7 @@ pub const DARK: Palette = Palette {
     bg_elevated_hover: 0x2c2c2c,
     bg_row_hover: 0x1b1b1b,
     bg_code: 0x161616,
-    bg_scrim: 0x000000b2,
+    bg_scrim: 0x000000a6,
     bg_hover: 0xf5f5f50f,
     bg_active: 0xf5f5f514,
     bg_primary: 0xf5f5f5,
@@ -490,7 +490,6 @@ pub const DETAILS_LABEL_PAD_X: f32 = 12.0;
 pub const DETAILS_LABEL_GAP: f32 = 10.0;
 pub const DETAILS_SECTION_GAP: f32 = 20.0;
 pub const DETAILS_CARD_PAD: f32 = 5.0;
-pub const DETAILS_CARD_RADIUS: f32 = 12.0;
 pub const DETAILS_ROW_HEIGHT: f32 = 36.0;
 pub const DETAILS_ROW_HEIGHT_TWO_LINE: f32 = 52.0;
 pub const DETAILS_ROW_PAD_X: f32 = 12.0;
@@ -621,6 +620,14 @@ pub const RADIUS_OVERLAY: f32 = 16.0;
 pub const RADIUS_BUBBLE: f32 = 18.0;
 pub const RADIUS_COMPOSER_COLLAPSED: f32 = 22.0;
 pub const RADIUS_COMPOSER_WRAPPED: f32 = 20.0;
+pub const RADIUS_SETTINGS: f32 = 24.0;
+pub const RADIUS_SETTINGS_CARD: f32 = 24.0;
+pub const RADIUS_NAV_ROW: f32 = 8.0;
+pub const RADIUS_CONTROL: f32 = 8.0;
+pub const RADIUS_KEYCAP: f32 = 4.0;
+pub const RADIUS_PALETTE: f32 = 24.0;
+pub const RADIUS_PALETTE_ROW: f32 = 14.0;
+pub const RADIUS_CARD: f32 = 12.0;
 
 pub const BORDER_HAIRLINE: f32 = 0.5;
 pub const BORDER_CONTROL: f32 = 1.0;
@@ -953,7 +960,6 @@ pub const PALETTE_ROW_HEIGHT: f32 = 48.0;
 pub const PALETTE_ROW_SPACING: f32 = 2.0;
 pub const PALETTE_ROW_PAD_X: f32 = 8.0;
 pub const PALETTE_ROW_GAP: f32 = 8.0;
-pub const PALETTE_ROW_RADIUS: f32 = 12.0;
 pub const PALETTE_LEADING_SLOT: f32 = 32.0;
 pub const PALETTE_ICON_SIZE: f32 = 14.0;
 pub const PALETTE_TITLE_LINE_HEIGHT: f32 = 18.0;
@@ -994,7 +1000,6 @@ pub const SETTINGS_TITLE_LINE_HEIGHT: f32 = 26.0;
 pub const SETTINGS_TITLE_GAP: f32 = 29.0;
 pub const SETTINGS_SECTION_GAP: f32 = 23.0;
 pub const SETTINGS_LABEL_GAP: f32 = 13.0;
-pub const SETTINGS_CARD_RADIUS: f32 = 12.0;
 pub const SETTINGS_ROW_HEIGHT: f32 = 60.0;
 pub const SETTINGS_ROW_PAD_X: f32 = 15.0;
 pub const SETTINGS_CONTROL_HEIGHT: f32 = 32.0;
@@ -1006,9 +1011,8 @@ pub const SETTINGS_DROPDOWN_PAD_LEFT: f32 = 8.0;
 pub const SETTINGS_DROPDOWN_PAD_RIGHT: f32 = 5.0;
 pub const SETTINGS_DROPDOWN_GAP: f32 = 4.0;
 pub const SETTINGS_DROPDOWN_CHEVRON: f32 = 12.0;
-pub const SETTINGS_KEYCAP_SIZE: f32 = 20.0;
-pub const SETTINGS_KEYCAP_RADIUS: f32 = 5.0;
-pub const SETTINGS_KEYCAP_GAP: f32 = 4.0;
+pub const KEYCAP_SIZE: f32 = 20.0;
+pub const KEYCAP_GAP: f32 = 4.0;
 
 pub const BANNER_RETRY_HEIGHT: f32 = 22.0;
 pub const BANNER_RETRY_PAD_X: f32 = 8.0;

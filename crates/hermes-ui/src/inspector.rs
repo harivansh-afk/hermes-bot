@@ -472,14 +472,19 @@ fn section(
                     )
                 }),
         )
-        .child(content)
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-card")))
+                .test_support()
+                .child(content),
+        )
 }
 
 fn card(palette: Palette) -> Div {
     div()
         .w_full()
         .p(px(tokens::DETAILS_CARD_PAD))
-        .rounded(px(tokens::DETAILS_CARD_RADIUS))
+        .rounded(px(tokens::RADIUS_CARD))
         .bg(rgb(palette.bg_elevated))
         .border(px(tokens::BORDER_CONTROL))
         .border_color(rgba(palette.border_tertiary))
