@@ -28,7 +28,7 @@ pub(crate) fn chat_header(props: ChatHeader<'_>, window: &mut Window, cx: &mut A
         .absolute()
         .top_0()
         .left_0()
-        .right_0()
+        .right(px(tokens::HEADER_RIGHT_GUTTER))
         .pt(px(tokens::HEADER_BLOCK_PAD))
         .flex()
         .flex_row()

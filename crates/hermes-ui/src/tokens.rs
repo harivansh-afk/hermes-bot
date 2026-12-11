@@ -465,6 +465,7 @@ pub const PLUG_ICON_WIDTH: f32 = 10.0;
 pub const PLUG_ICON_HEIGHT: f32 = 14.0;
 
 pub const HEADER_BLOCK_PAD: f32 = 10.0;
+pub const HEADER_RIGHT_GUTTER: f32 = 4.0;
 pub const HEADER_PILL_HEIGHT: f32 = 40.0;
 pub const HEADER_PILL_PAD_LEFT: f32 = 8.0;
 pub const HEADER_PILL_PAD_RIGHT: f32 = 14.0;

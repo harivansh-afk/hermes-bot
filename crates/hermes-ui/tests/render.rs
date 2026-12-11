@@ -201,21 +201,32 @@ fn assert_icon_centred(
     let bounds = cx
         .update_window(handle, |_, window, _| window.find(id.clone()).bounds())
         .unwrap();
+    let side = bounds.size.width.min(bounds.size.height) * 0.6;
+    let region = Bounds::centered_at(bounds.center(), size(side, side));
+    assert_ink_centred(cx, handle, &format!("{id:?}"), region);
+}
+
+fn assert_ink_centred(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    label: &str,
+    region: Bounds<Pixels>,
+) {
     let shot = cx.capture_screenshot(handle).unwrap();
-    let side = f32::from(bounds.size.width.min(bounds.size.height)) * 0.6 * SCALE_2X;
-    let cx_phys = f32::from(bounds.center().x) * SCALE_2X;
-    let cy_phys = f32::from(bounds.center().y) * SCALE_2X;
-    let x0 = (cx_phys - side / 2.0).round() as u32;
-    let y0 = (cy_phys - side / 2.0).round() as u32;
-    let n = side.round() as u32;
+    let cx_phys = f32::from(region.center().x) * SCALE_2X;
+    let cy_phys = f32::from(region.center().y) * SCALE_2X;
+    let x0 = (f32::from(region.left()) * SCALE_2X).round() as u32;
+    let y0 = (f32::from(region.top()) * SCALE_2X).round() as u32;
+    let w = (f32::from(region.size.width) * SCALE_2X).round() as u32;
+    let h = (f32::from(region.size.height) * SCALE_2X).round() as u32;
     let bg = shot.get_pixel(x0, y0).0;
     let ink = |x: u32, y: u32| {
         let p = shot.get_pixel(x, y).0;
         (0..3).any(|c| p[c].abs_diff(bg[c]) > 48)
     };
     let (mut left, mut right, mut top, mut bottom) = (u32::MAX, 0, u32::MAX, 0);
-    for y in y0..y0 + n {
-        for x in x0..x0 + n {
+    for y in y0..y0 + h {
+        for x in x0..x0 + w {
             if ink(x, y) {
                 left = left.min(x);
                 right = right.max(x);
@@ -224,15 +235,15 @@ fn assert_icon_centred(
             }
         }
     }
-    assert!(left <= right, "no icon ink inside {bounds:?}");
+    assert!(left <= right, "no icon ink for {label} inside {region:?}");
     let ink_cx = (left + right + 1) as f32 / 2.0;
     let ink_cy = (top + bottom + 1) as f32 / 2.0;
     let dx = (ink_cx - cx_phys) / SCALE_2X;
     let dy = (ink_cy - cy_phys) / SCALE_2X;
-    println!("icon {id:?} ink offset dx {dx:.2} dy {dy:.2}");
+    println!("icon {label} ink offset dx {dx:.2} dy {dy:.2}");
     assert!(
         dx.abs() <= 0.5 && dy.abs() <= 0.5,
-        "icon {id:?} ink is off centre by ({dx}, {dy})"
+        "icon {label} ink is off centre by ({dx}, {dy})"
     );
 }
 
@@ -1035,9 +1046,7 @@ fn assert_header_and_details_responsive(cx: &mut HeadlessAppContext) {
         let col = window.find("chat-column").bounds();
         assert_eq!(pill.size.height, px(40.0));
         assert_eq!(pill.top(), px(10.0));
-        let pill_cx: f32 = pill.center().x.into();
-        let col_cx: f32 = col.center().x.into();
-        assert!((pill_cx - col_cx).abs() <= 1.0);
+        assert_eq!(pill.center().x, col.center().x - px(2.0));
         assert_eq!(
             window.find("chat-header-avatar").bounds().size,
             size(px(24.0), px(24.0))
@@ -1211,6 +1220,54 @@ fn press_and_drag(window: &mut Window, from: Point<Pixels>, to: Point<Pixels>, c
         .to_platform_input(),
         cx,
     );
+}
+
+fn assert_header_and_menu_centring(cx: &mut HeadlessAppContext) {
+    let handle = open_plain_bot_window(cx);
+    drive(cx, handle, |window, cx| {
+        let pill = window.find("chat-header-identity").bounds().center().y;
+        assert_eq!(
+            window.find("chat-header-identity").bounds().center().x,
+            px(638.0)
+        );
+        for id in ["chat-header-avatar", "chat-header-name"] {
+            assert_eq!(window.find(id).bounds().center().y, pill, "{id}");
+        }
+        window.hover("chat-header-identity", cx);
+    });
+    drive(cx, handle, |window, _| {
+        let pill = window.find("chat-header-identity").bounds().center().y;
+        assert_eq!(window.find("chat-header-chevron").bounds().center().y, pill);
+    });
+    let chevron = cx
+        .update_window(handle, |_, window, _| {
+            window.find("chat-header-chevron").bounds()
+        })
+        .unwrap();
+    assert_ink_centred(cx, handle, "chat-header-chevron", chevron);
+
+    drive(cx, handle, |window, cx| {
+        window.click("chat-header-identity", cx)
+    });
+    advance(cx, handle, 350);
+    drive(cx, handle, |window, cx| {
+        window.click("inspector-manage", cx)
+    });
+    drive(cx, handle, |window, _| {
+        let first = window.find("ctx-bot-pin").bounds();
+        assert_eq!(first.size.height, px(32.0));
+    });
+    let row = cx
+        .update_window(handle, |_, window, _| window.find("ctx-bot-pin").bounds())
+        .unwrap();
+    let slot = Bounds::centered_at(
+        point(
+            row.left() + px(tokens::MENU_ROW_PAD_X + tokens::MENU_ICON_SIZE / 2.0),
+            row.center().y,
+        ),
+        size(px(tokens::MENU_ICON_SIZE + 6.0), row.size.height - px(6.0)),
+    );
+    assert_ink_centred(cx, handle, "ctx-bot-pin icon", slot);
 }
 
 fn assert_titlebar_buttons_and_pressed_state(cx: &mut HeadlessAppContext) {
@@ -5739,6 +5796,7 @@ fn main() {
     assert_pinned_tiles_and_star_badge(&mut cx);
     assert_header_and_details_responsive(&mut cx);
     assert_titlebar_buttons_and_pressed_state(&mut cx);
+    assert_header_and_menu_centring(&mut cx);
     assert_bubbles_tint_emoji_and_grouping(&mut cx);
     assert_composer_shape_model_and_keys(&mut cx);
     assert_scroll_to_bottom_and_motion(&mut cx);
