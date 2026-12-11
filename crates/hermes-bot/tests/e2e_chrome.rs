@@ -102,6 +102,118 @@ fn main() {
     let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
     assert_eq!(copied.as_deref(), Some(EXPECTED_CODE));
 
+    send(&mut cx, handle, "write a long reply");
+    wait_until(&mut cx, handle, "the long reply", |window| {
+        window.try_find("transcript-working").is_none()
+            && window
+                .find_all("transcript-assistant")
+                .last()
+                .and_then(|bubble| bubble.label())
+                .is_some_and(|label| label.ends_with(LONG_REPLY_END))
+    });
+    page_keys(&mut cx, handle);
+
     screenshot(&mut cx, handle, "e2e-chrome.png");
     println!("E2E CHROME PASSED");
+}
+
+const LONG_REPLY_END: &str = "Paragraph 80 of the long reply.";
+
+fn long_reply_top(window: &Window) -> Option<Pixels> {
+    window
+        .find_all("transcript-assistant")
+        .into_iter()
+        .find(|bubble| {
+            bubble
+                .label()
+                .is_some_and(|label| label.ends_with(LONG_REPLY_END))
+        })
+        .map(|bubble| bubble.bounds().top())
+}
+
+fn press(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    key: &str,
+) -> (Option<Pixels>, bool) {
+    cx.update_window(handle, |_, window, cx| {
+        window.press(key, cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        (
+            long_reply_top(window),
+            window
+                .find_all("transcript-user")
+                .iter()
+                .any(|bubble| bubble.label() == Some("run tool and reply with code")),
+        )
+    })
+    .expect("window is open")
+}
+
+fn page_keys(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
+    let (bottom, page) = cx
+        .update_window(handle, |_, window, cx| {
+            window.click("composer-input", cx);
+            window.render_frame(cx);
+            let page = window.find("transcript").bounds().size.height - px(40.0);
+            (
+                long_reply_top(window).expect("the long reply is visible"),
+                page,
+            )
+        })
+        .expect("window is open");
+
+    let (top, _) = press(cx, handle, "pageup");
+    assert_eq!(
+        top,
+        Some(bottom + page),
+        "page up scrolls by the viewport minus 40"
+    );
+    let (top, _) = press(cx, handle, "pageup");
+    assert_eq!(
+        top,
+        Some(bottom + page + page),
+        "a second page up scrolls again"
+    );
+    let (top, _) = press(cx, handle, "pagedown");
+    assert_eq!(
+        top,
+        Some(bottom + page),
+        "page down scrolls back by one page"
+    );
+
+    for (to_top, to_bottom) in [("home", "end"), ("cmd-up", "cmd-down")] {
+        let (_, first_visible) = press(cx, handle, to_top);
+        assert!(first_visible, "{to_top} shows the first message");
+        let (top, _) = press(cx, handle, to_bottom);
+        assert_eq!(
+            top,
+            Some(bottom),
+            "{to_bottom} returns to the newest message"
+        );
+    }
+
+    cx.update_window(handle, |_, window, cx| {
+        window.input("first line\nsecond line", cx);
+        window.render_frame(cx);
+    })
+    .expect("window is open");
+    let mut last = None;
+    wait_until(
+        cx,
+        handle,
+        "the composer to settle on two lines",
+        |window| {
+            let now = Some(window.find("composer").bounds().size.height);
+            now > Some(px(44.0)) && std::mem::replace(&mut last, now) == now
+        },
+    );
+    let grown = cx
+        .update_window(handle, |_, window, _| long_reply_top(window))
+        .expect("window is open");
+    let (top, _) = press(cx, handle, "pageup");
+    assert_eq!(top, grown, "page up stays in a multi-line composer");
+    let (top, _) = press(cx, handle, "home");
+    assert_eq!(top, grown, "home stays in a multi-line composer");
 }
