@@ -3,7 +3,7 @@ use std::f32::consts::PI;
 use crate::motion::{
     BLINK_SECS, MotionFrame, PokeDelta, is_static, next_event_in, sample_motion, sample_poke,
 };
-use crate::shape::{ShapeSpec, shape_spec};
+use crate::shape::{Character, ShapeSpec, shape_spec};
 use crate::spring::{CriticallyDampedSpring, GazeTracker, SPRING_OMEGA, normalize_pointer_offset};
 use crate::types::{BLEED, Cubic, Eye, EyeExpression, Identity, Outline, Poke, Pose, State, Vec2};
 
@@ -28,6 +28,7 @@ const REST_SLANT: f32 = -0.16;
 const LOOK_LIMIT: f32 = 0.34;
 const ATTEND_TURN_KEEP: f32 = 0.25;
 const ATTEND_OMEGA: f32 = 19.5;
+const BOUNDS_SAMPLES: usize = 16;
 const PERSPECTIVE_FOCAL: f32 = 3.15;
 const JACOBIAN_STEP: f32 = 1e-3;
 const SAD_TILT_RAD: f32 = 28.0 * PI / 180.0;
@@ -326,17 +327,48 @@ fn apply_poke(frame: &mut MotionFrame, delta: PokeDelta) {
     frame.gaze_y += delta.dgaze_y;
 }
 
-fn build_pose(identity: Identity, frame: &MotionFrame, pointer: Vec2) -> Pose {
-    let spec = shape_spec(identity.shape);
-    let character = spec.character;
+pub(crate) fn rest_centring(outline: &Outline, character: Character) -> Vec2 {
+    let body = transform_outline(outline, &turn(&MotionFrame::REST, character, Vec2::ZERO));
+    let mut from = body.start;
+    let (mut lo, mut hi) = (from, from);
+    for seg in &body.segments {
+        for i in 1..=BOUNDS_SAMPLES {
+            let u = i as f32 / BOUNDS_SAMPLES as f32;
+            let (a, b, c) = (
+                from.lerp(seg.c1, u),
+                seg.c1.lerp(seg.c2, u),
+                seg.c2.lerp(seg.to, u),
+            );
+            let p = a.lerp(b, u).lerp(b.lerp(c, u), u);
+            lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
+            hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
+        }
+        from = seg.to;
+    }
+    CENTER - (lo + hi) * 0.5
+}
+
+fn turn(frame: &MotionFrame, character: Character, pointer: Vec2) -> MotionFrame {
     let rest = 1.0 - frame.face.clamp(0.0, 1.0);
-    let posed = MotionFrame {
+    MotionFrame {
         roll: frame.roll - character.rest_roll_deg.to_radians() * rest,
         yaw_deg: (frame.yaw_deg + REST_YAW_DEG * rest + pointer.x * MAX_YAW_DEG)
             .clamp(-MAX_YAW_DEG, MAX_YAW_DEG),
         pitch_deg: (frame.pitch_deg + REST_PITCH_DEG * rest - pointer.y * MAX_PITCH_DEG)
             .clamp(-MAX_PITCH_DEG, MAX_PITCH_DEG),
         ..*frame
+    }
+}
+
+fn build_pose(identity: Identity, frame: &MotionFrame, pointer: Vec2) -> Pose {
+    let spec = shape_spec(identity.shape);
+    let character = spec.character;
+    let rest = 1.0 - frame.face.clamp(0.0, 1.0);
+    let turned = turn(frame, character, pointer);
+    let posed = MotionFrame {
+        tx: turned.tx + spec.centring.x,
+        ty: turned.ty + spec.centring.y,
+        ..turned
     };
     let look = Vec2::new(
         (character.rest_look.x * rest + frame.gaze_x + pointer.x * MAX_EYE_SHIFT_X / spec.size)
@@ -1063,6 +1095,31 @@ mod tests {
                 shared <= 0.97,
                 "{shape:?} rest body must lean, overlap with upright {shared}"
             );
+        }
+    }
+
+    #[test]
+    fn rest_pose_ink_is_centred_in_its_box_at_every_size() {
+        for &shape in &Shape::ALL {
+            let id = Identity {
+                shape,
+                color: Color::Lemon,
+                seed: 0,
+            };
+            let ink = sample_outline_polygon(&still(id).body, 16);
+            let (lo, hi) = ink.iter().fold((CENTER, CENTER), |(lo, hi), p| {
+                (
+                    Vec2::new(lo.x.min(p.x), lo.y.min(p.y)),
+                    Vec2::new(hi.x.max(p.x), hi.y.max(p.y)),
+                )
+            });
+            for size in [36.0, 40.0, 60.0, 112.0] {
+                let off = ((lo + hi) * 0.5 - CENTER) * (size * BLEED);
+                assert!(
+                    off.x.abs() <= 0.5 && off.y.abs() <= 0.5,
+                    "{shape:?} rest ink is {off:?} px off centre at {size} px"
+                );
+            }
         }
     }
 
