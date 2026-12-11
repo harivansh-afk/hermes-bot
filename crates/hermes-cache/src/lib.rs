@@ -11,11 +11,57 @@ const ROSTER_FILE: &str = "roster.json";
 const PREFS_FILE: &str = "prefs.json";
 const BOTS_DIR: &str = "bots";
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SavedTheme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl SavedTheme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SavedPrefs {
     pub sidebar_width: f32,
     pub sidebar_compact: bool,
     pub details_width: f32,
+    pub theme: SavedTheme,
+    pub accent_follows_bot: bool,
+    pub send_with_cmd_enter: bool,
+    pub notifications: bool,
+    pub notification_sound: bool,
+}
+
+impl Default for SavedPrefs {
+    fn default() -> Self {
+        Self {
+            sidebar_width: 280.0,
+            sidebar_compact: false,
+            details_width: 320.0,
+            theme: SavedTheme::System,
+            accent_follows_bot: true,
+            send_with_cmd_enter: false,
+            notifications: true,
+            notification_sound: true,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -60,10 +106,31 @@ impl Cache {
     pub fn prefs(&self) -> Option<SavedPrefs> {
         let bytes = fs::read(self.dir.join(PREFS_FILE)).ok()?;
         let value: Value = serde_json::from_slice(&bytes).ok()?;
+        let defaults = SavedPrefs::default();
         Some(SavedPrefs {
             sidebar_width: value.get("sidebar_width")?.as_f64()? as f32,
             sidebar_compact: value.get("sidebar_compact")?.as_bool()?,
             details_width: value.get("details_width")?.as_f64()? as f32,
+            theme: value
+                .get("theme")
+                .and_then(Value::as_str)
+                .map_or(defaults.theme, SavedTheme::parse),
+            accent_follows_bot: value
+                .get("accent_follows_bot")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.accent_follows_bot),
+            send_with_cmd_enter: value
+                .get("send_with_cmd_enter")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.send_with_cmd_enter),
+            notifications: value
+                .get("notifications")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.notifications),
+            notification_sound: value
+                .get("notification_sound")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.notification_sound),
         })
     }
 
@@ -80,6 +147,11 @@ impl Cache {
             "sidebar_width": prefs.sidebar_width,
             "sidebar_compact": prefs.sidebar_compact,
             "details_width": prefs.details_width,
+            "theme": prefs.theme.as_str(),
+            "accent_follows_bot": prefs.accent_follows_bot,
+            "send_with_cmd_enter": prefs.send_with_cmd_enter,
+            "notifications": prefs.notifications,
+            "notification_sound": prefs.notification_sound,
         });
         self.replace(&self.dir.join(PREFS_FILE), &serde_json::to_vec(&payload)?)
     }

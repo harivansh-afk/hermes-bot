@@ -745,6 +745,8 @@ pub struct SnapshotInfo {
     pub title: Option<String>,
     pub profile_name: Option<String>,
     pub last_active_at: Option<f64>,
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
