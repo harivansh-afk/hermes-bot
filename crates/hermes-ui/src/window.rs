@@ -612,6 +612,9 @@ impl BotWindow {
         let Some(modal) = &self.settings_modal else {
             return;
         };
+        if modal.update(cx, |modal, cx| modal.dismiss_menu(cx)) {
+            return;
+        }
         if cx.reduce_motion() {
             self.finish_close_settings_modal(window, cx);
             return;
@@ -838,6 +841,18 @@ impl BotWindow {
 
     pub fn attending_sidebar_avatars(&self) -> Vec<String> {
         self.avatars.attending()
+    }
+
+    pub fn dialog_preview_attending(&self, cx: &App) -> Option<bool> {
+        let new_bot = self
+            .new_bot
+            .as_ref()
+            .map(|d| d.read(cx).preview_attending());
+        new_bot.or_else(|| {
+            self.avatar_editor
+                .as_ref()
+                .map(|d| d.read(cx).preview_attending())
+        })
     }
 
     pub fn prefs(&self) -> WindowPrefs {

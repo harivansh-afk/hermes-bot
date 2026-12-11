@@ -3610,6 +3610,11 @@ fn assert_new_bot_dialog(
             shape.as_str()
         );
     }
+    assert_eq!(
+        view.read_with(cx, |win, cx| win.dialog_preview_attending(cx)),
+        Some(true),
+        "the New Bot preview attends while the dialog is open"
+    );
     drive(cx, handle, |window, cx| {
         window.click("new-bot-create", cx);
         window.input("scout", cx);
@@ -6210,6 +6215,11 @@ fn assert_sidebar_v2_context_menus_and_dialogs(cx: &mut HeadlessAppContext) {
         window.click("avatar-editor-shape-heart", cx);
         window.click("avatar-editor-color-violet", cx);
     });
+    assert_eq!(
+        view.read_with(cx, |win, cx| win.dialog_preview_attending(cx)),
+        Some(true),
+        "the avatar editor preview attends while the dialog is open"
+    );
     save(
         cx,
         handle,
@@ -6443,6 +6453,7 @@ fn main() {
     assert_header_and_details_responsive(&mut cx);
     assert_titlebar_buttons_and_pressed_state(&mut cx);
     assert_header_and_menu_centring(&mut cx);
+    assert_details_divider(&mut cx);
     assert_bubbles_tint_emoji_and_grouping(&mut cx);
     assert_composer_shape_model_and_keys(&mut cx);
     assert_scroll_to_bottom_and_motion(&mut cx);
@@ -6564,21 +6575,23 @@ fn assert_command_palette(cx: &mut HeadlessAppContext) {
         })
         .unwrap();
     assert!(
-        (start_w - 612.0 * tokens::DIALOG_CLOSED_SCALE).abs() <= 1.0,
+        (start_w - 560.0 * tokens::DIALOG_CLOSED_SCALE).abs() <= 1.0,
         "palette should start at 0.97 scale, got {start_w}"
     );
     advance(cx, handle, 220);
     drive(cx, handle, |window, _| {
         let card = window.find("palette-card").bounds();
-        assert_eq!(card.size.width, px(612.0));
-        assert_eq!(card.origin, point(px(214.0), px(22.0)));
+        assert_eq!(card.origin, point(px(240.0), px(60.0)));
+        assert_eq!(card.size, size(px(560.0), px(640.0)));
         let input = window.find("palette-input").bounds();
-        assert_eq!(input.origin, point(px(274.0), px(44.0)));
-        assert_eq!(input.size, size(px(532.0), px(26.0)));
-        assert_eq!(window.find("palette-list").bounds().top(), px(91.0));
+        assert_eq!(input.origin, point(px(290.0), px(76.0)));
+        assert_eq!(input.size, size(px(500.0), px(20.0)));
+        let list = window.find("palette-list").bounds();
+        assert_eq!(list.origin, point(px(240.0), px(112.0)));
+        assert_eq!(list.size.width, px(560.0));
         let label = window.find("palette-group-bots-label").bounds();
-        assert_eq!(label.top(), px(91.0));
-        assert_eq!(label.size.height, px(32.0));
+        assert_eq!(label.origin, point(px(248.0), px(112.0)));
+        assert_eq!(label.size.height, px(28.0));
     });
     drive(cx, handle, |window, _| {
         assert!(window.try_find("palette-group-bots").is_some());
@@ -6586,10 +6599,13 @@ fn assert_command_palette(cx: &mut HeadlessAppContext) {
         assert!(window.try_find("palette-group-actions").is_some());
         let first_bot = window.find("palette-item-bot-kenny");
         let row = first_bot.bounds();
-        assert_eq!(row.origin, point(px(224.0), px(125.0)));
-        assert_eq!(row.size, size(px(592.0), px(56.0)));
+        assert_eq!(row.origin, point(px(248.0), px(142.0)));
+        assert_eq!(row.size, size(px(544.0), px(48.0)));
         let next = window.find("palette-item-bot-ada").bounds();
-        assert_eq!(next.top() - row.top(), px(58.0));
+        assert_eq!(next.top() - row.top(), px(50.0));
+        let title = window.find("palette-item-bot-kenny-title").bounds();
+        assert_eq!(title.left(), px(296.0));
+        assert_eq!(title.center().y, row.center().y);
         assert_eq!(first_bot.selected(), Some(true));
         for action in PaletteAction::ALL {
             let id = format!("palette-item-action-{}", action.slug());
@@ -6600,17 +6616,23 @@ fn assert_command_palette(cx: &mut HeadlessAppContext) {
         }
     });
     drive(cx, handle, |window, _| {
-        assert_eq!(
-            window.find("palette-item-bot-kenny-leading").bounds().size,
-            size(px(36.0), px(36.0))
-        );
-        assert_eq!(
-            window
-                .find("palette-item-action-new-bot-leading")
-                .bounds()
-                .size,
-            size(px(36.0), px(36.0))
-        );
+        for id in [
+            "palette-item-bot-kenny-leading",
+            "palette-item-action-new-bot-leading",
+        ] {
+            let leading = window.find(id).bounds();
+            assert_eq!(leading.size, size(px(32.0), px(32.0)), "{id}");
+            assert_eq!(leading.center().x, px(272.0), "{id}");
+        }
+        let bots = window.find("palette-group-bots").bounds();
+        let chats_label = window.find("palette-group-chats-label").bounds();
+        let chat = window.find("palette-item-chat-chat-main").bounds();
+        assert_eq!(chat.top() - bots.bottom(), px(36.0));
+        assert_eq!(chats_label.top() - bots.bottom(), px(6.0));
+        let title = window.find("palette-item-chat-chat-main-title").bounds();
+        let subtitle = window.find("palette-item-chat-chat-main-subtitle").bounds();
+        assert_eq!(title.top() - chat.top(), px(7.0));
+        assert_eq!(subtitle.top() - chat.top(), px(25.0));
     });
     assert_icon_centred(cx, handle, "palette-item-action-new-bot-leading");
     save(cx, handle, &view, BotWindow::set_appearance, "palette");
@@ -6630,7 +6652,7 @@ fn assert_command_palette(cx: &mut HeadlessAppContext) {
         })
         .unwrap();
     assert!(
-        mid_exit_w < 612.0,
+        mid_exit_w < 560.0,
         "palette should scale down during 160ms exit, got {mid_exit_w}"
     );
     advance(cx, handle, 120);
@@ -6907,13 +6929,26 @@ fn assert_settings_modal_tabs_and_theme(cx: &mut HeadlessAppContext) {
         assert_eq!(close.size, size(px(32.0), px(32.0)));
         let heading = window.find("settings-heading").bounds();
         assert_eq!(heading.origin, point(px(319.0), px(80.0)));
-        assert_eq!(heading.size.height, px(28.0));
+        assert_eq!(heading.size.height, px(26.0));
         let theme = window.find("settings-theme").bounds();
         let accent = window.find("settings-accent").bounds();
         assert_eq!(theme.size.height, px(32.0));
         assert_eq!(theme.right(), px(922.0));
         assert_eq!(accent.top() - theme.top(), px(60.0));
         assert!(window.try_find("settings-panel-general").is_some());
+    });
+    drive(cx, handle, |window, _| {
+        let send = window.find("settings-send").bounds();
+        assert_eq!(send.size, size(px(40.0), px(24.0)));
+        assert_eq!(send.right(), px(922.0));
+        let busy = window.find("settings-busy").bounds();
+        assert_eq!(busy.size.height, px(32.0));
+        assert_eq!(busy.right(), px(922.0));
+        let cmd = window.find("settings-send-key-cmd").bounds();
+        let enter = window.find("settings-send-key-enter").bounds();
+        assert_eq!(cmd.size, size(px(20.0), px(20.0)));
+        assert_eq!(enter.left() - cmd.right(), px(4.0));
+        assert_eq!(cmd.center().y, send.center().y);
     });
     assert_icon_centred(cx, handle, "settings-close");
     save(
@@ -6924,11 +6959,26 @@ fn assert_settings_modal_tabs_and_theme(cx: &mut HeadlessAppContext) {
         "settings-general",
     );
 
+    drive(cx, handle, |window, cx| window.click("settings-theme", cx));
     drive(cx, handle, |window, cx| {
+        let theme = window.find("settings-theme").bounds();
+        let first = window.find("settings-theme-system").bounds();
+        let next = window.find("settings-theme-light").bounds();
+        assert_eq!(first.size.height, px(32.0));
+        assert_eq!(next.top() - first.top(), px(34.0));
+        let menu = window.find("context-menu").bounds();
+        assert_eq!(menu.right(), theme.right());
+        assert_eq!(menu.top() - theme.bottom(), px(4.0));
         window.click("settings-theme-dark", cx);
-        window.click("settings-accent-fixed", cx);
-        window.click("settings-send-cmd-enter", cx);
     });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("context-menu").is_none());
+        window.click("settings-accent", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        window.click("settings-accent-fixed", cx)
+    });
+    drive(cx, handle, |window, cx| window.click("settings-send", cx));
     cx.update(|cx| {
         let prefs = view.read(cx).user_prefs();
         assert_eq!(prefs.theme, ThemeMode::Dark);
@@ -6946,8 +6996,15 @@ fn assert_settings_modal_tabs_and_theme(cx: &mut HeadlessAppContext) {
         hex_rgb(tokens::DARK.bg_pane),
         "settings dark surface",
     );
+    drive(cx, handle, |window, cx| window.click("settings-theme", cx));
+    drive(cx, handle, |window, cx| window.press("escape", cx));
     drive(cx, handle, |window, cx| {
-        window.click("settings-theme-light", cx);
+        assert!(window.try_find("context-menu").is_none());
+        assert!(window.try_find("settings-card").is_some());
+        window.click("settings-theme", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        window.click("settings-theme-light", cx)
     });
     assert_rgb_close(
         sample_pixel(cx, handle, dark_sample),
@@ -8047,4 +8104,62 @@ fn assert_first_launch_rows_and_subrows(cx: &mut HeadlessAppContext) {
             top += px(34.0);
         }
     });
+}
+
+fn assert_details_divider(cx: &mut HeadlessAppContext) {
+    let rows: Vec<Row> = (0..60)
+        .map(|i| {
+            serde_json::from_value::<Row>(serde_json::json!({
+                "id": i,
+                "body": {"User": {"submission_id": format!("s{i}"), "text": format!("Line {i}")}}
+            }))
+            .unwrap()
+        })
+        .collect();
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows,
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_appearance(Appearance::Dark, cx));
+    });
+    drive(cx, handle, |window, cx| window.press("cmd-shift-i", cx));
+    advance(cx, handle, 400);
+    let edge = cx
+        .update_window(handle, |_, window, _| {
+            window.find("inspector").bounds().left()
+        })
+        .unwrap();
+    assert_eq!(edge, px(720.0));
+    assert_rgb_close(
+        sample_pixel(cx, handle, point(edge, px(400.0))),
+        hex_rgb(0x1f1f1f),
+        "details divider",
+    );
+    assert_rgb_close(
+        sample_pixel(cx, handle, point(edge + px(1.0), px(400.0))),
+        hex_rgb(tokens::DARK.bg_pane),
+        "details pane beside the divider",
+    );
 }

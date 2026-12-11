@@ -85,6 +85,11 @@ fn main() {
     cx.update_window(handle, |_, window, cx| window.press("cmd-,", cx))
         .expect("window is open");
     wait_until(&mut cx, handle, "the settings modal", |window| {
+        window.try_find("settings-busy").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| window.click("settings-busy", cx))
+        .expect("window is open");
+    wait_until(&mut cx, handle, "the busy menu", |window| {
         window.try_find("settings-busy-queue").is_some()
     });
     cx.update_window(handle, |_, window, cx| {

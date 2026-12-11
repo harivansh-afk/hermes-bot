@@ -651,8 +651,6 @@ fn render_row(
         Leading::Icon(kind) => div()
             .w(px(tokens::PALETTE_LEADING_SLOT))
             .h(px(tokens::PALETTE_LEADING_SLOT))
-            .rounded_full()
-            .bg(rgba(palette.bg_secondary))
             .flex()
             .items_center()
             .justify_center()
@@ -670,6 +668,8 @@ fn render_row(
         .test_support()
         .flex_shrink_0()
         .child(leading);
+    let title_id = SharedString::from(format!("{}-title", entry.id));
+    let subtitle_id = SharedString::from(format!("{}-subtitle", entry.id));
     let highlighted = emphasised_label(&entry.label, &entry.ranges, palette);
     let choice = entry.choice;
     let aria = entry.label.clone();
@@ -710,20 +710,24 @@ fn render_row(
                 .flex_col()
                 .child(
                     div()
+                        .id(title_id)
+                        .test_support()
                         .min_w_0()
                         .truncate()
                         .text_size(px(tokens::FONT_SIZE_LG))
-                        .line_height(px(tokens::LINE_HEIGHT_LG))
+                        .line_height(px(tokens::PALETTE_TITLE_LINE_HEIGHT))
                         .text_color(rgb(palette.text_primary))
                         .child(highlighted),
                 )
                 .when_some(entry.subtitle, |d, sub| {
                     d.child(
                         div()
+                            .id(subtitle_id)
+                            .test_support()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(tokens::FONT_SIZE_XS))
-                            .line_height(px(tokens::LINE_HEIGHT_XS))
+                            .text_size(px(tokens::PALETTE_SUBTITLE_FONT_SIZE))
+                            .line_height(px(tokens::PALETTE_SUBTITLE_LINE_HEIGHT))
                             .text_color(rgba(palette.text_tertiary))
                             .child(sub),
                     )
