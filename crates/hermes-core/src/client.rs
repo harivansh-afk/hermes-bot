@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use hermes_proto::{
     ApprovalRespondParams, Call, ClarifyRespondParams, CommandsCatalogParams, CommandsCatalogReply,
@@ -176,6 +176,8 @@ pub struct Effect {
     pub call: Call,
 }
 
+const MUTATION_ATTEMPTS: u8 = 3;
+
 #[derive(Debug, Clone, PartialEq)]
 struct MutationSpec {
     profile: String,
@@ -183,6 +185,7 @@ struct MutationSpec {
     operation: String,
     payload: Json,
     include_generation: bool,
+    refusals: u8,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -210,7 +213,6 @@ enum Purpose {
     },
     Mutate {
         spec: MutationSpec,
-        retried: bool,
     },
     Models {
         profile: String,
@@ -290,6 +292,7 @@ pub struct Client {
     bots: Vec<Bot>,
     selected: Option<String>,
     calls: BTreeMap<Tag, Purpose>,
+    mutations: BTreeMap<String, VecDeque<MutationSpec>>,
     next_tag: u64,
     next_submission: u64,
     next_request: u64,
@@ -312,6 +315,7 @@ impl Client {
             bots: Vec::new(),
             selected: None,
             calls: BTreeMap::new(),
+            mutations: BTreeMap::new(),
             next_tag: 0,
             next_submission: 0,
             next_request: 0,
@@ -732,6 +736,7 @@ impl Client {
             (ConnState::Backoff, _) => Link::Offline,
         };
         self.calls.clear();
+        self.mutations.clear();
         if let Creation::Pending { name } = &self.creation {
             self.creation = Creation::Failed {
                 name: name.clone(),
@@ -806,7 +811,7 @@ impl Client {
                 },
                 Err(_),
             ) => self.submit_failed(&profile, &session_id, &submission_id),
-            (Purpose::Mutate { spec, retried }, outcome) => self.mutated(spec, retried, outcome),
+            (Purpose::Mutate { spec }, outcome) => self.mutated(spec, outcome),
             (Purpose::Models { .. }, Ok(Reply::ModelOptions(options))) => {
                 self.models_loaded(options);
             }
@@ -1594,7 +1599,6 @@ impl Client {
                 "sidebar",
                 json_object([("unread", Json::Bool(false))]),
                 false,
-                false,
             );
         }
     }
@@ -1613,7 +1617,6 @@ impl Client {
             "rename",
             json_object([("title", Json::String(title))]),
             false,
-            false,
         );
     }
 
@@ -1629,7 +1632,6 @@ impl Client {
             session_id,
             "sidebar",
             json_object([("pinned", Json::Bool(pinned))]),
-            false,
             false,
         );
     }
@@ -1647,7 +1649,6 @@ impl Client {
                 session_id,
                 "sidebar",
                 json_object([("unread", Json::Bool(unread))]),
-                false,
                 false,
             );
         }
@@ -1690,7 +1691,7 @@ impl Client {
         if chat.is_bot_chat || chat.title == CHAT_TITLE {
             return;
         }
-        self.mutate_chat(profile, session_id, "delete", empty_object(), true, false);
+        self.mutate_chat(profile, session_id, "delete", empty_object(), true);
     }
 
     fn mutate_chat(
@@ -1700,7 +1701,6 @@ impl Client {
         operation: &str,
         payload: Json,
         include_generation: bool,
-        retried: bool,
     ) {
         let spec = MutationSpec {
             profile: profile.to_owned(),
@@ -1708,15 +1708,30 @@ impl Client {
             operation: operation.to_owned(),
             payload,
             include_generation,
+            refusals: 0,
         };
-        self.send_mutation(spec, retried);
+        let queue = self.mutations.entry(session_id.to_owned()).or_default();
+        queue.push_back(spec);
+        if queue.len() == 1 {
+            self.send_next_mutation(session_id);
+        }
     }
 
-    fn send_mutation(&mut self, spec: MutationSpec, retried: bool) {
+    fn send_next_mutation(&mut self, session_id: &str) {
+        let Some(spec) = self
+            .mutations
+            .get(session_id)
+            .and_then(VecDeque::front)
+            .cloned()
+        else {
+            self.mutations.remove(session_id);
+            return;
+        };
         let Some((revision, generation)) = self
             .chat_ref(&spec.profile, &spec.session_id)
             .map(|chat| (chat.revision, chat.generation()))
         else {
+            self.mutations.remove(session_id);
             return;
         };
         let request_id = self.next_request_id(&spec.operation);
@@ -1729,27 +1744,43 @@ impl Client {
             operation: spec.operation.clone(),
             payload: spec.payload.clone(),
         });
-        self.call(Purpose::Mutate { spec, retried }, call);
+        self.call(Purpose::Mutate { spec }, call);
     }
 
-    fn mutated(&mut self, spec: MutationSpec, retried: bool, outcome: Result<Reply, RpcError>) {
-        match outcome {
+    fn mutated(&mut self, spec: MutationSpec, outcome: Result<Reply, RpcError>) {
+        let resend = match outcome {
             Ok(Reply::SessionMutate(res)) => {
                 self.apply_mutate_reply(&spec.profile, &spec.session_id, res);
+                false
             }
-            Err(err) if !retried => {
-                if let Some((rev, generation)) = err.stale_generation() {
-                    if let Some(chat) = self.chat_mut(&spec.profile, &spec.session_id) {
-                        chat.revision = rev;
-                        if let Some(session) = &mut chat.session {
-                            session.set_generation(generation);
-                        }
-                    }
-                    self.send_mutation(spec, true);
-                }
-            }
-            _ => {}
+            Err(err) => self.adopt_reported_revision(&spec, &err),
+            Ok(_) => false,
+        };
+        if !resend && let Some(queue) = self.mutations.get_mut(&spec.session_id) {
+            queue.pop_front();
         }
+        self.send_next_mutation(&spec.session_id);
+    }
+
+    fn adopt_reported_revision(&mut self, spec: &MutationSpec, err: &RpcError) -> bool {
+        let Some((rev, generation)) = err.stale_generation() else {
+            return false;
+        };
+        if let Some(chat) = self.chat_mut(&spec.profile, &spec.session_id) {
+            chat.revision = rev;
+            if let Some(session) = &mut chat.session {
+                session.set_generation(generation);
+            }
+        }
+        let Some(head) = self
+            .mutations
+            .get_mut(&spec.session_id)
+            .and_then(VecDeque::front_mut)
+        else {
+            return false;
+        };
+        head.refusals += 1;
+        head.refusals < MUTATION_ATTEMPTS
     }
 
     fn apply_mutate_reply(&mut self, profile: &str, session_id: &str, res: SessionMutateReply) {
@@ -1868,7 +1899,7 @@ impl Client {
                 map.insert("provider".to_owned(), Json::String(prov));
             }
         }
-        self.mutate_chat(&profile, &session_id, "model", payload, true, false);
+        self.mutate_chat(&profile, &session_id, "model", payload, true);
     }
 
     fn patch_bot_meta(&mut self, profile: &str, patch: BotMetaPatch) {
