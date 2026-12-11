@@ -55,7 +55,9 @@
     "deps": [
       "gpui-kit",
       "hermes-avatar",
-      "hermes-core"
+      "hermes-blocks",
+      "hermes-core",
+      "mermaid-svg"
     ]
   },
   "hermes-bot": {

@@ -769,3 +769,63 @@ pub fn bubble_shadows(palette: Palette) -> Vec<BoxShadow> {
         inset: true,
     }]
 }
+
+pub const ACTIVITY_AVATAR_SIZE: f32 = 28.0;
+pub const ACTIVITY_ROW_HEIGHT: f32 = 36.0;
+pub const ACTIVITY_ROW_GAP: f32 = 8.0;
+pub const ACTIVITY_ROW_PAD_X: f32 = 6.0;
+pub const ACTIVITY_ROW_PAD_Y: f32 = 4.0;
+pub const SHIMMER_SPEED: f32 = 0.85;
+pub const SHIMMER_STEP: f32 = 0.045;
+
+pub const STEP_LIST_GAP: f32 = 4.0;
+pub const STEP_LIST_PAD: f32 = 8.0;
+pub const STEP_ROW_MIN_HEIGHT: f32 = 30.0;
+pub const STEP_ROW_PAD_X: f32 = 8.0;
+pub const STEP_ROW_PAD_Y: f32 = 5.0;
+pub const STEP_ROW_GAP: f32 = 8.0;
+pub const STEP_ICON_SIZE: f32 = 14.0;
+
+pub const BLOCK_GAP: f32 = 10.0;
+pub const BLOCK_RADIUS: f32 = 12.0;
+pub const CODE_HEADER_HEIGHT: f32 = 32.0;
+pub const CODE_PAD_X: f32 = 12.0;
+pub const CODE_PAD_Y: f32 = 10.0;
+pub const CODE_MAX_HEIGHT: f32 = 320.0;
+pub const CODE_COLLAPSE_LINES: usize = 16;
+pub const TABLE_CELL_PAD_X: f32 = 10.0;
+pub const TABLE_CELL_PAD_Y: f32 = 6.0;
+pub const MERMAID_MAX_HEIGHT: f32 = 360.0;
+pub const MERMAID_MODAL_MAX_W: f32 = 860.0;
+pub const MERMAID_MODAL_MAX_H: f32 = 620.0;
+pub const IMAGE_MAX_WIDTH: f32 = 320.0;
+pub const IMAGE_MAX_HEIGHT: f32 = 280.0;
+pub const IMAGE_ROW_HEIGHT: f32 = 192.0;
+pub const IMAGE_ROW_GAP: f32 = 6.0;
+pub const IMAGE_ROW_MAX_VISIBLE: usize = 3;
+pub const LINK_CARD_MAX_WIDTH: f32 = 420.0;
+pub const TASK_CHECKBOX_SIZE: f32 = 16.0;
+pub const TASK_CHECKBOX_RADIUS: f32 = 4.0;
+pub const CHIP_PAD_X: f32 = 6.0;
+pub const CHIP_PAD_Y: f32 = 2.0;
+
+pub const DATE_SEP_MARGIN_TOP: f32 = 14.0;
+pub const DATE_SEP_MARGIN_BOTTOM: f32 = 8.0;
+pub const UNREAD_DIVIDER_HEIGHT: f32 = 24.0;
+pub const UNREAD_DIVIDER_MARGIN_TOP: f32 = 14.0;
+pub const UNREAD_DIVIDER_MARGIN_BOTTOM: f32 = 8.0;
+pub const SYSTEM_PILL_HEIGHT: f32 = 32.0;
+pub const SYSTEM_PILL_PAD_X: f32 = 10.0;
+pub const SYSTEM_PILL_AVATAR_SIZE: f32 = 16.0;
+
+pub const HOVER_TRAY_GAP: f32 = 6.0;
+pub const HOVER_TRAY_BTN_SIZE: f32 = 24.0;
+pub const HOVER_TRAY_ICON_SIZE: f32 = 14.0;
+pub const REACTION_CHIP_HEIGHT: f32 = 24.0;
+pub const REACTION_CHIP_PAD_X: f32 = 7.0;
+pub const REACTION_GAP: f32 = 4.0;
+pub const CTX_MENU_WIDTH: f32 = 216.0;
+pub const CTX_MENU_ROW_HEIGHT: f32 = 32.0;
+pub const CTX_MENU_PAD: f32 = 6.0;
+pub const ATTACHMENT_THUMB_W: f32 = 128.0;
+pub const ATTACHMENT_THUMB_H: f32 = 96.0;

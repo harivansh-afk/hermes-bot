@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -10,9 +11,12 @@ use gpui_kit::{
     *,
 };
 use hermes_avatar::{Color, Identity, pose};
-use hermes_core::{Activity, BotSummary, Creation, Link, Plugin, Routine, Row};
+use hermes_core::{
+    Activity, ActivityLine, BotSummary, Creation, Link, Plugin, Routine, Row, RowId, Step,
+};
 
 use crate::avatar::Avatar;
+use crate::blocks::{OpenFileHandler, OpenUrlHandler};
 use crate::composer::{Composer, InterruptHandler};
 use crate::form::field_editor_style;
 use crate::header::{ChatHeader, chat_header, page_header, panel_header};
@@ -24,7 +28,7 @@ use crate::sidebar::{
     ClickHandler, FooterRow, SelectBotHandler, Sidebar, activity_to_avatar_state, sidebar,
 };
 use crate::tokens::{self, Appearance, Palette};
-use crate::transcript::{AnswerHandler, Transcript};
+use crate::transcript::{AnswerHandler, ReactHandler, ReplyHandler, Transcript};
 
 actions!(hermes_ui, [ToggleSidebar]);
 
@@ -96,6 +100,8 @@ pub struct BotWindow {
     on_plugins: Option<ClickHandler>,
     on_sign_out: Option<ClickHandler>,
     on_prefs: Option<PrefsHandler>,
+    on_reply: Option<ReplyHandler>,
+    reply_quote: Rc<RefCell<Option<String>>>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -112,16 +118,32 @@ impl BotWindow {
         let placeholder = composer_placeholder(&state.bots, state.selected.as_deref());
         let active_activity = active_activity(&state.bots, state.selected.as_deref());
         let bot_color = active_bot_color(&state.bots, state.selected.as_deref());
+        let bot_identity = active_bot_identity(&state.bots, state.selected.as_deref());
         let bot_model = active_bot_model(&state.bots, state.selected.as_deref());
         let running = active_activity != Activity::Idle;
+        let reply_quote: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let send_quote = reply_quote.clone();
         let transcript = cx.new(|cx| {
             let mut transcript = Transcript::new(&state.rows, appearance, bot_color, cx);
+            transcript.set_bot_identity(bot_identity, cx);
             transcript.set_activity(&active_activity, cx);
-            transcript.set_avatar_t(state.avatar_t, cx);
+            transcript.set_clock(state.now_unix, state.utc_offset, state.avatar_t, cx);
             transcript
         });
         let composer = cx.new(|cx| {
-            let mut composer = Composer::new(placeholder, appearance, on_send, window, cx);
+            let mut composer = Composer::new(
+                placeholder,
+                appearance,
+                move |text, window, cx| {
+                    let payload = match send_quote.borrow_mut().take() {
+                        Some(quote) => format!("> {quote}\n\n{text}"),
+                        None => text,
+                    };
+                    on_send(payload, window, cx);
+                },
+                window,
+                cx,
+            );
             composer.set_running(running, cx);
             composer.set_bot_color(bot_color, cx);
             composer.set_model(bot_model, cx);
@@ -186,6 +208,8 @@ impl BotWindow {
             on_plugins: None,
             on_sign_out: None,
             on_prefs: None,
+            on_reply: None,
+            reply_quote,
             _subscriptions: [search_changed, appearance_changed, bounds_changed],
         }
     }
@@ -193,6 +217,75 @@ impl BotWindow {
     pub fn set_on_answer(&mut self, handler: AnswerHandler, cx: &mut Context<Self>) {
         self.transcript
             .update(cx, |transcript, _| transcript.set_on_answer(handler));
+    }
+
+    pub fn set_on_react(&mut self, handler: ReactHandler, cx: &mut Context<Self>) {
+        self.transcript
+            .update(cx, |transcript, _| transcript.set_on_react(handler));
+    }
+
+    pub fn set_on_reply(&mut self, handler: ReplyHandler, cx: &mut Context<Self>) {
+        self.on_reply = Some(handler);
+        let entity = cx.entity();
+        self.transcript.update(cx, |transcript, _| {
+            transcript.set_on_reply(Rc::new(move |row_id, quote, window, cx| {
+                entity.update(cx, |this, cx| {
+                    this.apply_reply_quote(row_id, quote, window, cx);
+                });
+            }));
+        });
+    }
+
+    pub fn set_on_open_url(&mut self, handler: OpenUrlHandler, cx: &mut Context<Self>) {
+        self.transcript
+            .update(cx, |transcript, _| transcript.set_on_open_url(handler));
+    }
+
+    pub fn set_on_open_file(&mut self, handler: OpenFileHandler, cx: &mut Context<Self>) {
+        self.transcript
+            .update(cx, |transcript, _| transcript.set_on_open_file(handler));
+    }
+
+    pub fn set_activity_line(&mut self, line: Option<ActivityLine>, cx: &mut Context<Self>) {
+        self.transcript
+            .update(cx, |transcript, cx| transcript.set_activity_line(line, cx));
+        cx.notify();
+    }
+
+    pub fn set_steps(&mut self, steps: Vec<Step>, cx: &mut Context<Self>) {
+        self.transcript
+            .update(cx, |transcript, cx| transcript.set_steps(steps, cx));
+        cx.notify();
+    }
+
+    pub fn set_unread_first(&mut self, id: Option<RowId>, cx: &mut Context<Self>) {
+        self.transcript
+            .update(cx, |transcript, cx| transcript.set_unread_first(id, cx));
+        cx.notify();
+    }
+
+    pub fn set_reply_quote(&mut self, quote: Option<String>, cx: &mut Context<Self>) {
+        *self.reply_quote.borrow_mut() = quote;
+        cx.notify();
+    }
+
+    fn apply_reply_quote(
+        &mut self,
+        row_id: RowId,
+        quote: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let preview = quote.lines().next().unwrap_or("").trim().to_owned();
+        if !preview.is_empty() {
+            *self.reply_quote.borrow_mut() = Some(preview);
+        }
+        self.composer
+            .update(cx, |composer, cx| composer.focus(window, cx));
+        if let Some(handler) = self.on_reply.clone() {
+            handler(row_id, quote, window, cx);
+        }
+        cx.notify();
     }
 
     pub fn set_on_interrupt(&mut self, handler: InterruptHandler, cx: &mut Context<Self>) {
@@ -250,8 +343,9 @@ impl BotWindow {
         self.now_unix = now_unix;
         self.utc_offset = utc_offset;
         self.avatar_t = avatar_t;
-        self.transcript
-            .update(cx, |transcript, cx| transcript.set_avatar_t(avatar_t, cx));
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.set_clock(now_unix, utc_offset, avatar_t, cx)
+        });
         cx.notify();
     }
 
@@ -393,6 +487,7 @@ impl BotWindow {
     fn sync_active_bot(&mut self, cx: &mut Context<Self>) {
         let activity = active_activity(&self.bots, self.selected.as_deref());
         let color = active_bot_color(&self.bots, self.selected.as_deref());
+        let identity = active_bot_identity(&self.bots, self.selected.as_deref());
         let model = active_bot_model(&self.bots, self.selected.as_deref());
         let running = activity != Activity::Idle;
         self.composer.update(cx, |composer, cx| {
@@ -401,6 +496,7 @@ impl BotWindow {
             composer.set_model(model, cx);
         });
         self.transcript.update(cx, |transcript, cx| {
+            transcript.set_bot_identity(identity, cx);
             transcript.set_activity(&activity, cx);
             transcript.set_bot_color(color, cx);
         });
@@ -645,6 +741,14 @@ impl BotWindow {
             )
         });
 
+        let reply_bar = self.reply_quote.borrow().clone().map(|quote| {
+            let clear = Self::handler(cx, |this, _, cx| {
+                *this.reply_quote.borrow_mut() = None;
+                cx.notify();
+            });
+            render_reply_quote_bar(&quote, palette, clear)
+        });
+
         let chat_column = div()
             .id("chat-column")
             .test_support()
@@ -656,6 +760,7 @@ impl BotWindow {
             .flex_col()
             .when_some(link_banner(self.link, palette), |d, banner| d.child(banner))
             .child(body)
+            .when(active_bot.is_some(), |d| d.children(reply_bar))
             .when(active_bot.is_some(), |d| d.child(self.composer.clone()))
             .child(header);
 
@@ -835,6 +940,70 @@ fn active_bot_color(bots: &[BotSummary], selected: Option<&str>) -> Color {
     selected
         .and_then(|profile| bots.iter().find(|bot| bot.profile == profile))
         .map_or(Color::Blue, |bot| Identity::from_name(&bot.profile).color)
+}
+
+fn active_bot_identity(bots: &[BotSummary], selected: Option<&str>) -> Identity {
+    selected
+        .and_then(|profile| bots.iter().find(|bot| bot.profile == profile))
+        .map_or_else(
+            || Identity::from_name("bot"),
+            |bot| Identity::from_name(&bot.profile),
+        )
+}
+
+fn render_reply_quote_bar(quote: &str, palette: Palette, on_clear: ClickHandler) -> AnyElement {
+    div()
+        .w_full()
+        .px(px(tokens::COMPOSER_GUTTER))
+        .pb(px(6.0))
+        .flex()
+        .flex_row()
+        .justify_center()
+        .child(
+            div()
+                .id("composer-reply-quote")
+                .test_support()
+                .role(Role::Group)
+                .aria_label(quote.to_owned())
+                .w_full()
+                .max_w(px(tokens::COMPOSER_MAX_WIDTH))
+                .rounded(px(tokens::RADIUS_ROW))
+                .bg(rgba(palette.bg_secondary))
+                .border(px(tokens::BORDER_HAIRLINE))
+                .border_color(rgba(palette.border_secondary))
+                .px(px(12.0))
+                .py(px(6.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(tokens::FONT_SIZE_XS))
+                        .line_height(px(tokens::LINE_HEIGHT_XS))
+                        .text_color(rgba(palette.text_secondary))
+                        .child(format!("Replying to: {quote}")),
+                )
+                .child(
+                    div()
+                        .id("composer-reply-clear")
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label("Cancel reply")
+                        .cursor_pointer()
+                        .text_size(px(tokens::FONT_SIZE_XS))
+                        .text_color(rgba(palette.text_tertiary))
+                        .on_click(move |_, window, cx| on_clear(window, cx))
+                        .child("×"),
+                ),
+        )
+        .into_any_element()
 }
 
 fn active_bot_model(bots: &[BotSummary], selected: Option<&str>) -> String {

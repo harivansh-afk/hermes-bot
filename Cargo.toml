@@ -25,8 +25,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 url = "2"
+mermaid-svg = "=0.8.0"
 gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre"] }
 hermes-avatar = { path = "crates/hermes-avatar" }
+hermes-blocks = { path = "crates/hermes-blocks" }
 hermes-cache = { path = "crates/hermes-cache" }
 hermes-core = { path = "crates/hermes-core" }
 hermes-net = { path = "crates/hermes-net" }

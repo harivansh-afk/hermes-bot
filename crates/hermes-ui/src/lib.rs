@@ -1,4 +1,5 @@
 mod avatar;
+mod blocks;
 mod composer;
 mod connect;
 mod form;
@@ -9,6 +10,7 @@ mod motion;
 mod new_bot;
 mod pages;
 mod sidebar;
+pub mod steps;
 pub mod tokens;
 mod transcript;
 mod window;
@@ -16,6 +18,7 @@ mod window;
 use gpui_kit::*;
 
 pub use avatar::Avatar;
+pub use blocks::{OpenFileHandler, OpenUrlHandler};
 pub use composer::{Composer, InterruptHandler, SendHandler};
 pub use connect::{ConnectHandler, ConnectView};
 pub use icon::Assets;
@@ -23,7 +26,7 @@ pub use motion::WindowPrefs;
 pub use new_bot::CreateBotHandler;
 pub use sidebar::{ClickHandler, SelectBotHandler};
 pub use tokens::{Appearance, Palette};
-pub use transcript::{AnswerHandler, Transcript};
+pub use transcript::{AnswerHandler, ReactHandler, ReplyHandler, Transcript};
 pub use window::{BotWindow, PrefsHandler, ToggleSidebar, WindowState};
 
 pub struct Shell;

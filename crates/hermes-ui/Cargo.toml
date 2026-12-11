@@ -10,7 +10,9 @@ workspace = true
 [dependencies]
 gpui-kit.workspace = true
 hermes-avatar.workspace = true
+hermes-blocks.workspace = true
 hermes-core.workspace = true
+mermaid-svg.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
