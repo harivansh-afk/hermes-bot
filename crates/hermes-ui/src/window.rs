@@ -14,7 +14,7 @@ use gpui_kit::{
 use hermes_avatar::{Color, Identity, pose};
 use hermes_core::{
     Activity, ActivityLine, Attachment, Attention, BotSummary, ChatSummary, Creation, Link,
-    McpServer, ModelChoice, Plugin, Routine, Row, RowId, SlashCommand, Step,
+    McpServer, ModelChoice, Routine, Row, RowId, SlashCommand, Step,
 };
 
 use crate::avatar::Avatar;
@@ -27,25 +27,24 @@ use crate::composer::{
 };
 use crate::context_menu::{
     BotMenuCallbacks, ChatMenuCallbacks, ConfirmSpec, ContextMenuState, NamePrompt,
-    NamePromptConfig, NameSubmitHandler, SectionChoiceHandler, build_bot_menu, build_chat_menu,
-    build_section_menu, confirm_dialog, context_menu_overlay,
+    NamePromptConfig, NameSubmitHandler, SectionChoiceHandler, ServerMenuCallbacks, build_bot_menu,
+    build_chat_menu, build_section_menu, build_server_menu, confirm_dialog, context_menu_overlay,
 };
 use crate::form::field_editor_style;
-use crate::header::{ChatHeader, chat_header, page_header};
+use crate::header::{ChatHeader, chat_header};
 use crate::inspector::{
     DetailsCallbacks, DetailsPanel, DetailsTab, SkillItem, StringHandler, inspector,
 };
 use crate::model_menu::PickModelHandler;
 use crate::motion::WindowPrefs;
-use crate::new_bot::{CreateBotHandler, CreateBotWithLookHandler, NewBot, NewBotConfig};
-use crate::pages::{plugins_page, settings_page};
+use crate::new_bot::{CreateBotHandler, NewBot, NewBotConfig};
 use crate::palette::{CommandPalette, PaletteAction, PaletteChoice, PaletteSpec};
 use crate::routine_dialog::{
     RoutineActionHandler, RoutineDialog, RoutineDialogHandlers, RoutineRunItem,
 };
 use crate::settings::{
-    AccentMode, SendKey, SettingsModal, SettingsModalSpec, SettingsTab, SettingsTabHandler,
-    SettingsViewProps, ThemeMode, UserPrefs, UserPrefsHandler,
+    AccentMode, SendKey, SettingsModal, SettingsModalSpec, SettingsTab, ThemeMode, UserPrefs,
+    UserPrefsHandler,
 };
 use crate::shortcuts::{
     CloseWindow, DismissOverlay, FocusComposer, NewBotAction, NewChatAction, NextBot, OpenPalette,
@@ -54,8 +53,8 @@ use crate::shortcuts::{
     ShortcutsSheet, ToggleDetails, ZoomIn, ZoomOut,
 };
 use crate::sidebar::{
-    ClickHandler, DraggedBot, DropTarget, FooterRow, InlineRename, InlineRenameTarget,
-    MessageSearchHit, RailPopoverSpec, SelectBotHandler, Sidebar, SidebarActions, SidebarAvatars,
+    BoundsHandler, ClickHandler, DraggedBot, DropTarget, InlineRename, InlineRenameTarget,
+    RailPopoverSpec, SelectBotHandler, Sidebar, SidebarActions, SidebarAvatars,
     activity_to_avatar_state, rail_chats_popover, roster_order, sidebar,
 };
 use crate::tokens::px;
@@ -68,7 +67,6 @@ pub type PrefsHandler = Rc<dyn Fn(WindowPrefs, &mut Window, &mut App)>;
 pub type DraftsHandler = Rc<dyn Fn(&BTreeMap<String, String>, &mut Window, &mut App)>;
 
 const EMPTY_SUBTITLE: &str = "Send a message to start chatting.";
-const SEARCH_PLACEHOLDER: &str = "Search";
 const REFUSED: &str = "The session token is missing or was refused.";
 const REFUSED_ADVICE: &str = "Sign out in Settings and sign in again.";
 const RAIL_TRANSITION_THRESHOLD: f32 = 130.0;
@@ -91,13 +89,6 @@ pub struct WindowState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pane {
-    Chat,
-    Plugins,
-    Settings,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResizeDrag {
     Sidebar,
     Details,
@@ -113,24 +104,20 @@ pub struct BotWindow {
     now_unix: i64,
     utc_offset: i64,
     avatar_t: f32,
-    pane: Pane,
     prefs: WindowPrefs,
     drag: Option<ResizeDrag>,
     sidebar_motion: TransitionState<f32>,
     details_motion: TransitionState<f32>,
     inspector_open: bool,
     routines: Option<Vec<Routine>>,
-    plugins: Option<Vec<Plugin>>,
     creation: Creation,
     new_bot: Option<Entity<NewBot>>,
     transcript: Entity<Transcript>,
     composer: Entity<Composer>,
-    search: Entity<InputState>,
     focus_handle: FocusHandle,
     on_select: Option<SelectBotHandler>,
     on_create: Option<CreateBotHandler>,
     on_inspect: Option<ClickHandler>,
-    on_plugins: Option<ClickHandler>,
     on_sign_out: Option<ClickHandler>,
     on_prefs: Option<PrefsHandler>,
     on_reply: Option<ReplyHandler>,
@@ -139,7 +126,6 @@ pub struct BotWindow {
     chats: Vec<ChatSummary>,
     selected_chat: Option<String>,
     server_version: Option<String>,
-    settings_page_tab: SettingsTab,
     palette: Option<Entity<CommandPalette>>,
     shortcuts: Option<Entity<ShortcutsSheet>>,
     settings_modal: Option<Entity<SettingsModal>>,
@@ -168,7 +154,6 @@ pub struct BotWindow {
     on_drafts: Option<DraftsHandler>,
     on_drop_paths: Option<PathsHandler>,
     shown_chat: Option<String>,
-    message_hits: Vec<MessageSearchHit>,
     avatars: SidebarAvatars,
     collapsed_sections: HashSet<String>,
     hidden_expanded: bool,
@@ -179,9 +164,8 @@ pub struct BotWindow {
     inline_rename: Option<(InlineRenameTarget, Entity<InputState>, Subscription)>,
     avatar_editor: Option<Entity<AvatarEditor>>,
     drop_hover: Option<DropTarget>,
-    on_create_with_look: Option<CreateBotWithLookHandler>,
     sidebar_actions: SidebarActions,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 2],
 }
 
 impl BotWindow {
@@ -218,36 +202,8 @@ impl BotWindow {
             }));
             composer
         });
-        let search = cx.new(|cx| {
-            let mut input = InputState::new(window, cx)
-                .placeholder(SEARCH_PLACEHOLDER)
-                .clean_on_escape();
-            input.set_editor_style(field_editor_style(appearance));
-            input.set_accessibility(
-                InputAccessibility::new(Some(Role::SearchInput))
-                    .with_label(Some(SEARCH_PLACEHOLDER.into()))
-                    .with_placeholder(Some(SEARCH_PLACEHOLDER.into()))
-                    .with_value_exposed(true),
-            );
-            input
-        });
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
-        let search_changed = cx.subscribe_in(
-            &search,
-            window,
-            |this, input, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let query = input.read(cx).value().trim().to_owned();
-                    if query.is_empty() {
-                        this.message_hits.clear();
-                    } else if let Some(handler) = this.sidebar_actions.on_message_search.clone() {
-                        handler(&query, window, cx);
-                    }
-                    cx.notify();
-                }
-            },
-        );
         let appearance_changed = cx.observe_window_appearance(window, |this, window, cx| {
             this.system_appearance = Appearance::from(window.appearance());
             if this.user_prefs.theme == ThemeMode::System {
@@ -270,24 +226,20 @@ impl BotWindow {
             now_unix: state.now_unix,
             utc_offset: state.utc_offset,
             avatar_t: state.avatar_t,
-            pane: Pane::Chat,
             prefs,
             drag: None,
             sidebar_motion: TransitionState::default(),
             details_motion,
             inspector_open: false,
             routines: None,
-            plugins: None,
             creation: Creation::Idle,
             new_bot: None,
             transcript,
             composer,
-            search,
             focus_handle,
             on_select: None,
             on_create: None,
             on_inspect: None,
-            on_plugins: None,
             on_sign_out: None,
             on_prefs: None,
             on_reply: None,
@@ -296,7 +248,6 @@ impl BotWindow {
             chats: Vec::new(),
             selected_chat: None,
             server_version: None,
-            settings_page_tab: SettingsTab::Connection,
             palette: None,
             shortcuts: None,
             settings_modal: None,
@@ -325,7 +276,6 @@ impl BotWindow {
             on_drafts: None,
             on_drop_paths: None,
             shown_chat: None,
-            message_hits: Vec::new(),
             avatars: SidebarAvatars::default(),
             collapsed_sections: HashSet::new(),
             hidden_expanded: false,
@@ -336,9 +286,8 @@ impl BotWindow {
             inline_rename: None,
             avatar_editor: None,
             drop_hover: None,
-            on_create_with_look: None,
             sidebar_actions: SidebarActions::default(),
-            _subscriptions: [search_changed, appearance_changed, bounds_changed],
+            _subscriptions: [appearance_changed, bounds_changed],
         }
     }
 
@@ -439,10 +388,6 @@ impl BotWindow {
         self.on_inspect = Some(handler);
     }
 
-    pub fn set_on_plugins(&mut self, handler: ClickHandler) {
-        self.on_plugins = Some(handler);
-    }
-
     pub fn set_on_sign_out(&mut self, handler: ClickHandler) {
         self.on_sign_out = Some(handler);
     }
@@ -463,24 +408,8 @@ impl BotWindow {
         self.on_reconnect = Some(handler);
     }
 
-    pub fn set_on_create_with_look(&mut self, handler: CreateBotWithLookHandler) {
-        self.on_create_with_look = Some(handler);
-    }
-
     pub fn set_sidebar_actions(&mut self, actions: SidebarActions) {
         self.sidebar_actions = actions;
-    }
-
-    pub fn set_message_search_results(
-        &mut self,
-        hits: Vec<MessageSearchHit>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.message_hits == hits {
-            return;
-        }
-        self.message_hits = hits;
-        cx.notify();
     }
 
     pub fn open_avatar_editor(
@@ -774,7 +703,6 @@ impl BotWindow {
             self.select(profile, window, cx);
             return;
         };
-        self.pane = Pane::Chat;
         self.rail_chats_open = false;
         self.set_selected(Some(profile.to_owned()), window, cx);
         self.set_selected_chat(Some(session_id.to_owned()), window, cx);
@@ -908,15 +836,16 @@ impl BotWindow {
         self.avatars.any_idle_animating()
     }
 
+    pub fn attending_sidebar_avatars(&self) -> Vec<String> {
+        self.avatars.attending()
+    }
+
     pub fn prefs(&self) -> WindowPrefs {
         self.prefs
     }
 
     pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prefs.sidebar_compact = !self.prefs.sidebar_compact;
-        if self.prefs.sidebar_compact && self.search.read(cx).focus_handle(cx).is_focused(window) {
-            window.focus(&self.focus_handle, cx);
-        }
         self.emit_prefs(window, cx);
         cx.notify();
     }
@@ -988,14 +917,6 @@ impl BotWindow {
         cx.notify();
     }
 
-    pub fn set_plugins(&mut self, plugins: Option<&[Plugin]>, cx: &mut Context<Self>) {
-        if self.plugins.as_deref() == plugins {
-            return;
-        }
-        self.plugins = plugins.map(<[Plugin]>::to_vec);
-        cx.notify();
-    }
-
     pub fn set_creation(
         &mut self,
         creation: &Creation,
@@ -1021,12 +942,11 @@ impl BotWindow {
         if self.new_bot.is_some() {
             return;
         }
-        if self.on_create.is_none() && self.on_create_with_look.is_none() {
+        if self.on_create.is_none() {
             return;
         }
         let pending = matches!(self.creation, Creation::Pending { .. });
         let on_create = self.on_create.clone();
-        let on_create_with_look = self.on_create_with_look.clone();
         let on_close = Self::handler(cx, |this, window, cx| this.close_new_bot(window, cx));
         let on_exited = Self::handler(cx, |this, window, cx| this.finish_close_new_bot(window, cx));
         let appearance = self.appearance;
@@ -1036,7 +956,6 @@ impl BotWindow {
                     pending,
                     appearance,
                     on_create,
-                    on_create_with_look,
                     on_close,
                     on_exited,
                 },
@@ -1044,12 +963,6 @@ impl BotWindow {
                 cx,
             )
         }));
-        cx.notify();
-    }
-
-    pub fn show_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings_page_tab = SettingsTab::Connection;
-        self.pane = Pane::Settings;
         cx.notify();
     }
 
@@ -1089,10 +1002,6 @@ impl BotWindow {
         });
         self.composer
             .update(cx, |composer, cx| composer.set_appearance(appearance, cx));
-        self.search.update(cx, |search, cx| {
-            search.set_editor_style(field_editor_style(appearance));
-            cx.notify();
-        });
         if let Some(dialog) = &self.new_bot {
             dialog.update(cx, |dialog, cx| dialog.set_appearance(appearance, cx));
         }
@@ -1594,7 +1503,6 @@ impl BotWindow {
     }
 
     fn select(&mut self, profile: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.pane = Pane::Chat;
         self.set_selected(Some(profile.to_owned()), window, cx);
         if let Some(handler) = self.on_select.clone() {
             handler(profile, window, cx);
@@ -1691,11 +1599,6 @@ impl BotWindow {
         {
             inspect(window, cx);
         }
-        if self.pane == Pane::Plugins
-            && let Some(plugins) = self.on_plugins.clone()
-        {
-            plugins(window, cx);
-        }
     }
 
     fn close_new_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1716,12 +1619,6 @@ impl BotWindow {
         }
         self.composer
             .update(cx, |composer, cx| composer.focus(window, cx));
-        cx.notify();
-    }
-
-    fn show_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pane = Pane::Plugins;
-        self.refresh_details(window, cx);
         cx.notify();
     }
 
@@ -1894,68 +1791,8 @@ impl BotWindow {
             .into_any_element()
     }
 
-    fn page(
-        &self,
-        pane_width: f32,
-        palette: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (name, body) = match self.pane {
-            Pane::Plugins => (
-                "Plugins",
-                plugins_page(self.plugins.as_deref(), self.link, palette).into_any_element(),
-            ),
-            Pane::Chat | Pane::Settings => {
-                let entity = cx.entity();
-                let on_tab: SettingsTabHandler = Rc::new(move |tab, _, cx| {
-                    entity.update(cx, |this, cx| {
-                        this.settings_page_tab = tab;
-                        cx.notify();
-                    });
-                });
-                let prefs_entity = cx.entity();
-                let on_prefs: UserPrefsHandler = Rc::new(move |prefs, window, cx| {
-                    prefs_entity.update(cx, |this, cx| this.apply_user_prefs(prefs, window, cx));
-                });
-                let body = settings_page(
-                    SettingsViewProps {
-                        tab: self.settings_page_tab,
-                        prefs: self.user_prefs,
-                        server: &self.server,
-                        link: self.link,
-                        server_version: self.server_version.as_deref(),
-                        appearance: self.appearance,
-                        compact_nav: pane_width < tokens::SETTINGS_NAV_BREAKPOINT,
-                        on_tab,
-                        on_prefs,
-                        on_reconnect: self.on_reconnect.clone(),
-                        on_sign_out: self.on_sign_out.clone(),
-                        on_close: None,
-                    },
-                    window,
-                    cx,
-                )
-                .into_any_element();
-                ("Settings", body)
-            }
-        };
-        div()
-            .id("page")
-            .test_support()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(palette.bg_pane))
-            .child(page_header(name, palette))
-            .child(body)
-            .into_any_element()
-    }
-
     fn rail_select(&mut self, profile: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.as_deref() == Some(profile) && self.pane == Pane::Chat {
+        if self.selected.as_deref() == Some(profile) {
             self.rail_chats_open = !self.rail_chats_open;
             cx.notify();
             return;
@@ -2236,13 +2073,6 @@ impl BotWindow {
                 }
             }
         });
-        let on_edit_avatar: ClickHandler = Rc::new({
-            let entity = entity.clone();
-            let profile = profile.clone();
-            move |window, cx| {
-                entity.update(cx, |this, cx| this.open_avatar_editor(&profile, window, cx));
-            }
-        });
         let on_hide_toggle: ClickHandler = Rc::new({
             let actions = actions.clone();
             let profile = profile.clone();
@@ -2290,7 +2120,6 @@ impl BotWindow {
                 on_new_section,
                 on_unread_toggle,
                 on_rename,
-                on_edit_avatar,
                 on_hide_toggle,
                 on_delete,
             },
@@ -2427,6 +2256,26 @@ impl BotWindow {
         cx.notify();
     }
 
+    fn open_server_menu(
+        &mut self,
+        anchor: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        self.context_menu = Some(build_server_menu(
+            anchor,
+            ServerMenuCallbacks {
+                on_settings: Self::handler(cx, |this, window, cx| {
+                    this.open_settings_modal(SettingsTab::General, window, cx)
+                }),
+                on_reconnect: self.on_reconnect.clone(),
+                on_sign_out: self.on_sign_out.clone(),
+            },
+        ));
+        cx.notify();
+    }
+
     fn handle_bot_drop(
         &mut self,
         drag: DraggedBot,
@@ -2435,48 +2284,53 @@ impl BotWindow {
         cx: &mut Context<Self>,
     ) {
         self.drop_hover = None;
-        match target {
-            DropTarget::PinEmpty => {
-                if let Some(h) = self.sidebar_actions.on_pin_bot.clone() {
-                    h(&drag.profile, Some(0), window, cx);
-                }
-            }
-            DropTarget::PinAt(target_index) => {
-                let (pinned, _) = roster_order(self.bots.iter().filter(|b| !b.hidden));
-                let mut order: Vec<String> =
-                    pinned.into_iter().map(|b| b.profile.clone()).collect();
-                order.retain(|p| p != &drag.profile);
-                let idx = target_index.min(order.len());
-                order.insert(idx, drag.profile);
-                if let Some(h) = self.sidebar_actions.on_pin_bot.clone() {
-                    for (pos, profile) in order.iter().enumerate() {
-                        h(profile, Some(pos as u64), window, cx);
-                    }
-                }
-            }
-            DropTarget::Section(section_name) => {
-                if drag.was_pinned
-                    && let Some(h) = self.sidebar_actions.on_unpin_bot.clone()
-                {
-                    h(&drag.profile, window, cx);
-                }
-                if let Some(h) = self.sidebar_actions.on_move_bot_section.clone() {
-                    let slug = section_slug(&section_name);
-                    h(&drag.profile, Some(&slug), Some(&section_name), window, cx);
-                }
-            }
-            DropTarget::Uncategorized => {
-                if drag.was_pinned
-                    && let Some(h) = self.sidebar_actions.on_unpin_bot.clone()
-                {
-                    h(&drag.profile, window, cx);
-                }
-                if let Some(h) = self.sidebar_actions.on_move_bot_section.clone() {
-                    h(&drag.profile, None, None, window, cx);
-                }
-            }
+        let (pinned, _) = roster_order(self.bots.iter().filter(|b| !b.hidden));
+        let order: Vec<String> = pinned.into_iter().map(|b| b.profile.clone()).collect();
+        let section = self
+            .bots
+            .iter()
+            .find(|b| b.profile == drag.profile)
+            .and_then(|b| b.section.clone());
+        let pin_index = match target {
+            DropTarget::PinAt(index) => Some(index),
+            DropTarget::PinEmpty => Some(0),
+            DropTarget::Section(_) | DropTarget::Uncategorized => None,
+        };
+        let to_section = match &target {
+            DropTarget::Section(name) => Some(name.as_str()),
+            _ => None,
+        };
+        let unchanged = match pin_index {
+            Some(index) => order.get(index) == Some(&drag.profile),
+            None => !drag.was_pinned && section.as_deref() == to_section,
+        };
+        if unchanged {
+            self.select(&drag.profile, window, cx);
+            return;
         }
+        let actions = self.sidebar_actions.clone();
         cx.notify();
+        if let Some(index) = pin_index {
+            let mut order = order;
+            order.retain(|p| p != &drag.profile);
+            order.insert(index.min(order.len()), drag.profile);
+            let Some(pin) = actions.on_pin_bot else {
+                return;
+            };
+            for (pos, profile) in order.iter().enumerate() {
+                pin(profile, Some(pos as u64), window, cx);
+            }
+            return;
+        }
+        if drag.was_pinned
+            && let Some(unpin) = actions.on_unpin_bot
+        {
+            unpin(&drag.profile, window, cx);
+        }
+        if let Some(move_to) = actions.on_move_bot_section {
+            let slug = to_section.map(section_slug);
+            move_to(&drag.profile, slug.as_deref(), to_section, window, cx);
+        }
     }
 }
 
@@ -2593,16 +2447,18 @@ impl Render for BotWindow {
                 cx.notify();
             });
         });
-        let active_footer = match self.pane {
-            Pane::Chat => None,
-            Pane::Plugins => Some(FooterRow::Plugins),
-            Pane::Settings => Some(FooterRow::Account),
-        };
         let on_new_bot = Self::handler(cx, |this, window, cx| this.new_bot(window, cx));
-        let on_toggle_compact =
-            Self::handler(cx, |this, window, cx| this.toggle_sidebar(window, cx));
-        let on_plugins = Self::handler(cx, |this, window, cx| this.show_plugins(window, cx));
-        let on_account = Self::handler(cx, |this, _, cx| this.show_settings(cx));
+        let on_shortcuts = Self::handler(cx, |this, window, cx| this.open_shortcuts(window, cx));
+        let on_search = Self::handler(cx, |this, window, cx| this.open_palette(window, cx));
+        let on_settings = Self::handler(cx, |this, window, cx| {
+            this.open_settings_modal(SettingsTab::General, window, cx)
+        });
+        let on_server: BoundsHandler = Rc::new({
+            let entity = entity.clone();
+            move |anchor, window, cx| {
+                entity.update(cx, |this, cx| this.open_server_menu(anchor, window, cx));
+            }
+        });
         let on_toggle_hidden = Self::handler(cx, |this, _, cx| this.toggle_hidden(cx));
         let inline_rename = self
             .inline_rename
@@ -2612,18 +2468,13 @@ impl Render for BotWindow {
         let side = sidebar(
             Sidebar {
                 bots: &self.bots,
-                selected: self.selected.as_deref().filter(|_| self.pane == Pane::Chat),
+                selected: self.selected.as_deref(),
                 chats: &self.chats,
                 selected_chat: self.selected_chat.as_deref(),
-                message_hits: &self.message_hits,
-                active_footer,
-                search: &self.search,
-                account: &self.server,
+                server: &self.server,
                 appearance: self.appearance,
                 width: animated_sidebar_w,
                 rail,
-                now_unix: self.now_unix,
-                utc_offset: self.utc_offset,
                 collapsed_sections: &self.collapsed_sections,
                 hidden_expanded: self.hidden_expanded,
                 inline_rename,
@@ -2634,9 +2485,10 @@ impl Render for BotWindow {
                 on_select_chat: on_select_chat.clone(),
                 on_create_chat: on_create_chat.clone(),
                 on_new_bot,
-                on_toggle_compact,
-                on_plugins,
-                on_account,
+                on_search,
+                on_settings,
+                on_shortcuts,
+                on_server,
                 on_resize_start: on_sidebar_resize,
                 on_bot_context,
                 on_chat_context: on_chat_context.clone(),
@@ -2651,22 +2503,14 @@ impl Render for BotWindow {
             cx,
         )
         .into_any_element();
-        let main = match self.pane {
-            Pane::Chat => self.chat_pane(
-                window_width,
-                animated_sidebar_w,
-                effective_sidebar_w,
-                palette,
-                window,
-                cx,
-            ),
-            Pane::Plugins | Pane::Settings => self.page(
-                (window_width - animated_sidebar_w).max(0.0),
-                palette,
-                window,
-                cx,
-            ),
-        };
+        let main = self.chat_pane(
+            window_width,
+            animated_sidebar_w,
+            effective_sidebar_w,
+            palette,
+            window,
+            cx,
+        );
 
         let rail_popover = (rail && self.rail_chats_open)
             .then(|| self.active_bot().cloned())

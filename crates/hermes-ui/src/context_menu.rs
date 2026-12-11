@@ -25,7 +25,6 @@ pub(crate) struct SubmenuEntry {
     pub label: SharedString,
     pub icon: Option<Icon>,
     pub checked: bool,
-    pub danger: bool,
     pub on_select: ClickHandler,
 }
 
@@ -54,38 +53,66 @@ pub(crate) struct MenuSection {
 #[derive(Clone)]
 pub(crate) struct ContextMenuState {
     pub position: Point<Pixels>,
+    pub width: f32,
     pub sections: Vec<MenuSection>,
     pub open_submenu: Option<SharedString>,
 }
 
+fn stack_height(rows: usize, separators: usize) -> f32 {
+    tokens::MENU_PAD * 2.0
+        + rows as f32 * tokens::MENU_ROW_HEIGHT
+        + separators as f32 * tokens::MENU_SEPARATOR_HEIGHT
+        + (rows + separators).saturating_sub(1) as f32 * tokens::MENU_ITEM_GAP
+}
+
 impl ContextMenuState {
-    pub(crate) fn new(position: Point<Pixels>, sections: Vec<MenuSection>) -> Self {
+    pub(crate) fn at_pointer(
+        pointer: Point<Pixels>,
+        width: f32,
+        sections: Vec<MenuSection>,
+    ) -> Self {
         Self {
-            position,
+            position: point(
+                pointer.x + px(tokens::MENU_POINTER_OFFSET_X),
+                pointer.y + px(tokens::MENU_POINTER_OFFSET_Y),
+            ),
+            width,
             sections,
             open_submenu: None,
         }
     }
 
-    fn estimated_height(&self) -> f32 {
-        let rows: usize = self.sections.iter().map(|s| s.items.len()).sum();
-        let seps = self.sections.len().saturating_sub(1);
-        tokens::MENU_PAD * 2.0
-            + rows as f32 * tokens::MENU_ROW_HEIGHT
-            + seps as f32 * (tokens::MENU_SEPARATOR_MARGIN_Y * 2.0 + 1.0)
+    pub(crate) fn above(anchor: Bounds<Pixels>, width: f32, sections: Vec<MenuSection>) -> Self {
+        let mut menu = Self::at_pointer(anchor.origin, width, sections);
+        menu.position = point(
+            anchor.origin.x,
+            anchor.origin.y - px(tokens::MENU_ANCHOR_GAP + menu.height()),
+        );
+        menu
     }
 
-    fn active_submenu(&self) -> Option<(usize, &[SubmenuEntry])> {
+    pub(crate) fn height(&self) -> f32 {
+        let rows = self.sections.iter().map(|s| s.items.len()).sum();
+        stack_height(rows, self.sections.len().saturating_sub(1))
+    }
+
+    fn active_submenu(&self) -> Option<(f32, &[SubmenuEntry])> {
         let target = self.open_submenu.as_ref()?;
-        let mut row_index = 0usize;
-        for section in &self.sections {
+        let mut rows = 0usize;
+        for (index, section) in self.sections.iter().enumerate() {
             for entry in &section.items {
                 if let MenuEntry::Submenu { id, items, .. } = entry
                     && id == target
                 {
-                    return Some((row_index, items.as_slice()));
+                    let offset = stack_height(rows, index) - tokens::MENU_PAD;
+                    let gap = if rows + index > 0 {
+                        tokens::MENU_ITEM_GAP
+                    } else {
+                        0.0
+                    };
+                    return Some((offset + gap, items.as_slice()));
                 }
-                row_index += 1;
+                rows += 1;
             }
         }
         None
@@ -101,23 +128,22 @@ pub(crate) fn context_menu_overlay(
 ) -> impl IntoElement {
     let vp_w: f32 = viewport.width.into();
     let vp_h: f32 = viewport.height.into();
-    let est_h = menu.estimated_height();
     let raw_x: f32 = menu.position.x.into();
     let raw_y: f32 = menu.position.y.into();
-    let max_x = (vp_w - tokens::MENU_MIN_WIDTH - tokens::MENU_VIEWPORT_MARGIN)
-        .max(tokens::MENU_VIEWPORT_MARGIN);
-    let max_y = (vp_h - est_h - tokens::MENU_VIEWPORT_MARGIN).max(tokens::MENU_VIEWPORT_MARGIN);
+    let max_x =
+        (vp_w - menu.width - tokens::MENU_VIEWPORT_MARGIN).max(tokens::MENU_VIEWPORT_MARGIN);
+    let max_y =
+        (vp_h - menu.height() - tokens::MENU_VIEWPORT_MARGIN).max(tokens::MENU_VIEWPORT_MARGIN);
     let left = raw_x.clamp(tokens::MENU_VIEWPORT_MARGIN, max_x);
     let top = raw_y.clamp(tokens::MENU_VIEWPORT_MARGIN, max_y);
 
     let panel = menu_panel(menu, palette, on_dismiss.clone(), on_submenu.clone());
-    let submenu = menu.active_submenu().map(|(row_idx, items)| {
+    let submenu = menu.active_submenu().map(|(offset, items)| {
         submenu_panel(
             items,
-            left,
-            top + tokens::MENU_PAD + row_idx as f32 * tokens::MENU_ROW_HEIGHT,
-            vp_w,
-            vp_h,
+            (left, menu.width),
+            top + offset,
+            size(vp_w, vp_h),
             palette,
             on_dismiss.clone(),
         )
@@ -156,6 +182,27 @@ pub(crate) fn context_menu_overlay(
         .children(submenu)
 }
 
+fn menu_surface(
+    id: &'static str,
+    width: f32,
+    palette: Palette,
+) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Menu)
+        .w(px(width))
+        .p(px(tokens::MENU_PAD - tokens::BORDER_CONTROL))
+        .rounded(px(tokens::RADIUS_MENU))
+        .bg(rgb(palette.bg_elevated))
+        .border(px(tokens::BORDER_CONTROL))
+        .border_color(rgba(palette.border_secondary))
+        .shadow(tokens::popover_shadows(palette))
+        .flex()
+        .flex_col()
+        .gap(px(tokens::MENU_ITEM_GAP))
+}
+
 fn menu_panel(
     menu: &ContextMenuState,
     palette: Palette,
@@ -177,21 +224,40 @@ fn menu_panel(
             ));
         }
     }
+    menu_surface("context-menu", menu.width, palette).children(children)
+}
 
+fn menu_row(
+    id: SharedString,
+    label: SharedString,
+    palette: Palette,
+) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
     div()
-        .id("context-menu")
+        .id(id)
         .test_support()
-        .role(Role::Menu)
-        .min_w(px(tokens::MENU_MIN_WIDTH))
-        .p(px(tokens::MENU_PAD))
-        .rounded(px(tokens::RADIUS_OVERLAY))
-        .bg(rgb(palette.bg_elevated))
-        .border(px(tokens::BORDER_HAIRLINE))
-        .border_color(rgba(palette.border_secondary))
-        .shadow(tokens::popover_shadows(palette))
+        .role(Role::MenuItem)
+        .aria_label(label)
+        .flex_shrink_0()
+        .h(px(tokens::MENU_ROW_HEIGHT))
+        .px(px(tokens::MENU_ROW_PAD_X))
+        .rounded(px(tokens::RADIUS_SM))
         .flex()
-        .flex_col()
-        .children(children)
+        .flex_row()
+        .items_center()
+        .gap(px(tokens::MENU_ROW_GAP))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgba(palette.bg_hover)))
+}
+
+fn menu_label(label: SharedString, color: Rgba) -> impl IntoElement {
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .text_size(px(tokens::FONT_SIZE_BASE))
+        .line_height(px(tokens::LINE_HEIGHT_BASE))
+        .text_color(color)
+        .child(label)
 }
 
 fn menu_entry_row(
@@ -209,36 +275,16 @@ fn menu_entry_row(
             danger,
             on_select,
         } => {
-            let fg = if *danger {
-                rgb(palette.danger_text)
+            let (fg, icon_color) = if *danger {
+                (rgb(palette.danger_text), rgb(palette.danger_text))
             } else {
-                rgb(palette.text_primary)
-            };
-            let icon_color = if *danger {
-                rgb(palette.danger_text)
-            } else {
-                rgba(palette.icon_secondary)
+                (rgb(palette.text_primary), rgba(palette.icon_secondary))
             };
             let on_select = on_select.clone();
-            let on_dismiss = on_dismiss.clone();
-            let clear_sub = on_submenu;
-            div()
-                .id(id.clone())
-                .test_support()
-                .role(Role::MenuItem)
-                .aria_label(label.clone())
-                .h(px(tokens::MENU_ROW_HEIGHT))
-                .px(px(tokens::MENU_ROW_PAD_X))
-                .rounded(px(tokens::RADIUS_ROW))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(tokens::MENU_ROW_GAP))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgba(palette.bg_hover)))
+            menu_row(id.clone(), label.clone(), palette)
                 .on_hover(move |&hovered, window, cx| {
                     if hovered {
-                        clear_sub(None, window, cx);
+                        on_submenu(None, window, cx);
                     }
                 })
                 .on_click(move |_, window, cx| {
@@ -252,16 +298,7 @@ fn menu_entry_row(
                     tokens::MENU_ICON_SIZE,
                     icon_color,
                 ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(tokens::FONT_SIZE_BASE))
-                        .line_height(px(tokens::LINE_HEIGHT_BASE))
-                        .text_color(fg)
-                        .child(label.clone()),
-                )
+                .child(menu_label(label.clone(), fg))
                 .into_any_element()
         }
         MenuEntry::Submenu {
@@ -275,21 +312,8 @@ fn menu_entry_row(
             let click_id = id.clone();
             let hover_cb = on_submenu.clone();
             let click_cb = on_submenu;
-            div()
-                .id(id.clone())
-                .test_support()
-                .role(Role::MenuItem)
-                .aria_label(label.clone())
-                .h(px(tokens::MENU_ROW_HEIGHT))
-                .px(px(tokens::MENU_ROW_PAD_X))
-                .rounded(px(tokens::RADIUS_ROW))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(tokens::MENU_ROW_GAP))
-                .cursor_pointer()
+            menu_row(id.clone(), label.clone(), palette)
                 .when(is_open, |d| d.bg(rgba(palette.bg_hover)))
-                .when(!is_open, |d| d.hover(|s| s.bg(rgba(palette.bg_hover))))
                 .on_hover(move |&hovered, window, cx| {
                     if hovered {
                         hover_cb(Some(hover_id.clone()), window, cx);
@@ -305,16 +329,7 @@ fn menu_entry_row(
                     tokens::MENU_ICON_SIZE,
                     rgba(palette.icon_secondary),
                 ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(tokens::FONT_SIZE_BASE))
-                        .line_height(px(tokens::LINE_HEIGHT_BASE))
-                        .text_color(rgb(palette.text_primary))
-                        .child(label.clone()),
-                )
+                .child(menu_label(label.clone(), rgb(palette.text_primary)))
                 .child(icon(
                     Icon::ChevronRight,
                     tokens::SECTION_CHEVRON_SIZE,
@@ -328,53 +343,35 @@ fn menu_entry_row(
 
 fn submenu_panel(
     items: &[SubmenuEntry],
-    parent_left: f32,
+    parent: (f32, f32),
     anchor_top: f32,
-    vp_w: f32,
-    vp_h: f32,
+    viewport: Size<f32>,
     palette: Palette,
     on_dismiss: ClickHandler,
 ) -> impl IntoElement {
-    let est_h = tokens::MENU_PAD * 2.0 + items.len() as f32 * tokens::MENU_ROW_HEIGHT;
-    let right_x = parent_left + tokens::MENU_MIN_WIDTH + 4.0;
-    let left = if right_x + tokens::MENU_SUBMENU_MIN_WIDTH + tokens::MENU_VIEWPORT_MARGIN <= vp_w {
-        right_x
-    } else {
-        (parent_left - tokens::MENU_SUBMENU_MIN_WIDTH - 4.0).max(tokens::MENU_VIEWPORT_MARGIN)
-    };
-    let max_y = (vp_h - est_h - tokens::MENU_VIEWPORT_MARGIN).max(tokens::MENU_VIEWPORT_MARGIN);
-    let top = anchor_top.clamp(tokens::MENU_VIEWPORT_MARGIN, max_y);
+    let height = stack_height(items.len(), 0);
+    let (parent_left, parent_width) = parent;
+    let right_of = parent_left + parent_width;
+    let left =
+        if right_of + tokens::MENU_SUBMENU_WIDTH + tokens::MENU_VIEWPORT_MARGIN <= viewport.width {
+            right_of
+        } else {
+            (parent_left - tokens::MENU_SUBMENU_WIDTH).max(tokens::MENU_VIEWPORT_MARGIN)
+        };
+    let max_y =
+        (viewport.height - height - tokens::MENU_VIEWPORT_MARGIN).max(tokens::MENU_VIEWPORT_MARGIN);
+    let top = (anchor_top - tokens::MENU_PAD).clamp(tokens::MENU_VIEWPORT_MARGIN, max_y);
 
     let rows = items.iter().map(|item| {
         let on_select = item.on_select.clone();
         let on_dismiss = on_dismiss.clone();
-        let fg = if item.danger {
-            rgb(palette.danger_text)
-        } else {
-            rgb(palette.text_primary)
-        };
         let glyph = item.icon.or(item.checked.then_some(Icon::Check));
-        let glyph_color = if item.danger {
-            rgb(palette.danger_text)
-        } else if item.checked {
+        let glyph_color = if item.checked {
             rgb(palette.accent_primary)
         } else {
             rgba(palette.icon_secondary)
         };
-        div()
-            .id(item.id.clone())
-            .test_support()
-            .role(Role::MenuItem)
-            .aria_label(item.label.clone())
-            .h(px(tokens::MENU_ROW_HEIGHT))
-            .px(px(tokens::MENU_ROW_PAD_X))
-            .rounded(px(tokens::RADIUS_ROW))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(tokens::MENU_ROW_GAP))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgba(palette.bg_hover)))
+        menu_row(item.id.clone(), item.label.clone(), palette)
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 on_dismiss(window, cx);
@@ -385,9 +382,6 @@ fn submenu_panel(
                     .w(px(tokens::MENU_ICON_SIZE))
                     .h(px(tokens::MENU_ICON_SIZE))
                     .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .when_some(glyph, |d, g| {
                         d.child(icon(
                             g,
@@ -397,46 +391,29 @@ fn submenu_panel(
                         ))
                     }),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(tokens::FONT_SIZE_BASE))
-                    .line_height(px(tokens::LINE_HEIGHT_BASE))
-                    .text_color(fg)
-                    .child(item.label.clone()),
-            )
+            .child(menu_label(item.label.clone(), rgb(palette.text_primary)))
     });
 
-    div()
-        .id("context-submenu")
-        .test_support()
-        .role(Role::Menu)
+    menu_surface("context-submenu", tokens::MENU_SUBMENU_WIDTH, palette)
         .absolute()
         .left(px(left))
         .top(px(top))
-        .min_w(px(tokens::MENU_SUBMENU_MIN_WIDTH))
-        .p(px(tokens::MENU_PAD))
-        .rounded(px(tokens::RADIUS_OVERLAY))
-        .bg(rgb(palette.bg_elevated))
-        .border(px(tokens::BORDER_HAIRLINE))
-        .border_color(rgba(palette.border_secondary))
-        .shadow(tokens::popover_shadows(palette))
-        .flex()
-        .flex_col()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .children(rows)
 }
 
 fn menu_separator(palette: Palette) -> impl IntoElement {
     div()
-        .w_full()
-        .h(px(tokens::BORDER_HAIRLINE))
-        .my(px(tokens::MENU_SEPARATOR_MARGIN_Y))
-        .bg(rgba(palette.border_tertiary))
+        .flex_shrink_0()
+        .h(px(tokens::MENU_SEPARATOR_HEIGHT))
+        .pt(px(tokens::MENU_SEPARATOR_LINE_TOP))
+        .child(
+            div()
+                .w_full()
+                .h(px(tokens::BORDER_CONTROL))
+                .bg(rgba(palette.border_secondary)),
+        )
 }
-
 #[derive(Clone)]
 pub(crate) struct ConfirmSpec {
     pub title: SharedString,
@@ -774,7 +751,6 @@ pub(crate) struct BotMenuCallbacks {
     pub on_new_section: ClickHandler,
     pub on_unread_toggle: ClickHandler,
     pub on_rename: ClickHandler,
-    pub on_edit_avatar: ClickHandler,
     pub on_hide_toggle: ClickHandler,
     pub on_delete: ClickHandler,
 }
@@ -782,94 +758,147 @@ pub(crate) struct BotMenuCallbacks {
 pub(crate) fn build_bot_menu(
     bot: &hermes_core::BotSummary,
     sections: &[String],
-    position: Point<Pixels>,
+    pointer: Point<Pixels>,
     cb: BotMenuCallbacks,
 ) -> ContextMenuState {
-    let is_unread = bot.attention == hermes_core::Attention::Unread;
-    let (pin_label, pin_icon) = if bot.pinned {
-        ("Unpin", Icon::PinOff)
+    let unread = action_item(
+        "ctx-bot-unread",
+        if bot.attention == hermes_core::Attention::Unread {
+            "Mark as read"
+        } else {
+            "Mark as unread"
+        },
+        Icon::Bell,
+        false,
+        cb.on_unread_toggle,
+    );
+    let hide = if bot.hidden {
+        action_item(
+            "ctx-bot-hide",
+            "Show in sidebar",
+            Icon::Eye,
+            false,
+            cb.on_hide_toggle,
+        )
     } else {
-        ("Pin", Icon::Pin)
-    };
-    let unread_label = if is_unread {
-        "Mark as read"
-    } else {
-        "Mark as unread"
-    };
-    let (hide_label, hide_icon) = if bot.hidden {
-        ("Show in sidebar", Icon::Eye)
-    } else {
-        ("Hide", Icon::EyeOff)
+        action_item(
+            "ctx-bot-hide",
+            "Hide from sidebar",
+            Icon::EyeOff,
+            false,
+            cb.on_hide_toggle,
+        )
     };
 
-    let mut sec1 = Vec::new();
+    if bot.pinned {
+        return ContextMenuState::at_pointer(
+            pointer,
+            tokens::MENU_PINNED_WIDTH,
+            vec![
+                MenuSection {
+                    items: vec![
+                        action_item(
+                            "ctx-bot-pin",
+                            "Unpin",
+                            Icon::PinOff,
+                            false,
+                            cb.on_pin_toggle,
+                        ),
+                        unread,
+                    ],
+                },
+                MenuSection { items: vec![hide] },
+            ],
+        );
+    }
+
+    let mut first = Vec::new();
     if !bot.hidden {
-        sec1.push(action_item(
+        first.push(action_item(
             "ctx-bot-pin",
-            pin_label,
-            pin_icon,
+            "Pin",
+            Icon::Pin,
             false,
             cb.on_pin_toggle,
         ));
-    }
-    if !bot.pinned && !bot.hidden {
-        sec1.push(move_to_section_entry(
+        first.push(move_to_section_entry(
             bot.section.as_deref(),
             sections,
             cb.on_move_to_section,
             cb.on_new_section,
         ));
     }
-    sec1.push(action_item(
-        "ctx-bot-unread",
-        unread_label,
-        Icon::Bell,
-        false,
-        cb.on_unread_toggle,
-    ));
+    first.push(unread);
 
-    let sec2 = vec![
-        action_item(
-            "ctx-bot-rename",
-            "Rename",
-            Icon::Pencil,
-            false,
-            cb.on_rename,
-        ),
-        action_item(
-            "ctx-bot-edit-avatar",
-            "Edit avatar",
-            Icon::Smile,
-            false,
-            cb.on_edit_avatar,
-        ),
-    ];
-
-    let mut sec3 = vec![action_item(
-        "ctx-bot-hide",
-        hide_label,
-        hide_icon,
-        false,
-        cb.on_hide_toggle,
-    )];
+    let mut last = vec![hide];
     if !bot.is_default {
-        sec3.push(action_item(
+        last.push(action_item(
             "ctx-bot-delete",
-            "Delete bot",
+            "Delete",
             Icon::Trash,
             true,
             cb.on_delete,
         ));
     }
 
-    ContextMenuState::new(
-        position,
+    ContextMenuState::at_pointer(
+        pointer,
+        tokens::MENU_WIDTH,
         vec![
-            MenuSection { items: sec1 },
-            MenuSection { items: sec2 },
-            MenuSection { items: sec3 },
+            MenuSection { items: first },
+            MenuSection {
+                items: vec![action_item(
+                    "ctx-bot-rename",
+                    "Rename Bot",
+                    Icon::Pencil,
+                    false,
+                    cb.on_rename,
+                )],
+            },
+            MenuSection { items: last },
         ],
     )
+}
+
+pub(crate) struct ServerMenuCallbacks {
+    pub on_settings: ClickHandler,
+    pub on_reconnect: Option<ClickHandler>,
+    pub on_sign_out: Option<ClickHandler>,
+}
+
+pub(crate) fn build_server_menu(
+    anchor: Bounds<Pixels>,
+    cb: ServerMenuCallbacks,
+) -> ContextMenuState {
+    let mut first = vec![action_item(
+        "ctx-server-settings",
+        "Settings",
+        Icon::Gear,
+        false,
+        cb.on_settings,
+    )];
+    if let Some(on_reconnect) = cb.on_reconnect {
+        first.push(action_item(
+            "ctx-server-reconnect",
+            "Reconnect",
+            Icon::Refresh,
+            false,
+            on_reconnect,
+        ));
+    }
+    let mut sections = vec![MenuSection { items: first }];
+    if let Some(on_sign_out) = cb.on_sign_out {
+        sections.push(MenuSection {
+            items: vec![action_item(
+                "ctx-server-sign-out",
+                "Sign out",
+                Icon::SignOut,
+                false,
+                on_sign_out,
+            )],
+        });
+    }
+    ContextMenuState::above(anchor, tokens::MENU_SERVER_WIDTH, sections)
 }
 
 fn action_item(
@@ -904,7 +933,6 @@ fn move_to_section_entry(
                 label: name.clone().into(),
                 icon: None,
                 checked: current == Some(name.as_str()),
-                danger: false,
                 on_select: Rc::new(move |window, cx| on_move(Some(target.clone()), window, cx)),
             }
         })
@@ -914,7 +942,6 @@ fn move_to_section_entry(
         label: "New section".into(),
         icon: Some(Icon::Plus),
         checked: false,
-        danger: false,
         on_select: on_new,
     });
     if current.is_some() {
@@ -923,7 +950,6 @@ fn move_to_section_entry(
             label: "Remove from section".into(),
             icon: Some(Icon::Close),
             checked: false,
-            danger: false,
             on_select: Rc::new(move |window, cx| on_move(None, window, cx)),
         });
     }
@@ -944,75 +970,79 @@ pub(crate) struct ChatMenuCallbacks {
 
 pub(crate) fn build_chat_menu(
     chat: &hermes_core::ChatSummary,
-    position: Point<Pixels>,
+    pointer: Point<Pixels>,
     cb: ChatMenuCallbacks,
 ) -> ContextMenuState {
-    let sec1 = vec![
-        MenuEntry::Action {
-            id: "ctx-chat-rename".into(),
-            label: "Rename".into(),
-            icon: Icon::Pencil,
-            danger: false,
-            on_select: cb.on_rename,
+    let first = vec![
+        action_item(
+            "ctx-chat-rename",
+            "Rename",
+            Icon::Pencil,
+            false,
+            cb.on_rename,
+        ),
+        if chat.pinned {
+            action_item(
+                "ctx-chat-pin",
+                "Unpin",
+                Icon::PinOff,
+                false,
+                cb.on_pin_toggle,
+            )
+        } else {
+            action_item("ctx-chat-pin", "Pin", Icon::Pin, false, cb.on_pin_toggle)
         },
-        MenuEntry::Action {
-            id: "ctx-chat-pin".into(),
-            label: if chat.pinned { "Unpin" } else { "Pin" }.into(),
-            icon: if chat.pinned { Icon::PinOff } else { Icon::Pin },
-            danger: false,
-            on_select: cb.on_pin_toggle,
-        },
-        MenuEntry::Action {
-            id: "ctx-chat-unread".into(),
-            label: if chat.unread {
+        action_item(
+            "ctx-chat-unread",
+            if chat.unread {
                 "Mark as read"
             } else {
                 "Mark as unread"
-            }
-            .into(),
-            icon: Icon::Bell,
-            danger: false,
-            on_select: cb.on_unread_toggle,
-        },
+            },
+            Icon::Bell,
+            false,
+            cb.on_unread_toggle,
+        ),
     ];
-    let mut sections = vec![MenuSection { items: sec1 }];
+    let mut sections = vec![MenuSection { items: first }];
     if !chat.is_bot_chat {
         sections.push(MenuSection {
-            items: vec![MenuEntry::Action {
-                id: "ctx-chat-delete".into(),
-                label: "Delete".into(),
-                icon: Icon::Trash,
-                danger: true,
-                on_select: cb.on_delete,
-            }],
+            items: vec![action_item(
+                "ctx-chat-delete",
+                "Delete",
+                Icon::Trash,
+                true,
+                cb.on_delete,
+            )],
         });
     }
-    ContextMenuState::new(position, sections)
+    ContextMenuState::at_pointer(pointer, tokens::MENU_WIDTH, sections)
 }
 
 pub(crate) fn build_section_menu(
-    position: Point<Pixels>,
+    pointer: Point<Pixels>,
     on_rename: ClickHandler,
     on_delete: ClickHandler,
 ) -> ContextMenuState {
-    ContextMenuState::new(
-        position,
+    ContextMenuState::at_pointer(
+        pointer,
+        tokens::MENU_WIDTH,
         vec![MenuSection {
             items: vec![
-                MenuEntry::Action {
-                    id: "ctx-section-rename".into(),
-                    label: "Rename section".into(),
-                    icon: Icon::Pencil,
-                    danger: false,
-                    on_select: on_rename,
-                },
-                MenuEntry::Action {
-                    id: "ctx-section-delete".into(),
-                    label: "Delete section".into(),
-                    icon: Icon::Trash,
-                    danger: true,
-                    on_select: on_delete,
-                },
+                action_item(
+                    "ctx-section-rename",
+                    "Rename section",
+                    Icon::Pencil,
+                    false,
+                    on_rename,
+                ),
+                action_item(
+                    "ctx-section-delete",
+                    "Delete section",
+                    Icon::Trash,
+                    true,
+                    on_delete,
+                ),
             ],
         }],
     )

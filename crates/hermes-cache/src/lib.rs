@@ -55,7 +55,7 @@ pub struct SavedPrefs {
 impl Default for SavedPrefs {
     fn default() -> Self {
         Self {
-            sidebar_width: 280.0,
+            sidebar_width: 240.0,
             sidebar_compact: false,
             details_width: 320.0,
             theme: SavedTheme::System,

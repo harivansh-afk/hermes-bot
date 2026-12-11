@@ -120,22 +120,7 @@ fn create_and_use_a_bot(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
     });
 }
 
-fn search_details_and_plugins(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
-    cx.update_window(handle, |_, window, cx| {
-        window.click("sidebar-search-input", cx);
-        window.input("help", cx);
-    })
-    .expect("window is open");
-    wait_until(cx, handle, "the filtered roster", |window| {
-        window.try_find("roster-row-default").is_none()
-            && window.try_find("roster-row-helper").is_some()
-    });
-    cx.update_window(handle, |_, window, cx| window.press("escape", cx))
-        .expect("window is open");
-    wait_until(cx, handle, "the full roster", |window| {
-        window.try_find("roster-row-default").is_some()
-    });
-
+fn details_and_back(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
     click(cx, handle, "chat-header-identity");
     wait_until(cx, handle, "the routines of a bot without any", |window| {
         window.try_find("inspector-no-routines").is_some()
@@ -144,11 +129,6 @@ fn search_details_and_plugins(cx: &mut HeadlessAppContext, handle: AnyWindowHand
                 .is_some_and(|close| close.visible())
     });
     click(cx, handle, "inspector-close");
-
-    click(cx, handle, "sidebar-plugins");
-    wait_until(cx, handle, "the plugin list", |window| {
-        window.try_find(("plugin-row", 0usize)).is_some()
-    });
 
     click(cx, handle, "roster-row-default");
     wait_until(cx, handle, "the first bot's chat", |window| {
@@ -201,18 +181,11 @@ fn main() {
     wait_until(&mut cx, stranger, "the refused token", |window| {
         banner_is(window, SIGN_IN_AGAIN)
     });
-    click(&mut cx, stranger, "sidebar-account");
-    wait_until(&mut cx, stranger, "the settings page", |window| {
-        window.try_find("settings-sign-out").is_some()
+    click(&mut cx, stranger, "sidebar-server");
+    wait_until(&mut cx, stranger, "the server menu", |window| {
+        window.try_find("ctx-server-sign-out").is_some()
     });
-    cx.update_window(stranger, |_, window, cx| {
-        assert_eq!(
-            window.find("settings-status").label(),
-            Some("Sign-in needed")
-        );
-        window.click("settings-sign-out", cx);
-    })
-    .expect("window is open");
+    click(&mut cx, stranger, "ctx-server-sign-out");
     let connect = wait_for_window(
         &mut cx,
         "the connect window to return",
@@ -346,7 +319,7 @@ fn main() {
     .expect("window is open");
 
     create_and_use_a_bot(&mut cx, handle);
-    search_details_and_plugins(&mut cx, handle);
+    details_and_back(&mut cx, handle);
 
     let deadline = Instant::now() + STEP_TIMEOUT;
     while !cached(&cache_dir, "stream and stop") {
@@ -403,16 +376,15 @@ fn main() {
     cx.update_window(tokenless, |_, window, _| window.remove_window())
         .expect("window is open");
 
-    cx.update_window(handle, |_, window, cx| window.click("sidebar-account", cx))
-        .expect("window is open");
-    wait_until(&mut cx, handle, "the settings page", |window| {
-        window.try_find("settings-sign-out").is_some()
-    });
     cx.update_window(handle, |_, window, cx| {
-        assert_eq!(window.find("settings-server").label(), Some(HOST));
-        window.click("settings-sign-out", cx);
+        assert_eq!(window.find("sidebar-server").label(), Some(HOST));
+        window.click("sidebar-server", cx);
     })
     .expect("window is open");
+    wait_until(&mut cx, handle, "the server menu", |window| {
+        window.try_find("ctx-server-sign-out").is_some()
+    });
+    click(&mut cx, handle, "ctx-server-sign-out");
     let connect = wait_for_window(
         &mut cx,
         "the app window to close",
