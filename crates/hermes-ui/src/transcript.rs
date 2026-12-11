@@ -114,6 +114,7 @@ struct BubbleTheme {
 pub struct Transcript {
     rows: Vec<Row>,
     items: Vec<DisplayItem>,
+    item_keys: Vec<ItemKey>,
     appearance: Appearance,
     bot_color: Color,
     bot_identity: Identity,
@@ -175,6 +176,7 @@ impl Transcript {
         let mut this = Self {
             rows: filtered,
             items: Vec::new(),
+            item_keys: Vec::new(),
             appearance,
             bot_color,
             bot_identity,
@@ -212,13 +214,7 @@ impl Transcript {
             mermaid_modal: None,
             pane_origin: Rc::new(RefCell::new(Point::default())),
         };
-        this.items = build_display_items(
-            &this.rows,
-            this.now_unix,
-            this.utc_offset,
-            this.unread_first,
-            this.activity_visible(),
-        );
+        (this.items, this.item_keys) = this.build_items();
         this.list_state.reset(this.items.len());
         this.list_state.set_follow_mode(FollowMode::Tail);
         this
@@ -239,13 +235,7 @@ impl Transcript {
         self.context_menu = None;
         self.mermaid_modal = None;
         self.chat += 1;
-        self.items = build_display_items(
-            &self.rows,
-            self.now_unix,
-            self.utc_offset,
-            self.unread_first,
-            self.activity_visible(),
-        );
+        (self.items, self.item_keys) = self.build_items();
         self.list_state.reset(self.items.len());
         self.list_state.set_follow_mode(FollowMode::Tail);
         cx.notify();
@@ -423,31 +413,33 @@ impl Transcript {
         self.activity_avatar = None;
     }
 
-    fn sync_items(&mut self) {
-        let old_keys: Vec<ItemKey> = self
-            .items
-            .iter()
-            .map(|item| item_key(&self.rows, item))
-            .collect();
-        let new_items = build_display_items(
+    fn build_items(&self) -> (Vec<DisplayItem>, Vec<ItemKey>) {
+        let items = build_display_items(
             &self.rows,
             self.now_unix,
             self.utc_offset,
             self.unread_first,
             self.activity_visible(),
         );
-        let new_keys: Vec<ItemKey> = new_items
+        let keys = items
             .iter()
             .map(|item| item_key(&self.rows, item))
             .collect();
-        let old_count = old_keys.len();
+        (items, keys)
+    }
+
+    fn sync_items(&mut self) {
+        let (new_items, new_keys) = self.build_items();
+        let old_count = self.item_keys.len();
         let new_count = new_keys.len();
-        let common = old_keys
+        let common = self
+            .item_keys
             .iter()
             .zip(&new_keys)
             .take_while(|(a, b)| a == b)
             .count();
         self.items = new_items;
+        self.item_keys = new_keys;
         if common == old_count && old_count == new_count {
             if old_count > 0 {
                 self.list_state.remeasure_items(old_count - 1..old_count);
