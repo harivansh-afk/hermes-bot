@@ -8,7 +8,7 @@ use hermes_proto::{
     Call, CommandsCatalogReply, ConnState, CronManageReply, Envelope, Event, FileAttachReply,
     ImageAttachReply, Inbound, Json, McpServersStatusReply, MessageReactReply, ModelOptionsReply,
     ProfilesConfigureReply, ProfilesListReply, Reply, RpcError, SessionEventsSinceReply,
-    SessionListReply, SessionMutateReply, SessionSnapshot, SessionTitle, decode,
+    SessionInfo, SessionListReply, SessionMutateReply, SessionSnapshot, SessionTitle, decode,
 };
 use serde_json::json;
 
@@ -986,6 +986,56 @@ fn changes_to_one_chat_go_out_one_at_a_time_each_at_the_revision_of_the_last_rep
     assert_eq!(delete.call.params()["expected_revision"], json!(6));
 
     assert!(ok(&mut client, &delete, mutated(&side_sid, "delete", 7)).is_empty());
+    assert!(!client.chats("default").iter().any(|c| c.id == side_sid));
+}
+
+#[test]
+fn a_change_refused_while_the_session_is_busy_waits_for_it_to_settle() {
+    let rec = Recording::new(CHATS);
+    let (mut client, side_sid) = open_side_chat(&rec);
+    let delete = one(client.step(
+        Input::DeleteChat {
+            profile: "default".to_owned(),
+            session_id: side_sid.clone(),
+        },
+        NOW,
+    ));
+    let busy = Err(RpcError {
+        code: 4001,
+        message: "session_busy".to_owned(),
+        data: Some(json!({"reason": "session_busy"})),
+    });
+    let held = client.step(
+        Input::Reply {
+            tag: delete.tag,
+            reply: busy,
+        },
+        NOW,
+    );
+    assert!(held.is_empty(), "nothing is sent while the session is busy");
+    assert!(client.chats("default").iter().any(|c| c.id == side_sid));
+
+    let settled = Envelope {
+        session_id: Some(side_sid.clone()),
+        seq: None,
+        replay_epoch: None,
+        execution_generation: None,
+        admission_id: None,
+        event: Event::SessionInfo(SessionInfo {
+            running: Some(false),
+            revision: Some(9),
+            execution_generation: None,
+            pending: None,
+            title: None,
+            model: None,
+            provider: None,
+        }),
+    };
+    let again = one(client.step(Input::Event(Box::new(settled)), NOW));
+    assert_eq!(again.call.params()["operation"], json!("delete"));
+    assert_eq!(again.call.params()["expected_revision"], json!(9));
+
+    assert!(ok(&mut client, &again, mutated(&side_sid, "delete", 10)).is_empty());
     assert!(!client.chats("default").iter().any(|c| c.id == side_sid));
 }
 

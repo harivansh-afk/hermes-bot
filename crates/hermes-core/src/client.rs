@@ -177,6 +177,7 @@ pub struct Effect {
 }
 
 const MUTATION_ATTEMPTS: u8 = 3;
+const SESSION_BUSY: &str = "session_busy";
 
 #[derive(Debug, Clone, PartialEq)]
 struct MutationSpec {
@@ -186,6 +187,7 @@ struct MutationSpec {
     payload: Json,
     include_generation: bool,
     refusals: u8,
+    held: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1255,8 +1257,10 @@ impl Client {
         let applied = session.apply_at(envelope, now_ms);
         match applied {
             Applied::Changed => {
+                let mut settled = false;
                 if let Event::SessionInfo(info) = &envelope.event {
                     apply_session_info_meta(chat, info);
+                    settled = info.running == Some(false);
                 }
                 let session_rows_len = chat.session.as_ref().map_or(before, |s| s.rows().len());
                 if let Some(session) = &chat.session {
@@ -1277,6 +1281,9 @@ impl Client {
                         }
                     }
                     bot.sync_summary_from_chats();
+                }
+                if settled {
+                    self.resend_held_mutation(session_id);
                 }
             }
             Applied::Duplicate => {}
@@ -1709,10 +1716,26 @@ impl Client {
             payload,
             include_generation,
             refusals: 0,
+            held: false,
         };
         let queue = self.mutations.entry(session_id.to_owned()).or_default();
         queue.push_back(spec);
         if queue.len() == 1 {
+            self.send_next_mutation(session_id);
+        } else {
+            self.resend_held_mutation(session_id);
+        }
+    }
+
+    fn resend_held_mutation(&mut self, session_id: &str) {
+        let Some(head) = self
+            .mutations
+            .get_mut(session_id)
+            .and_then(VecDeque::front_mut)
+        else {
+            return;
+        };
+        if std::mem::take(&mut head.held) {
             self.send_next_mutation(session_id);
         }
     }
@@ -1748,6 +1771,16 @@ impl Client {
     }
 
     fn mutated(&mut self, spec: MutationSpec, outcome: Result<Reply, RpcError>) {
+        if let Err(err) = &outcome
+            && err.reason() == Some(SESSION_BUSY)
+            && let Some(head) = self
+                .mutations
+                .get_mut(&spec.session_id)
+                .and_then(VecDeque::front_mut)
+        {
+            head.held = true;
+            return;
+        }
         let resend = match outcome {
             Ok(Reply::SessionMutate(res)) => {
                 self.apply_mutate_reply(&spec.profile, &spec.session_id, res);
