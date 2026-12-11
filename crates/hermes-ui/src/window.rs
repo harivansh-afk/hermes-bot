@@ -2351,6 +2351,10 @@ impl BotWindow {
         let actions = self.sidebar_actions.clone();
         cx.notify();
         if let Some(index) = pin_index {
+            if !drag.was_pinned {
+                self.avatars
+                    .settle_at(&drag.profile, window.mouse_position());
+            }
             let mut order = order;
             order.retain(|p| p != &drag.profile);
             order.insert(index.min(order.len()), drag.profile);

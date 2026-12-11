@@ -1085,6 +1085,7 @@ pub const DRAG_GHOST_PAD_TOP: f32 = 6.0;
 pub const DRAG_SOURCE_OPACITY: f32 = 0.35;
 pub const HIDDEN_DROP_HEIGHT: f32 = 30.0;
 pub const HIDDEN_DROP_GAP: f32 = 10.0;
+pub const DURATION_DRAG_SLIDE: Duration = Duration::from_millis(220);
 pub const SECTION_CHEVRON_SIZE: f32 = 12.0;
 pub const SECTION_HEADER_GAP: f32 = 4.0;
 

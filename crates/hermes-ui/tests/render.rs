@@ -6567,11 +6567,26 @@ fn assert_sidebar_v2_rail_popover_and_drag_indicator(cx: &mut HeadlessAppContext
             cx,
         );
     });
+    let main_x = |cx: &mut HeadlessAppContext| {
+        cx.update_window(handle, |_, window, _| {
+            window.find("roster-row-main").bounds().origin.x
+        })
+        .unwrap()
+    };
     drive(cx, handle, |window, _| {
-        let ind = window.find("sidebar-drop-indicator").bounds();
-        assert_eq!(ind.size.width, px(tokens::DROP_INDICATOR_HEIGHT));
-        assert!(ind.size.height > px(20.0));
+        let gap = window.find("sidebar-pin-gap").bounds();
+        assert_eq!(gap.size, size(px(95.0), px(92.0)), "the gap is a tile slot");
+        assert_eq!(gap.origin.x, px(22.5), "the gap opens in the first slot");
     });
+    assert_eq!(main_x(cx), px(22.5), "the tile starts from its old slot");
+    advance(cx, handle, 100);
+    let mid = main_x(cx);
+    assert!(
+        mid > px(30.0) && mid < px(115.0),
+        "the tile slides apart, not jumps: {mid:?}"
+    );
+    advance(cx, handle, 200);
+    assert_eq!(main_x(cx), px(121.5), "the tile settles in the second slot");
     save(
         cx,
         handle,
@@ -7046,6 +7061,93 @@ fn assert_drag_to_pin_ghost_and_drops(cx: &mut HeadlessAppContext) {
         "dropping a tile on another reorders the tiles"
     );
 }
+fn assert_pin_drop_settles_and_rows_close(cx: &mut HeadlessAppContext) {
+    let log = Rc::new(RefCell::new(SidebarLog::default()));
+    let (handle, view) = open_sidebar_v2_window(cx, quiet_bots(), "kenny", Vec::new(), None, &log);
+    set_zoom(cx, handle, &view, 1.0);
+    let (ada, tyler, kenny) = cx
+        .update_window(handle, |_, window, _| {
+            (
+                row_fill(window, "ada"),
+                row_fill(window, "tyler"),
+                window.find("roster-row-kenny").bounds(),
+            )
+        })
+        .unwrap();
+    let drop = point(kenny.center().x - px(30.0), kenny.center().y + px(10.0));
+    drag_over(cx, handle, ada.center(), drop);
+    release_at(cx, handle, drop);
+    assert_eq!(
+        log.borrow().pinned_bots.as_slice(),
+        [("ada".to_owned(), Some(0)), ("kenny".to_owned(), Some(1))]
+    );
+    let mut bots = quiet_bots();
+    bots[1].pinned = true;
+    bots[1].pin_order = Some(0);
+    bots[0].pin_order = Some(1);
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |win, cx| win.set_bots(&bots, cx));
+    });
+    let place = |cx: &mut HeadlessAppContext| {
+        cx.update_window(handle, |_, window, _| {
+            (
+                window.find("roster-row-ada").bounds(),
+                row_fill(window, "tyler").origin.y,
+            )
+        })
+        .unwrap()
+    };
+    let (tile, tyler_y) = place(cx);
+    assert_near(
+        tile.center().x,
+        f32::from(drop.x),
+        "the new tile starts under the pointer x",
+    );
+    assert_near(
+        tile.center().y,
+        f32::from(drop.y),
+        "the new tile starts under the pointer y",
+    );
+    assert_eq!(tyler_y, tyler.origin.y, "the next row starts where it was");
+    advance(cx, handle, 100);
+    let (tile, tyler_y) = place(cx);
+    assert!(
+        tile.origin.x < px(f32::from(drop.x) - 47.5) && tile.origin.x > px(22.5),
+        "the tile glides to its slot: {tile:?}"
+    );
+    assert!(
+        tyler_y < tyler.origin.y && tyler_y > ada.origin.y,
+        "the rows close the gap with a slide: {tyler_y:?}"
+    );
+    advance(cx, handle, 200);
+    let (tile, tyler_y) = place(cx);
+    assert_eq!(
+        tile.origin,
+        point(px(22.5), kenny.origin.y),
+        "the tile settles in its slot"
+    );
+    assert_eq!(
+        tyler_y, ada.origin.y,
+        "the next row takes the dropped row's place"
+    );
+    drive(cx, handle, |window, cx| {
+        let resizer = window.find("sidebar-resizer").bounds().center();
+        window.drag(resizer, point(px(280.0), resizer.y), cx);
+    });
+    let (tile, _) = place(cx);
+    let width = cx
+        .update_window(handle, |_, window, _| {
+            window.find("sidebar").bounds().size.width
+        })
+        .unwrap();
+    let inner = f32::from(width) - tokens::SIDEBAR_EDGE_WIDTH - 2.0 * tokens::ROSTER_PAD_X;
+    let pair = 2.0 * tokens::PINNED_TILE_WIDTH + tokens::PINNED_GAP;
+    assert_eq!(
+        tile.origin.x,
+        px(tokens::ROSTER_PAD_X + (inner - pair) / 2.0),
+        "resizing the sidebar to {width:?} moves the tiles at once, without a slide; the 1 px sidebar edge leaves an odd roster width, so the pair centres on a half pixel as Grok's does"
+    );
+}
 
 #[rustfmt::skip]
 const SECTIONS: &[runner::Section] = &[
@@ -7104,6 +7206,7 @@ const SECTIONS: &[runner::Section] = &[
     ("assert_avatars_scale_with_zoom", "avatar", assert_avatars_scale_with_zoom),
     ("assert_long_chat_list_scrolls_above_the_bottom_bar", "sidebar", assert_long_chat_list_scrolls_above_the_bottom_bar),
     ("assert_drag_to_pin_ghost_and_drops", "sidebar", assert_drag_to_pin_ghost_and_drops),
+    ("assert_pin_drop_settles_and_rows_close", "sidebar", assert_pin_drop_settles_and_rows_close),
 ];
 
 #[rustfmt::skip]

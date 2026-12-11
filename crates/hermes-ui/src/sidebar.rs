@@ -129,11 +129,26 @@ pub(crate) struct SidebarAvatars {
     entries: HashMap<String, CachedAvatar>,
     appearance: Rc<Cell<Appearance>>,
     dragging: Rc<RefCell<Option<String>>>,
+    pin_grid_origin: Rc<Cell<Option<Point<Pixels>>>>,
+    settle: Option<(String, Point<Pixels>)>,
 }
 
 impl SidebarAvatars {
     pub(crate) fn set_appearance(&self, appearance: Appearance) {
         self.appearance.set(appearance);
+    }
+
+    pub(crate) fn settle_at(&mut self, profile: &str, pointer: Point<Pixels>) {
+        self.settle = Some((profile.to_owned(), pointer));
+    }
+
+    fn take_settle(&mut self, profile: &str) -> Option<(f32, f32)> {
+        let (_, pointer) = self.settle.take_if(|(p, _)| p == profile)?;
+        let origin = self.pin_grid_origin.get()?;
+        Some((
+            tokens::unzoom(pointer.x - origin.x) - tokens::PINNED_TILE_WIDTH / 2.0,
+            tokens::unzoom(pointer.y - origin.y) - tokens::PINNED_TILE_HEIGHT / 2.0,
+        ))
     }
 
     fn is_dragged(&self, profile: &str, cx: &App) -> bool {
@@ -472,6 +487,8 @@ pub(crate) fn sidebar(
             props: &mut props,
             visible: &mut visible_profiles,
             palette,
+            row_top: 0.0,
+            next_row: 0,
         };
         expanded_roster(&mut pass, &pinned, &unpinned, &hidden, window, cx).into_any_element()
     };
@@ -672,6 +689,8 @@ struct RosterPass<'a, 'b> {
     props: &'a mut Sidebar<'b>,
     visible: &'a mut HashSet<String>,
     palette: Palette,
+    row_top: f32,
+    next_row: usize,
 }
 
 fn expanded_roster(
@@ -685,8 +704,11 @@ fn expanded_roster(
     let palette = pass.palette;
     let dragging = cx.has_active_drag() || pass.props.drop_hover.is_some();
 
+    let gap = pin_gap_slot(pinned, pass.props, cx);
+    let slots = pinned.len() + usize::from(gap.is_some());
+    pass.row_top = pinned_height(slots, pass.props.width);
     let pinned_el = if !pinned.is_empty() {
-        Some(pinned_grid(pinned, pass.props, pass.visible, palette, window, cx).into_any_element())
+        Some(pinned_grid(pinned, gap, pass, window, cx).into_any_element())
     } else if dragging {
         Some(empty_pin_drop_zone(pass.props, palette).into_any_element())
     } else {
@@ -766,6 +788,7 @@ fn empty_pin_drop_zone(props: &Sidebar<'_>, palette: Palette) -> impl IntoElemen
     let active = props.drop_hover == Some(&DropTarget::PinEmpty);
     let on_drop = props.on_drop_bot.clone();
     let on_hover = props.on_drop_hover.clone();
+    let origin = props.avatars.pin_grid_origin.clone();
     div()
         .id("sidebar-pin-drop-zone")
         .test_support()
@@ -790,6 +813,7 @@ fn empty_pin_drop_zone(props: &Sidebar<'_>, palette: Palette) -> impl IntoElemen
             if event.bounds.contains(&event.event.position) {
                 on_hover(Some(DropTarget::PinEmpty), window, cx);
             }
+            origin.set(Some(event.bounds.origin));
         })
         .on_drop::<DraggedBot>(move |drag, window, cx| {
             on_drop(drag.clone(), DropTarget::PinEmpty, window, cx);
@@ -805,23 +829,44 @@ fn empty_pin_drop_zone(props: &Sidebar<'_>, palette: Palette) -> impl IntoElemen
 
 fn pinned_grid(
     pinned: &[&BotSummary],
-    props: &mut Sidebar<'_>,
-    visible_profiles: &mut HashSet<String>,
-    palette: Palette,
+    gap: Option<usize>,
+    pass: &mut RosterPass<'_, '_>,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let tiles: Vec<AnyElement> = pinned
-        .iter()
-        .enumerate()
-        .map(|(index, bot)| {
-            visible_profiles.insert(bot.profile.clone());
-            pinned_tile(bot, index, props, palette, window, cx)
-        })
-        .collect();
+    let (props, palette) = (&mut *pass.props, pass.palette);
+    let slots = pinned.len() + usize::from(gap.is_some());
+    let inner = pinned_inner_width(props.width);
+    let mut tiles: Vec<AnyElement> = Vec::new();
+    for (index, bot) in pinned.iter().enumerate() {
+        if gap == Some(index) {
+            tiles.push(pin_gap().into_any_element());
+        }
+        let slot = index + usize::from(gap.is_some_and(|gap| index >= gap));
+        let home = tile_origin(slot, slots, inner);
+        let offset = slide(
+            format!("pinned-slide-{}", bot.profile),
+            home,
+            props
+                .avatars
+                .take_settle(&bot.profile)
+                .map(|(x, y)| (x - inner / 2.0, y)),
+            window,
+            cx,
+        );
+        pass.visible.insert(bot.profile.clone());
+        tiles.push(pinned_tile(bot, index, offset, props, palette, window, cx));
+    }
+    let on_drop = props.on_drop_bot.clone();
+    let drop_at = gap.unwrap_or(pinned.len());
+    let origin = props.avatars.pin_grid_origin.clone();
     div()
         .id("sidebar-pinned")
         .test_support()
+        .on_drag_move::<DraggedBot>(move |event, _, _| origin.set(Some(event.bounds.origin)))
+        .on_drop::<DraggedBot>(move |drag, window, cx| {
+            on_drop(drag.clone(), DropTarget::PinAt(drop_at), window, cx);
+        })
         .w_full()
         .mt(px(row_hit_slop()))
         .mb(px(tokens::PINNED_BOTTOM_GAP))
@@ -831,6 +876,78 @@ fn pinned_grid(
         .justify_center()
         .gap(px(tokens::PINNED_GAP))
         .children(tiles)
+}
+
+fn pin_gap_slot(pinned: &[&BotSummary], props: &Sidebar<'_>, cx: &App) -> Option<usize> {
+    let Some(DropTarget::PinAt(index)) = props.drop_hover else {
+        return None;
+    };
+    let over_source = pinned
+        .get(*index)
+        .is_some_and(|bot| props.avatars.is_dragged(&bot.profile, cx));
+    (cx.has_active_drag() && !over_source).then_some(*index)
+}
+
+fn pin_gap() -> impl IntoElement {
+    div()
+        .id("sidebar-pin-gap")
+        .test_support()
+        .flex_shrink_0()
+        .w(px(tokens::PINNED_TILE_WIDTH))
+        .h(px(tokens::PINNED_TILE_HEIGHT))
+}
+
+fn pinned_inner_width(sidebar_width: f32) -> f32 {
+    sidebar_width - tokens::SIDEBAR_EDGE_WIDTH - 2.0 * tokens::ROSTER_PAD_X
+}
+
+fn tile_origin(slot: usize, slots: usize, inner: f32) -> (f32, f32) {
+    let pitch_x = tokens::PINNED_TILE_WIDTH + tokens::PINNED_GAP;
+    let per_row = (((inner + tokens::PINNED_GAP) / pitch_x).floor() as usize).max(1);
+    let (row, col) = (slot / per_row, slot % per_row);
+    let in_row = per_row.min(slots - row * per_row);
+    let row_width = in_row as f32 * pitch_x - tokens::PINNED_GAP;
+    (
+        col as f32 * pitch_x - row_width / 2.0,
+        row as f32 * (tokens::PINNED_TILE_HEIGHT + tokens::PINNED_GAP),
+    )
+}
+
+fn pinned_height(slots: usize, sidebar_width: f32) -> f32 {
+    if slots == 0 {
+        return 0.0;
+    }
+    let (_, last_top) = tile_origin(slots - 1, slots, pinned_inner_width(sidebar_width));
+    last_top + tokens::PINNED_TILE_HEIGHT + tokens::PINNED_BOTTOM_GAP
+}
+
+fn slide(
+    key: String,
+    home: (f32, f32),
+    from: Option<(f32, f32)>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (f32, f32) {
+    let start = from.unwrap_or(home);
+    let policy = Transition::new(tokens::DURATION_DRAG_SLIDE).easing(Easing::EaseOut);
+    let x = transition(
+        SharedString::from(format!("{key}-x")),
+        start.0,
+        policy.clone(),
+        window,
+        cx,
+    );
+    let y = transition(
+        SharedString::from(format!("{key}-y")),
+        start.1,
+        policy,
+        window,
+        cx,
+    );
+    if from.is_some() {
+        window.request_animation_frame();
+    }
+    (x - home.0, y - home.1)
 }
 
 fn dragged(bot: &BotSummary) -> DraggedBot {
@@ -845,6 +962,7 @@ fn dragged(bot: &BotSummary) -> DraggedBot {
 fn pinned_tile(
     bot: &BotSummary,
     index: usize,
+    offset: (f32, f32),
     props: &mut Sidebar<'_>,
     palette: Palette,
     window: &mut Window,
@@ -862,7 +980,6 @@ fn pinned_tile(
     let on_drop = props.on_drop_bot.clone();
     let on_hover = props.on_drop_hover.clone();
     let attention_color = attention_color(bot.attention, palette);
-    let drop_active = props.drop_hover == Some(&DropTarget::PinAt(index));
     let hovered = hover_flag(format!("pinned-hover-{}", bot.profile), window, cx);
     let show_card = *hovered.read(cx) && !cx.has_active_drag();
     let attend = props.avatars.attend(&bot.profile);
@@ -877,6 +994,8 @@ fn pinned_tile(
         .aria_label(row_label(bot))
         .aria_selected(selected)
         .relative()
+        .left(px(offset.0))
+        .top(px(offset.1))
         .w(px(tokens::PINNED_TILE_WIDTH))
         .h(px(tokens::PINNED_TILE_HEIGHT))
         .flex_shrink_0()
@@ -911,20 +1030,6 @@ fn pinned_tile(
         })
         .on_drop::<DraggedBot>(move |drag, window, cx| {
             on_drop(drag.clone(), DropTarget::PinAt(index), window, cx);
-        })
-        .when(drop_active, |d| {
-            d.child(
-                div()
-                    .id("sidebar-drop-indicator")
-                    .test_support()
-                    .absolute()
-                    .top(px(4.0))
-                    .bottom(px(4.0))
-                    .left(px(0.0))
-                    .w(px(tokens::DROP_INDICATOR_HEIGHT))
-                    .rounded_full()
-                    .bg(rgb(palette.accent_primary)),
-            )
         })
         .child(
             div()
@@ -1078,10 +1183,7 @@ fn section_group(
     let mut rows: Vec<AnyElement> = Vec::new();
     if !collapsed {
         for bot in bots {
-            pass.visible.insert(bot.profile.clone());
-            rows.push(roster_entry_with_chats(
-                bot, pass.props, palette, window, cx,
-            ));
+            rows.push(sliding_row(bot, pass, window, cx));
         }
     }
 
@@ -1128,10 +1230,7 @@ fn uncategorized_group(
     let drop_active = pass.props.drop_hover == Some(&DropTarget::Uncategorized);
     let mut rows: Vec<AnyElement> = Vec::new();
     for bot in bots {
-        pass.visible.insert(bot.profile.clone());
-        rows.push(roster_entry_with_chats(
-            bot, pass.props, palette, window, cx,
-        ));
+        rows.push(sliding_row(bot, pass, window, cx));
     }
     let on_drop = pass.props.on_drop_bot.clone();
     let on_hover = pass.props.on_drop_hover.clone();
@@ -1164,6 +1263,32 @@ fn drop_line(palette: Palette) -> impl IntoElement {
         .h(px(tokens::DROP_INDICATOR_HEIGHT))
         .rounded_full()
         .bg(rgb(palette.accent_primary))
+}
+
+fn sliding_row(
+    bot: &BotSummary,
+    pass: &mut RosterPass<'_, '_>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    pass.visible.insert(bot.profile.clone());
+    let home = pass.row_top + pass.next_row as f32 * tokens::ROSTER_ROW_PITCH;
+    pass.next_row += 1;
+    let (_, offset) = slide(
+        format!("roster-slide-{}", bot.profile),
+        (0.0, home),
+        None,
+        window,
+        cx,
+    );
+    let entry = roster_entry_with_chats(bot, pass.props, pass.palette, window, cx);
+    div()
+        .relative()
+        .top(px(offset))
+        .flex()
+        .flex_col()
+        .child(entry)
+        .into_any_element()
 }
 
 fn roster_entry_with_chats(
