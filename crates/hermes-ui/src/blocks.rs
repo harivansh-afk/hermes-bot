@@ -89,6 +89,9 @@ pub(crate) struct BlockRenderContext<'a> {
     pub(crate) appearance: Appearance,
     pub(crate) bot_color: Color,
     pub(crate) max_w: f32,
+    pub(crate) card_max_w: f32,
+    pub(crate) text_system: Arc<TextSystem>,
+    pub(crate) font: Font,
     pub(crate) expanded_code: &'a HashSet<CodeKey>,
     pub(crate) copied_code: Option<CodeKey>,
     pub(crate) on_toggle_code: ToggleCodeHandler,
@@ -201,7 +204,7 @@ fn render_block(
             header,
             rows,
             alignments,
-        } => render_table_block(idx, header, rows, alignments, palette, ctx),
+        } => render_table_block(idx, &block.source, header, rows, alignments, palette, ctx),
         BlockKind::Mermaid { source, .. } => {
             render_mermaid_block(idx, source, mermaid, palette, ctx)
         }
@@ -593,17 +596,28 @@ fn render_code_block(
         .test_support()
         .w_full()
         .overflow_x_scroll()
+        .restrict_scroll_to_axis()
         .when(collapsible && !expanded, |d| {
             d.max_h(px(tokens::CODE_MAX_HEIGHT)).overflow_y_hidden()
         })
         .px(px(tokens::CODE_PAD_X))
         .py(px(tokens::CODE_PAD_Y))
+        .flex()
         .child(
-            TextView::markdown(
-                ("block-code-text", idx),
-                format!("{fence}\n{text}\n{fence}"),
-            )
-            .style(text_view_style(ctx.appearance, ctx.bot_color).with_code_block(code_style)),
+            div()
+                .id(("block-code-text", idx))
+                .test_support()
+                .flex_shrink_0()
+                .min_w_full()
+                .child(
+                    TextView::markdown(
+                        ("block-code-view", idx),
+                        format!("{fence}\n{text}\n{fence}"),
+                    )
+                    .style(
+                        text_view_style(ctx.appearance, ctx.bot_color).with_code_block(code_style),
+                    ),
+                ),
         );
 
     div()
@@ -649,6 +663,7 @@ fn render_code_block(
 
 fn render_table_block(
     idx: usize,
+    source: &str,
     header: &[String],
     rows: &[Vec<String>],
     alignments: &[Alignment],
@@ -656,83 +671,146 @@ fn render_table_block(
     ctx: &BlockRenderContext<'_>,
 ) -> AnyElement {
     let style = text_view_style(ctx.appearance, ctx.bot_color);
-    let header_cells = header.iter().enumerate().map(|(col, cell)| {
-        let align = alignments.get(col).copied().unwrap_or(Alignment::None);
-        table_cell(col, cell, align, true, palette, &style)
-    });
-
-    let body_rows = rows.iter().enumerate().map(|(row_idx, cells)| {
-        let zebra = row_idx % 2 == 1;
-        let rendered_cells = cells.iter().enumerate().map(|(col, cell)| {
-            let align = alignments.get(col).copied().unwrap_or(Alignment::None);
-            table_cell(col, cell, align, false, palette, &style)
-        });
+    let widths = table_column_widths(header, rows, ctx);
+    let inner_w: f32 = widths.iter().sum();
+    let row_of = |id: ElementId, cells: &[String], is_header: bool| {
         div()
-            .id(("block-table-row", row_idx))
+            .id(id)
             .test_support()
-            .w_full()
             .flex()
             .flex_row()
-            .when(zebra, |d| d.bg(rgba(palette.bg_hover)))
-            .border_t(px(tokens::BORDER_HAIRLINE))
-            .border_color(rgba(palette.border_tertiary))
-            .children(rendered_cells)
-    });
+            .when(!is_header, |d| {
+                d.border_t(px(tokens::TABLE_DIVIDER))
+                    .border_color(rgba(palette.border_tertiary))
+            })
+            .children(cells.iter().enumerate().map(|(col, cell)| {
+                let align = alignments.get(col).copied().unwrap_or(Alignment::None);
+                div()
+                    .id(("block-table-cell", col))
+                    .test_support()
+                    .w(px(widths
+                        .get(col)
+                        .copied()
+                        .unwrap_or(tokens::TABLE_COL_MIN_WIDTH)))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .px(px(tokens::TABLE_CELL_PAD_X))
+                    .py(px(tokens::TABLE_CELL_PAD_Y))
+                    .flex()
+                    .flex_row()
+                    .when(align == Alignment::Right, |d| d.justify_end())
+                    .when(align == Alignment::Center, |d| d.justify_center())
+                    .text_size(px(tokens::FONT_SIZE_SM))
+                    .line_height(px(tokens::LINE_HEIGHT_SM))
+                    .when(is_header, |d| d.font_weight(FontWeight::MEDIUM))
+                    .child(
+                        div().min_w_0().child(
+                            TextView::markdown(("block-table-text", col), cell.clone())
+                                .style(style.clone()),
+                        ),
+                    )
+            }))
+    };
+    let key = (ctx.row_id, idx);
+    let copied = ctx.copied_code == Some(key);
+    let copy_handler = ctx.on_copy_code.clone();
+    let copy_text = source.to_owned();
 
     div()
         .id("block-table")
         .test_support()
         .role(Role::Group)
         .aria_label("Table")
-        .w_full()
-        .rounded(px(tokens::BLOCK_RADIUS))
+        .relative()
+        .w(px(ctx.card_max_w.min(inner_w)))
+        .rounded(px(tokens::TABLE_CARD_RADIUS))
         .bg(rgb(palette.bg_elevated))
         .border(px(tokens::BORDER_HAIRLINE))
         .border_color(rgba(palette.border_secondary))
-        .overflow_x_scroll()
+        .overflow_hidden()
         .child(
             div()
-                .id(("block-table-inner", idx))
-                .min_w_full()
-                .flex()
-                .flex_col()
+                .id(("block-table-scroll", idx))
+                .test_support()
+                .w_full()
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
                 .child(
                     div()
-                        .id("block-table-header")
+                        .id(("block-table-inner", idx))
                         .test_support()
-                        .w_full()
-                        .bg(rgba(palette.bg_secondary))
+                        .w(px(inner_w))
                         .flex()
-                        .flex_row()
-                        .children(header_cells),
-                )
-                .children(body_rows),
+                        .flex_col()
+                        .child(row_of("block-table-header".into(), header, true))
+                        .children(rows.iter().enumerate().map(|(row_idx, cells)| {
+                            row_of(("block-table-row", row_idx).into(), cells, false)
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .id("block-table-copy")
+                .test_support()
+                .role(Role::Button)
+                .aria_label(if copied { "Copied" } else { "Copy table" })
+                .absolute()
+                .top(px(tokens::TABLE_COPY_INSET))
+                .right(px(tokens::TABLE_COPY_INSET))
+                .size(px(tokens::TABLE_COPY_SIZE))
+                .rounded_full()
+                .cursor_pointer()
+                .bg(rgb(palette.bg_elevated))
+                .hover(|s| s.bg(rgba(palette.bg_hover)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_click(move |_, window, cx| copy_handler(key, copy_text.clone(), window, cx))
+                .child(icon(
+                    if copied { Icon::Check } else { Icon::Copy },
+                    12.0,
+                    12.0,
+                    rgba(palette.icon_secondary),
+                )),
         )
         .into_any_element()
 }
 
-fn table_cell(
-    col: usize,
-    text: &str,
-    align: Alignment,
-    is_header: bool,
-    palette: Palette,
-    style: &TextViewStyle,
-) -> impl IntoElement {
-    div()
-        .flex_1()
-        .min_w(px(72.0))
-        .px(px(tokens::TABLE_CELL_PAD_X))
-        .py(px(tokens::TABLE_CELL_PAD_Y))
-        .flex()
-        .flex_row()
-        .when(align == Alignment::Right, |d| d.justify_end())
-        .when(align == Alignment::Center, |d| d.justify_center())
-        .text_size(px(tokens::FONT_SIZE_SM))
-        .line_height(px(tokens::LINE_HEIGHT_SM))
-        .when(is_header, |d| d.font_weight(FontWeight::MEDIUM))
-        .text_color(rgb(palette.text_primary))
-        .child(TextView::markdown(("block-table-cell", col), text.to_owned()).style(style.clone()))
+fn table_column_widths(
+    header: &[String],
+    rows: &[Vec<String>],
+    ctx: &BlockRenderContext<'_>,
+) -> Vec<f32> {
+    let regular = ctx.text_system.resolve_font(&ctx.font);
+    let medium = ctx.text_system.resolve_font(&Font {
+        weight: FontWeight::MEDIUM,
+        ..ctx.font.clone()
+    });
+    let size = px(tokens::FONT_SIZE_SM);
+    let natural = |font_id: FontId, text: &str| {
+        let ink: f32 = text
+            .chars()
+            .map(|ch| tokens::unzoom(ctx.text_system.layout_width(font_id, size, ch)))
+            .sum();
+        (ink + 2.0 * tokens::TABLE_CELL_PAD_X)
+            .clamp(tokens::TABLE_COL_MIN_WIDTH, tokens::TABLE_COL_MAX_WIDTH)
+    };
+    let mut widths: Vec<f32> = header.iter().map(|cell| natural(medium, cell)).collect();
+    for cells in rows {
+        for (col, cell) in cells.iter().enumerate() {
+            let width = natural(regular, cell);
+            match widths.get_mut(col) {
+                Some(existing) => *existing = existing.max(width),
+                None => widths.push(width),
+            }
+        }
+    }
+    let total: f32 = widths.iter().sum();
+    if total > 0.0 && total < ctx.card_max_w {
+        let scale = ctx.card_max_w / total;
+        widths.iter_mut().for_each(|width| *width *= scale);
+    }
+    widths
 }
 
 fn render_mermaid_block(

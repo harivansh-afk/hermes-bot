@@ -120,7 +120,6 @@ pub struct BotAccent {
     pub bubble_user: u32,
     pub cta_bg: u32,
     pub cta_bg_hover: u32,
-    pub cta_bg_disabled: u32,
     pub link_text: u32,
 }
 
@@ -235,140 +234,120 @@ pub const fn bot_accent(color: Color, appearance: Appearance) -> BotAccent {
             bubble_user: 0x1c1c1cff,
             cta_bg: 0x1680f3,
             cta_bg_hover: 0x126fd4,
-            cta_bg_disabled: 0x1680f32b,
             link_text: 0x0b6dd3,
         },
         (Color::Black | Color::Gray, Appearance::Dark) => BotAccent {
             bubble_user: 0xf5f5f52e,
             cta_bg: 0x116dd2,
             cta_bg_hover: 0x1784fb,
-            cta_bg_disabled: 0x116dd226,
             link_text: 0x4d9bff,
         },
         (Color::Brown, Appearance::Light) => BotAccent {
             bubble_user: 0x86592eff,
             cta_bg: 0x9d6937,
             cta_bg_hover: 0x86592e,
-            cta_bg_disabled: 0x9d69372b,
             link_text: 0x996b42,
         },
         (Color::Brown, Appearance::Dark) => BotAccent {
             bubble_user: 0x8c5d31ff,
             cta_bg: 0x8c5d31,
             cta_bg_hover: 0xaa723d,
-            cta_bg_disabled: 0x8c5d3126,
             link_text: 0xc59e7d,
         },
         (Color::Red, Appearance::Light) => BotAccent {
             bubble_user: 0xc82532ff,
             cta_bg: 0xe72e3b,
             cta_bg_hover: 0xc82532,
-            cta_bg_disabled: 0xe72e3b2b,
             link_text: 0xcd2834,
         },
         (Color::Red, Appearance::Dark) => BotAccent {
             bubble_user: 0xcf2b35ff,
             cta_bg: 0xcf2b35,
             cta_bg_hover: 0xf73643,
-            cta_bg_disabled: 0xcf2b3526,
             link_text: 0xff6463,
         },
         (Color::Orange, Appearance::Light) => BotAccent {
             bubble_user: 0xd2550aff,
             cta_bg: 0xee620d,
             cta_bg_hover: 0xd2550a,
-            cta_bg_disabled: 0xee620d2b,
             link_text: 0xc14c00,
         },
         (Color::Orange, Appearance::Dark) => BotAccent {
             bubble_user: 0xcd5309ff,
             cta_bg: 0xcd5309,
             cta_bg_hover: 0xf4650e,
-            cta_bg_disabled: 0xcd530926,
             link_text: 0xfe6600,
         },
         (Color::Yellow | Color::Lemon, Appearance::Light) => BotAccent {
             bubble_user: 0xc2730bff,
             cta_bg: 0xda830e,
             cta_bg_hover: 0xc2730b,
-            cta_bg_disabled: 0xda830e2b,
             link_text: 0xaa6300,
         },
         (Color::Yellow | Color::Lemon, Appearance::Dark) => BotAccent {
             bubble_user: 0xc8770cff,
             cta_bg: 0xc8770c,
             cta_bg_hover: 0xea8c10,
-            cta_bg_disabled: 0xc8770c26,
             link_text: 0xe28600,
         },
         (Color::Green, Appearance::Light) => BotAccent {
             bubble_user: 0x0d9655ff,
             cta_bg: 0x10ab61,
             cta_bg_hover: 0x0d9655,
-            cta_bg_disabled: 0x10ab612b,
             link_text: 0x00854a,
         },
         (Color::Green, Appearance::Dark) => BotAccent {
             bubble_user: 0x0e9f5aff,
             cta_bg: 0x0e9f5a,
             cta_bg_hover: 0x13bb6b,
-            cta_bg_disabled: 0x0e9f5a26,
             link_text: 0x00ba69,
         },
         (Color::Cyan, Appearance::Light) => BotAccent {
             bubble_user: 0x0d9381ff,
             cta_bg: 0x10a693,
             cta_bg_hover: 0x0d9381,
-            cta_bg_disabled: 0x10a6932b,
             link_text: 0x008273,
         },
         (Color::Cyan, Appearance::Dark) => BotAccent {
             bubble_user: 0x0e9886ff,
             cta_bg: 0x0e9886,
             cta_bg_hover: 0x12b39f,
-            cta_bg_disabled: 0x0e988626,
             link_text: 0x00b7a2,
         },
         (Color::Blue, Appearance::Light) => BotAccent {
             bubble_user: 0x126fd4ff,
             cta_bg: 0x1680f3,
             cta_bg_hover: 0x126fd4,
-            cta_bg_disabled: 0x1680f32b,
             link_text: 0x0b6dd3,
         },
         (Color::Blue, Appearance::Dark) => BotAccent {
             bubble_user: 0x116dd2ff,
             cta_bg: 0x116dd2,
             cta_bg_hover: 0x1784fb,
-            cta_bg_disabled: 0x116dd226,
             link_text: 0x4d9bff,
         },
         (Color::Violet, Appearance::Light) => BotAccent {
             bubble_user: 0x7442d1ff,
             cta_bg: 0x8351e4,
             cta_bg_hover: 0x7442d1,
-            cta_bg_disabled: 0x8351e42b,
             link_text: 0x7547d0,
         },
         (Color::Violet, Appearance::Dark) => BotAccent {
             bubble_user: 0x7845d7ff,
             cta_bg: 0x7845d7,
             cta_bg_hover: 0x8e59f8,
-            cta_bg_disabled: 0x7845d726,
             link_text: 0xa582ff,
         },
         (Color::Magenta, Appearance::Light) => BotAccent {
             bubble_user: 0xc82779ff,
             cta_bg: 0xe52f8b,
             cta_bg_hover: 0xc82779,
-            cta_bg_disabled: 0xe52f8b2b,
             link_text: 0xc62378,
         },
         (Color::Magenta, Appearance::Dark) => BotAccent {
             bubble_user: 0xcf297eff,
             cta_bg: 0xcf297e,
             cta_bg_hover: 0xf63397,
-            cta_bg_disabled: 0xcf297e26,
             link_text: 0xff55a4,
         },
     }
@@ -556,9 +535,11 @@ pub const COMPOSER_MENU_OFFSET: f32 = 4.0;
 pub const COMPOSER_SEND_ICON_SIZE: f32 = 16.0;
 pub const COMPOSER_STOP_ICON_SIZE: f32 = 10.0;
 pub const COMPOSER_STOP_ICON_RADIUS: f32 = 2.0;
+pub const COMPOSER_SEND_IDLE_FILL: u32 = 0xffffff;
+pub const COMPOSER_SEND_IDLE_ICON: u32 = 0x00000066;
 pub const COMPOSER_MAX_ROWS: usize = 6;
 
-pub const EMPTY_AVATAR_SIZE: f32 = 128.0;
+pub const EMPTY_AVATAR_SIZE: f32 = 64.0;
 pub const EMPTY_CHAT_GAP: f32 = 12.0;
 pub const EMPTY_TEXT_GAP: f32 = 4.0;
 
@@ -616,6 +597,7 @@ pub const DURATION_ROW_ENTER: Duration = Duration::from_millis(240);
 pub const DURATION_DETAILS: Duration = Duration::from_millis(300);
 pub const DURATION_COMPOSER: Duration = Duration::from_millis(300);
 pub const DURATION_STOP_MORPH: Duration = Duration::from_millis(150);
+pub const DURATION_SEND_FILL: Duration = Duration::from_millis(120);
 
 pub const ROUTINE_DIALOG_WIDTH: f32 = 420.0;
 pub const ROUTINE_DIALOG_PAD: f32 = 20.0;
@@ -860,8 +842,15 @@ pub const CODE_PAD_X: f32 = 12.0;
 pub const CODE_PAD_Y: f32 = 10.0;
 pub const CODE_MAX_HEIGHT: f32 = 320.0;
 pub const CODE_COLLAPSE_LINES: usize = 16;
-pub const TABLE_CELL_PAD_X: f32 = 10.0;
-pub const TABLE_CELL_PAD_Y: f32 = 6.0;
+pub const TABLE_CELL_PAD_X: f32 = 16.0;
+pub const TABLE_CELL_PAD_Y: f32 = 12.0;
+pub const TABLE_CARD_MAX_WIDTH: f32 = 686.0;
+pub const TABLE_CARD_RADIUS: f32 = 20.0;
+pub const TABLE_COL_MIN_WIDTH: f32 = 96.0;
+pub const TABLE_COL_MAX_WIDTH: f32 = 280.0;
+pub const TABLE_DIVIDER: f32 = 1.0;
+pub const TABLE_COPY_SIZE: f32 = 24.0;
+pub const TABLE_COPY_INSET: f32 = 10.0;
 pub const MERMAID_MAX_HEIGHT: f32 = 360.0;
 pub const MERMAID_MODAL_MAX_W: f32 = 860.0;
 pub const MERMAID_MODAL_MAX_H: f32 = 620.0;
@@ -885,7 +874,7 @@ pub const UNREAD_DIVIDER_MARGIN_TOP: f32 = 14.0;
 pub const UNREAD_DIVIDER_MARGIN_BOTTOM: f32 = 8.0;
 pub const SYSTEM_PILL_HEIGHT: f32 = 32.0;
 pub const SYSTEM_PILL_PAD_X: f32 = 10.0;
-pub const SYSTEM_PILL_AVATAR_SIZE: f32 = 16.0;
+pub const MESSAGE_AVATAR_SIZE: f32 = 24.0;
 
 pub const HOVER_TRAY_GAP: f32 = 6.0;
 pub const HOVER_TRAY_BTN_SIZE: f32 = 24.0;
@@ -984,7 +973,6 @@ pub const CARD_CHOICE_ICON_GAP: f32 = 6.0;
 pub const CARD_INPUT_HEIGHT: f32 = 34.0;
 pub const CARD_ICON_SIZE: f32 = 16.0;
 pub const CARD_BADGE_ICON_SIZE: f32 = 14.0;
-pub const SUBAGENT_AVATAR_SIZE: f32 = 24.0;
 pub const CHECKLIST_ROW_HEIGHT: f32 = 28.0;
 pub const CHECKLIST_CHECK_SIZE: f32 = 16.0;
 pub const CHECKLIST_GLYPH_SIZE: f32 = 10.0;
