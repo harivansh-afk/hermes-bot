@@ -3371,6 +3371,7 @@ dependencies = [
 name = "hermes-cache"
 version = "0.1.0"
 dependencies = [
+ "hermes-avatar",
  "hermes-core",
  "serde_json",
  "thiserror 2.0.21",

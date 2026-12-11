@@ -7,6 +7,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
+use hermes_avatar::DockIcon;
 use hermes_core::Link;
 
 use crate::context_menu::{
@@ -81,6 +82,7 @@ pub struct UserPrefs {
     pub notifications: bool,
     pub notification_sound: bool,
     pub zoom: f32,
+    pub dock_icon: DockIcon,
 }
 
 impl Default for UserPrefs {
@@ -93,6 +95,7 @@ impl Default for UserPrefs {
             notifications: true,
             notification_sound: true,
             zoom: tokens::ZOOM_DEFAULT,
+            dock_icon: DockIcon::default(),
         }
     }
 }

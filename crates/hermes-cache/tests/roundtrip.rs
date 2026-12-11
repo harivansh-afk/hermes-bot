@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use hermes_avatar::{DockBody, DockColor, DockEdge, DockIcon};
 use hermes_cache::{Cache, SavedPrefs, SavedTheme};
 use hermes_core::{Client, SavedBot, SavedRoster};
 
@@ -105,6 +106,11 @@ fn window_prefs_roundtrip() {
         notifications: false,
         notification_sound: false,
         zoom: 1.3,
+        dock_icon: DockIcon {
+            color: DockColor::White,
+            body: DockBody::Solid,
+            edge: DockEdge::Perforated { border: true },
+        },
     };
     cache.store_prefs(prefs).expect("prefs store");
     assert_eq!(Cache::open(&dir).expect("reopens").prefs(), Some(prefs));
@@ -131,6 +137,7 @@ fn older_prefs_json_loads_with_defaults_for_new_fields() {
     assert!(prefs.notifications);
     assert!(prefs.notification_sound);
     assert_eq!(prefs.zoom, 1.0);
+    assert_eq!(prefs.dock_icon, DockIcon::default());
 }
 
 #[test]
@@ -170,4 +177,26 @@ fn drafts_roundtrip_with_window_prefs() {
         reopened.drafts().get("chat-a").map(String::as_str),
         Some("hello draft")
     );
+}
+
+#[test]
+fn every_dock_icon_roundtrips() {
+    let dir = scratch("dock-icon");
+    let cache = Cache::open(&dir).expect("cache opens");
+    for color in [DockColor::Black, DockColor::Blue, DockColor::White] {
+        for body in [DockBody::Halftone, DockBody::Solid] {
+            for edge in [
+                DockEdge::Plain,
+                DockEdge::Perforated { border: false },
+                DockEdge::Perforated { border: true },
+            ] {
+                let prefs = SavedPrefs {
+                    dock_icon: DockIcon { color, body, edge },
+                    ..SavedPrefs::default()
+                };
+                cache.store_prefs(prefs).expect("prefs store");
+                assert_eq!(cache.prefs(), Some(prefs));
+            }
+        }
+    }
 }

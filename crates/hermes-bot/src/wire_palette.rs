@@ -88,6 +88,7 @@ pub(crate) fn saved_to_user_prefs(saved: SavedPrefs) -> UserPrefs {
         notifications: saved.notifications,
         notification_sound: saved.notification_sound,
         zoom: saved.zoom,
+        dock_icon: saved.dock_icon,
     }
 }
 
@@ -107,6 +108,7 @@ pub(crate) fn merge_saved_prefs(window: WindowPrefs, user: UserPrefs) -> SavedPr
         notifications: user.notifications,
         notification_sound: user.notification_sound,
         zoom: user.zoom,
+        dock_icon: user.dock_icon,
     }
 }
 

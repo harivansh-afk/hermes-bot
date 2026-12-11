@@ -16,7 +16,7 @@
     ]
   },
   "hermes-avatar": {
-    "owns": "shape outlines, colours and pose(state, seed, t)",
+    "owns": "shape outlines, colours, pose(state, seed, t) and the Dock icon",
     "deps": []
   },
   "hermes-blocks": {
@@ -45,6 +45,7 @@
   "hermes-cache": {
     "owns": "the cache directory",
     "deps": [
+      "hermes-avatar",
       "hermes-core",
       "serde_json",
       "thiserror"
