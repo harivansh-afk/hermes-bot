@@ -506,12 +506,8 @@ fn render_window_and_assert(cx: &mut HeadlessAppContext) {
 
     let sidebar_px = sample_pixel(cx, handle, point(px(10.0), px(10.0)));
     let pane_px = sample_pixel(cx, handle, point(px(300.0), px(10.0)));
-    assert_rgb_close(
-        sidebar_px,
-        hex_rgb(tokens::LIGHT.bg_sidebar),
-        "light sidebar",
-    );
-    assert_rgb_close(pane_px, hex_rgb(tokens::LIGHT.bg_pane), "light pane");
+    assert_rgb_close(sidebar_px, hex_rgb(0xf5f5f5), "light sidebar");
+    assert_rgb_close(pane_px, hex_rgb(0xffffff), "light pane");
 
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, cx| this.set_appearance(Appearance::Dark, cx));
@@ -525,12 +521,8 @@ fn render_window_and_assert(cx: &mut HeadlessAppContext) {
 
     let dark_sidebar_px = sample_pixel(cx, handle, point(px(10.0), px(10.0)));
     let dark_pane_px = sample_pixel(cx, handle, point(px(300.0), px(10.0)));
-    assert_rgb_close(
-        dark_sidebar_px,
-        hex_rgb(tokens::DARK.bg_sidebar),
-        "dark sidebar",
-    );
-    assert_rgb_close(dark_pane_px, hex_rgb(tokens::DARK.bg_pane), "dark pane");
+    assert_rgb_close(dark_sidebar_px, hex_rgb(0x0e0e0e), "dark sidebar");
+    assert_rgb_close(dark_pane_px, hex_rgb(0x161616), "dark pane");
 
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, cx| this.set_appearance(Appearance::Light, cx));
