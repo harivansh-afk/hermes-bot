@@ -742,6 +742,15 @@ fn assert_sidebar_resize_rail_and_persistence(cx: &mut HeadlessAppContext) {
     drive(cx, handle, |window, _| {
         assert_eq!(window.find("rail-tooltip").label(), Some("Kenny"));
     });
+    drive(cx, handle, |window, cx| {
+        window.right_click("roster-row-ada", cx)
+    });
+    advance(cx, handle, 150);
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("context-menu").is_some());
+        assert!(window.try_find("rail-tooltip").is_none());
+        window.press("escape", cx);
+    });
 
     drive(cx, handle, |window, cx| {
         let resizer = window.find("sidebar-resizer").bounds().center();

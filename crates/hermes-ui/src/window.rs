@@ -2496,6 +2496,7 @@ impl Render for BotWindow {
                 appearance: self.appearance,
                 width: animated_sidebar_w,
                 rail,
+                menu_open: self.context_menu.is_some(),
                 collapsed_sections: &self.collapsed_sections,
                 hidden_expanded: self.hidden_expanded,
                 inline_rename,
