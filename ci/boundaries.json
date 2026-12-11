@@ -62,7 +62,7 @@
     ]
   },
   "hermes-bot": {
-    "owns": "the .app: Keychain, wiring and menus",
+    "owns": "the .app: Keychain, Dock tile, wiring and menus",
     "deps": [
       "async-channel",
       "gpui-kit",
@@ -72,6 +72,10 @@
       "hermes-proto",
       "hermes-ui",
       "jiff",
+      "objc2",
+      "objc2-app-kit",
+      "objc2-foundation",
+      "resvg",
       "security-framework"
     ]
   }

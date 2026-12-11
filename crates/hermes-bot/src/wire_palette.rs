@@ -12,6 +12,8 @@ use hermes_ui::{AccentMode, BotWindow, BusySend, SendKey, ThemeMode, UserPrefs, 
 const APP_IDENTIFIER: &str = "sh.harivan.hermes-bot";
 const APP_NAME: &str = "Hermes Bot";
 const PREVIEW_MAX_CHARS: usize = 140;
+#[cfg(target_os = "macos")]
+const DOCK_TILE_PX: u32 = 512;
 
 #[derive(Clone)]
 struct NotificationTarget {
@@ -126,6 +128,8 @@ pub(crate) fn wire_view(
 ) {
     let saved = Rc::new(Cell::new(spec.initial));
     view.set_user_prefs(saved_to_user_prefs(spec.initial), window, cx);
+    #[cfg(target_os = "macos")]
+    crate::dock::show(spec.initial.dock_icon.svg(DOCK_TILE_PX).as_bytes());
 
     let win_saved = saved.clone();
     let win_emit = spec.on_save_prefs.clone();
@@ -137,6 +141,10 @@ pub(crate) fn wire_view(
 
     let user_emit = spec.on_save_prefs;
     view.set_on_user_prefs_change(Rc::new(move |user_prefs, _, _| {
+        #[cfg(target_os = "macos")]
+        if user_prefs.dock_icon != saved.get().dock_icon {
+            crate::dock::show(user_prefs.dock_icon.svg(DOCK_TILE_PX).as_bytes());
+        }
         let merged = merge_saved_prefs(saved_to_window_prefs(saved.get()), user_prefs);
         saved.set(merged);
         user_emit(merged);

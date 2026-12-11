@@ -1,4 +1,6 @@
 mod app;
+#[cfg(target_os = "macos")]
+mod dock;
 mod menu;
 mod wire_cards;
 mod wire_chrome;
