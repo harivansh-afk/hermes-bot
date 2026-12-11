@@ -116,7 +116,7 @@ pub(crate) struct InlineRename<'a> {
 struct CachedAvatar {
     rig: Rc<RefCell<AvatarRig>>,
     view: AnyView,
-    size_px: f32,
+    size: Pixels,
     appearance: Appearance,
     last_state: State,
 }
@@ -144,6 +144,7 @@ impl SidebarAvatars {
     ) -> AnyView {
         let identity = bot_identity(bot);
         let state = activity_to_avatar_state(&bot.activity);
+        let size = px(size_px);
         if let Some(entry) = self.entries.get_mut(&bot.profile) {
             let state_changed = entry.last_state != state;
             {
@@ -153,24 +154,24 @@ impl SidebarAvatars {
                     rig.set_state(state);
                 }
             }
-            if state_changed || entry.size_px != size_px || entry.appearance != appearance {
+            if state_changed || entry.size != size || entry.appearance != appearance {
                 entry.last_state = state;
-                entry.size_px = size_px;
+                entry.size = size;
                 entry.appearance = appearance;
-                entry.view = Avatar::animated(entry.rig.clone(), px(size_px), appearance, cx);
+                entry.view = Avatar::animated(entry.rig.clone(), size, appearance, cx);
             }
             return entry.view.clone();
         }
         let mut rig = AvatarRig::new(identity);
         rig.set_state(state);
         let rig = Rc::new(RefCell::new(rig));
-        let view = Avatar::animated(rig.clone(), px(size_px), appearance, cx);
+        let view = Avatar::animated(rig.clone(), size, appearance, cx);
         self.entries.insert(
             bot.profile.clone(),
             CachedAvatar {
                 rig,
                 view: view.clone(),
-                size_px,
+                size,
                 appearance,
                 last_state: state,
             },

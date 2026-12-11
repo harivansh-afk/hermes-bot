@@ -6438,6 +6438,164 @@ fn assert_sidebar_v2_rail_popover_and_drag_indicator(cx: &mut HeadlessAppContext
     );
 }
 
+fn quiet_bots() -> Vec<BotSummary> {
+    let mut bots = five_bots();
+    for bot in &mut bots {
+        bot.is_default = false;
+        bot.activity = Activity::Idle;
+        bot.attention = Attention::None;
+    }
+    bots
+}
+
+fn set_zoom(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    view: &Entity<BotWindow>,
+    zoom: f32,
+) {
+    drive(cx, handle, |window, cx| {
+        view.update(cx, |win, cx| {
+            let prefs = UserPrefs {
+                zoom,
+                ..win.user_prefs()
+            };
+            win.set_user_prefs(prefs, window, cx);
+        });
+    });
+    advance(cx, handle, 300);
+}
+
+fn slot_ink(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    profile: &str,
+) -> (Bounds<Pixels>, [f32; 4]) {
+    let (slot, scale) = cx
+        .update_window(handle, |_, window, _| {
+            let slot = window
+                .within(SharedString::from(format!("roster-row-{profile}")))
+                .find("roster-avatar")
+                .bounds();
+            (slot, window.scale_factor())
+        })
+        .unwrap();
+    let device = bounds(
+        point(slot.origin.x * scale, slot.origin.y * scale),
+        size(slot.size.width * scale, slot.size.height * scale),
+    );
+    let ink = Shot::take(cx, handle).ink(device, false, device.origin + point(px(1.0), px(1.0)));
+    (slot, ink.map(|v| v / scale))
+}
+
+type InkBase = Vec<((bool, &'static str), [f32; 3])>;
+
+const ZOOM_PROFILES: [&str; 5] = ["kenny", "ada", "tyler", "jenny", "milo"];
+
+fn toggle_rail(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, view: &Entity<BotWindow>) {
+    drive(cx, handle, |window, cx| {
+        view.update(cx, |win, cx| win.toggle_sidebar(window, cx));
+    });
+    advance(cx, handle, 400);
+}
+
+fn assert_ink_scales(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    (rail, zoom, scale): (bool, f32, f32),
+    base: &mut InkBase,
+) {
+    for profile in ZOOM_PROFILES {
+        let (slot, ink) = slot_ink(cx, handle, profile);
+        let measured = [
+            ink[2] - ink[0],
+            (ink[0] + ink[2]) / 2.0 - f32::from(slot.center().x),
+            (ink[1] + ink[3]) / 2.0 - f32::from(slot.center().y),
+        ];
+        let Some((_, at_one)) = base.iter().find(|(key, _)| *key == (rail, profile)) else {
+            base.push(((rail, profile), measured));
+            continue;
+        };
+        for (index, label) in ["ink width", "centre x", "centre y"].iter().enumerate() {
+            assert!(
+                (measured[index] - at_one[index] * zoom).abs() <= 1.5 / scale + 0.5,
+                "{profile} at zoom {zoom}, scale {scale}, rail {rail}: {label} {} is not {zoom}x the 100% {}",
+                measured[index],
+                at_one[index]
+            );
+        }
+    }
+}
+
+fn assert_rail_geometry(window: &mut Window, zoom: f32) {
+    for profile in ZOOM_PROFILES {
+        let row = SharedString::from(format!("roster-row-{profile}"));
+        let slot = window.within(row.clone()).find("roster-avatar").bounds();
+        let fill = window.within(row).find("roster-row-fill").bounds();
+        let height = if profile == "kenny" { 54.0 } else { 55.0 };
+        assert_near(
+            slot.center().x,
+            43.5 * zoom,
+            "rail avatars share a centre line",
+        );
+        assert_near(fill.size.width, 55.0 * zoom, "rail fill width");
+        assert_near(fill.size.height, height * zoom, "rail fill height");
+        assert_near(fill.origin.x, 16.0 * zoom, "rail fill x");
+    }
+}
+
+fn assert_rows_clear_names(window: &mut Window, zoom: f32) {
+    for profile in &ZOOM_PROFILES[1..] {
+        let row = SharedString::from(format!("roster-row-{profile}"));
+        let paint = window
+            .within(row.clone())
+            .find("roster-avatar-paint")
+            .bounds();
+        let slot = window.within(row.clone()).find("roster-avatar").bounds();
+        let name = window.within(row).find("roster-name").bounds();
+        assert_near(paint.size.width, 36.0 * zoom, "row avatar paint");
+        assert_near(paint.center().x, slot.center().x.into(), "paint centred x");
+        assert_near(paint.center().y, slot.center().y.into(), "paint centred y");
+        assert!(
+            paint.left() >= px(12.0 * zoom),
+            "{profile} avatar inside the padding"
+        );
+        assert!(
+            name.left() - paint.right() >= px(8.0 * zoom),
+            "{profile} avatar clears the name at zoom {zoom}"
+        );
+    }
+}
+
+fn assert_avatars_scale_with_zoom(cx: &mut HeadlessAppContext) {
+    let log = Rc::new(RefCell::new(SidebarLog::default()));
+    let (handle, view) = open_sidebar_v2_window(
+        cx,
+        quiet_bots(),
+        "ada",
+        sample_sidebar_v2_chats(),
+        Some("sid-bot"),
+        &log,
+    );
+    resize_window(cx, handle, tokens::WINDOW_WIDTH, 1100.0);
+    for scale in [SCALE_2X, 1.0] {
+        cx.simulate_window_scale_factor_change(handle, scale);
+        let mut base = InkBase::new();
+        for zoom in [1.0, 1.5, 1.2, 1.0] {
+            set_zoom(cx, handle, &view, zoom);
+            assert_ink_scales(cx, handle, (false, zoom, scale), &mut base);
+            drive(cx, handle, |window, _| {
+                assert_rows_clear_names(window, zoom)
+            });
+            toggle_rail(cx, handle, &view);
+            assert_ink_scales(cx, handle, (true, zoom, scale), &mut base);
+            drive(cx, handle, |window, _| assert_rail_geometry(window, zoom));
+            toggle_rail(cx, handle, &view);
+        }
+    }
+    cx.simulate_window_scale_factor_change(handle, SCALE_2X);
+}
+
 fn main() {
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
@@ -6493,6 +6651,7 @@ fn main() {
     assert_chat_reveal_animates(&mut cx);
     assert_sidebar_v2_context_menus_and_dialogs(&mut cx);
     assert_sidebar_v2_rail_popover_and_drag_indicator(&mut cx);
+    assert_avatars_scale_with_zoom(&mut cx);
 }
 
 fn sample_chats() -> Vec<ChatSummary> {
