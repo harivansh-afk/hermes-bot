@@ -14,10 +14,12 @@ async-net = "2"
 async-tungstenite = { version = "0.35", default-features = false, features = ["smol-runtime", "futures-03-sink", "futures-rustls-platform-verifier"] }
 fastrand = "2"
 futures-lite = "2"
+futures-rustls = { version = "0.26", default-features = false }
 jiff = "1"
-futures-util = { version = "0.3", default-features = false, features = ["async-await-macro", "sink", "std"] }
+futures-util = { version = "0.3", default-features = false, features = ["async-await-macro", "io", "sink", "std"] }
 markdown = "1"
 security-framework = "3"
+rustls-platform-verifier = "0.7"
 rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -12,9 +12,11 @@ async-channel.workspace = true
 async-io.workspace = true
 async-tungstenite.workspace = true
 fastrand.workspace = true
+futures-rustls.workspace = true
 futures-util.workspace = true
 hermes-proto.workspace = true
 rustls.workspace = true
+rustls-platform-verifier.workspace = true
 thiserror.workspace = true
 url.workspace = true
 

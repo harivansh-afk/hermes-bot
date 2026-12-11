@@ -26,9 +26,11 @@
       "async-io",
       "async-tungstenite",
       "fastrand",
+      "futures-rustls",
       "futures-util",
       "hermes-proto",
       "rustls",
+      "rustls-platform-verifier",
       "thiserror",
       "url"
     ]
