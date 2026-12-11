@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::event::{Envelope, PendingPrompt};
+use crate::event::{Envelope, MessageReaction, PendingPrompt, TodoUpdated};
 use crate::frame::RpcError;
 
 const JSONRPC_VERSION: &str = "2.0";
@@ -18,16 +18,27 @@ pub enum Call {
     RuntimeDescribe,
     ProfilesList,
     ProfilesCreate(ProfilesCreateParams),
+    ProfilesConfigure(ProfilesConfigureParams),
     CronList(CronListParams),
+    CronManage(CronManageParams),
+    CronSubmit(CronSubmitParams),
     PluginsList,
+    SessionList(SessionListParams),
     SessionCreate(SessionCreateParams),
+    SessionCreateChat(SessionCreateChatParams),
     SessionResume(SessionResumeParams),
     SessionEventsSince(SessionEventsSinceParams),
     SessionInterrupt(SessionInterruptParams),
     SessionTranscript(SessionTranscriptParams),
+    SessionMutate(SessionMutateParams),
+    ModelOptions(ModelOptionsParams),
     PromptSubmit(PromptSubmitParams),
+    SubmitPrompt(SubmitPromptParams),
     ApprovalRespond(ApprovalRespondParams),
     ClarifyRespond(ClarifyRespondParams),
+    MessageReact(MessageReactParams),
+    ImageAttachBytes(ImageAttachBytesParams),
+    FileAttach(FileAttachParams),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,16 +49,25 @@ pub(crate) enum CallKind {
     RuntimeDescribe,
     ProfilesList,
     ProfilesCreate,
+    ProfilesConfigure,
     CronList,
+    CronManage,
+    CronSubmit,
     PluginsList,
+    SessionList,
     SessionCreate,
     SessionResume,
     SessionEventsSince,
     SessionInterrupt,
     SessionTranscript,
+    SessionMutate,
+    ModelOptions,
     PromptSubmit,
     ApprovalRespond,
     ClarifyRespond,
+    MessageReact,
+    ImageAttachBytes,
+    FileAttach,
 }
 
 impl Call {
@@ -59,16 +79,24 @@ impl Call {
             Self::RuntimeDescribe => "runtime.describe",
             Self::ProfilesList => "profiles.list",
             Self::ProfilesCreate(_) => "profiles.create",
-            Self::CronList(_) => "cron.manage",
+            Self::ProfilesConfigure(_) => "profiles.configure",
+            Self::CronList(_) | Self::CronManage(_) => "cron.manage",
+            Self::CronSubmit(_) => "cron.submit",
             Self::PluginsList => "plugins.list",
-            Self::SessionCreate(_) => "session.create",
+            Self::SessionList(_) => "session.list",
+            Self::SessionCreate(_) | Self::SessionCreateChat(_) => "session.create",
             Self::SessionResume(_) => "session.resume",
             Self::SessionEventsSince(_) => "session.events.since",
             Self::SessionInterrupt(_) => "session.interrupt",
             Self::SessionTranscript(_) => "session.transcript",
-            Self::PromptSubmit(_) => "prompt.submit",
+            Self::SessionMutate(_) => "session.mutate",
+            Self::ModelOptions(_) => "model.options",
+            Self::PromptSubmit(_) | Self::SubmitPrompt(_) => "prompt.submit",
             Self::ApprovalRespond(_) => "approval.respond",
             Self::ClarifyRespond(_) => "clarify.respond",
+            Self::MessageReact(_) => "message.react",
+            Self::ImageAttachBytes(_) => "image.attach_bytes",
+            Self::FileAttach(_) => "file.attach",
         }
     }
 
@@ -80,19 +108,30 @@ impl Call {
                 json!({})
             }
             Self::ProfilesCreate(p) => to_json(p),
+            Self::ProfilesConfigure(p) => to_json(p),
             Self::CronList(p) => json!({
                 "action": CRON_ACTION_LIST,
                 "include_disabled": true,
                 "profile": p.profile,
             }),
+            Self::CronManage(p) => to_json(p),
+            Self::CronSubmit(p) => to_json(p),
+            Self::SessionList(p) => to_json(p),
             Self::SessionCreate(p) => to_json(p),
+            Self::SessionCreateChat(p) => to_json(p),
             Self::SessionResume(p) => to_json(p),
             Self::SessionEventsSince(p) => to_json(p),
             Self::SessionInterrupt(p) => to_json(p),
             Self::SessionTranscript(p) => to_json(p),
+            Self::SessionMutate(p) => to_json(p),
+            Self::ModelOptions(p) => to_json(p),
             Self::PromptSubmit(p) => to_json(p),
+            Self::SubmitPrompt(p) => to_json(p),
             Self::ApprovalRespond(p) => to_json(p),
             Self::ClarifyRespond(p) => to_json(p),
+            Self::MessageReact(p) => to_json(p),
+            Self::ImageAttachBytes(p) => to_json(p),
+            Self::FileAttach(p) => to_json(p),
         }
     }
 
@@ -104,16 +143,25 @@ impl Call {
             Self::RuntimeDescribe => CallKind::RuntimeDescribe,
             Self::ProfilesList => CallKind::ProfilesList,
             Self::ProfilesCreate(_) => CallKind::ProfilesCreate,
+            Self::ProfilesConfigure(_) => CallKind::ProfilesConfigure,
             Self::CronList(_) => CallKind::CronList,
+            Self::CronManage(_) => CallKind::CronManage,
+            Self::CronSubmit(_) => CallKind::CronSubmit,
             Self::PluginsList => CallKind::PluginsList,
-            Self::SessionCreate(_) => CallKind::SessionCreate,
+            Self::SessionList(_) => CallKind::SessionList,
+            Self::SessionCreate(_) | Self::SessionCreateChat(_) => CallKind::SessionCreate,
             Self::SessionResume(_) => CallKind::SessionResume,
             Self::SessionEventsSince(_) => CallKind::SessionEventsSince,
             Self::SessionInterrupt(_) => CallKind::SessionInterrupt,
             Self::SessionTranscript(_) => CallKind::SessionTranscript,
-            Self::PromptSubmit(_) => CallKind::PromptSubmit,
+            Self::SessionMutate(_) => CallKind::SessionMutate,
+            Self::ModelOptions(_) => CallKind::ModelOptions,
+            Self::PromptSubmit(_) | Self::SubmitPrompt(_) => CallKind::PromptSubmit,
             Self::ApprovalRespond(_) => CallKind::ApprovalRespond,
             Self::ClarifyRespond(_) => CallKind::ClarifyRespond,
+            Self::MessageReact(_) => CallKind::MessageReact,
+            Self::ImageAttachBytes(_) => CallKind::ImageAttachBytes,
+            Self::FileAttach(_) => CallKind::FileAttach,
         }
     }
 }
@@ -258,6 +306,143 @@ pub struct ClarifyRespondParams {
     pub answer: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProfilesConfigureParams {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui_meta: Option<BTreeMap<String, Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui_meta_expected_revisions: Option<BTreeMap<String, u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CronAction {
+    Pause,
+    Resume,
+    Remove,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CronManageParams {
+    pub action: CronAction,
+    pub name: String,
+    pub profile: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CronSubmitParams {
+    pub job_id: String,
+    pub request_id: String,
+    pub extra_prompt: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionScope {
+    Live,
+    Stored,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SessionListParams {
+    pub profile: String,
+    pub scope: SessionScope,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub include_hidden: bool,
+    pub picker: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SessionCreateChatParams {
+    pub profile: String,
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SessionMutateParams {
+    pub profile: String,
+    pub session_id: String,
+    pub request_id: String,
+    pub expected_revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_generation: Option<u64>,
+    pub operation: String,
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ModelOptionsParams {
+    pub profile: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub explicit_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptAttachment {
+    pub path: String,
+    pub mime: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SubmitPromptParams {
+    pub profile: String,
+    pub session_id: String,
+    pub text: String,
+    pub submission_id: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<PromptAttachment>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub clarify_batch: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MessageReactParams {
+    pub profile: String,
+    pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub newest_role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ImageAttachBytesParams {
+    pub profile: String,
+    pub session_id: String,
+    pub content_base64: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FileAttachParams {
+    pub profile: String,
+    pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
     ClientHello(ClientHelloReply),
@@ -266,16 +451,25 @@ pub enum Reply {
     RuntimeDescribe(RuntimeDescribeReply),
     ProfilesList(ProfilesListReply),
     ProfilesCreate(ProfilesCreateReply),
+    ProfilesConfigure(ProfilesConfigureReply),
     CronList(CronListReply),
+    CronManage(CronManageReply),
+    CronSubmit(CronSubmitReply),
     PluginsList(PluginsListReply),
+    SessionList(SessionListReply),
     SessionCreate(Box<SessionSnapshot>),
     SessionResume(Box<SessionSnapshot>),
     SessionEventsSince(SessionEventsSinceReply),
     SessionInterrupt(SessionHandleReply),
     SessionTranscript(SessionTranscriptReply),
+    SessionMutate(SessionMutateReply),
+    ModelOptions(ModelOptionsReply),
     PromptSubmit(PromptSubmitReply),
     ApprovalRespond(PromptResponseReply),
     ClarifyRespond(PromptResponseReply),
+    MessageReact(MessageReactReply),
+    ImageAttachBytes(ImageAttachReply),
+    FileAttach(FileAttachReply),
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -363,6 +557,28 @@ pub struct ProfilesCreateReply {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct UiMetaConflict {
+    pub expected: Option<Value>,
+    #[serde(default)]
+    pub actual: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct ProfilesConfigureApplied {
+    pub ui_meta: Option<bool>,
+    pub ui_meta_revisions: Option<BTreeMap<String, u64>>,
+    pub ui_meta_conflicts: Option<BTreeMap<String, UiMetaConflict>>,
+    pub description: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ProfilesConfigureReply {
+    pub ok: bool,
+    #[serde(default)]
+    pub applied: ProfilesConfigureApplied,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CronJob {
     pub job_id: String,
     #[serde(default)]
@@ -371,12 +587,129 @@ pub struct CronJob {
     pub schedule: String,
     pub enabled: bool,
     pub next_run_at: Option<String>,
+    pub state: Option<String>,
+    pub last_run_at: Option<String>,
+    pub last_status: Option<String>,
+    #[serde(default)]
+    pub prompt_preview: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CronListReply {
     pub jobs: Option<Vec<CronJob>>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CronManageReply {
+    pub success: Option<bool>,
+    pub error: Option<String>,
+    pub job: Option<CronJob>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CronSubmitReply {
+    pub session_id: String,
+    pub admission_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SessionListRow {
+    pub session_id: String,
+    pub id: String,
+    pub resolved_id: Option<String>,
+    #[serde(default)]
+    pub title: String,
+    pub root_title: Option<String>,
+    pub source: Option<String>,
+    pub started_at: Option<f64>,
+    #[serde(default)]
+    pub message_count: u64,
+    #[serde(default)]
+    pub running: bool,
+    pub model: Option<String>,
+    pub preview: Option<String>,
+    pub last_reply: Option<String>,
+    pub last_active_at: Option<f64>,
+    pub pinned: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SessionListReply {
+    #[serde(default)]
+    pub sessions: Vec<SessionListRow>,
+    pub scope: SessionScope,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SessionMutateReply {
+    pub session_id: String,
+    pub operation: String,
+    pub revision: Option<u64>,
+    pub execution_generation: Option<u64>,
+    pub status: Option<String>,
+    pub title: Option<String>,
+    pub pinned: Option<bool>,
+    pub unread: Option<bool>,
+    pub archived: Option<bool>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub deleted_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ModelOptionProvider {
+    pub slug: String,
+    pub name: String,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub is_current: bool,
+    #[serde(default)]
+    pub is_user_defined: bool,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub authenticated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ModelOptionsReply {
+    #[serde(default)]
+    pub providers: Vec<ModelOptionProvider>,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub provider: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct MessageReactReply {
+    pub row_id: u64,
+    #[serde(default)]
+    pub reactions: Vec<MessageReaction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ImageAttachReply {
+    pub attached: bool,
+    pub path: Option<String>,
+    pub mime: Option<String>,
+    pub name: Option<String>,
+    pub bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FileAttachReply {
+    pub attached: bool,
+    pub name: String,
+    pub path: String,
+    pub ref_path: String,
+    pub ref_text: String,
+    #[serde(default)]
+    pub uploaded: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -408,8 +741,10 @@ pub struct SnapshotPrompt {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SnapshotInfo {
     pub model: Option<String>,
+    pub provider: Option<String>,
     pub title: Option<String>,
     pub profile_name: Option<String>,
+    pub last_active_at: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -419,6 +754,7 @@ pub struct TranscriptRow {
     pub role: String,
     pub row_id: Option<u64>,
     pub text: Option<String>,
+    pub reasoning: Option<String>,
     pub name: Option<String>,
     pub args: Option<Value>,
     pub context: Option<String>,
@@ -426,6 +762,8 @@ pub struct TranscriptRow {
     pub timestamp: Option<f64>,
     pub display_kind: Option<String>,
     pub display_metadata: Option<Value>,
+    #[serde(default)]
+    pub reactions: Option<Vec<MessageReaction>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -447,6 +785,8 @@ pub struct SessionSnapshot {
     pub prompts: Vec<SnapshotPrompt>,
     #[serde(default)]
     pub open_requests: Option<Vec<OpenRequest>>,
+    #[serde(default)]
+    pub todo_state: Option<TodoUpdated>,
     pub info: SnapshotInfo,
 }
 
@@ -547,16 +887,25 @@ pub(crate) fn decode_reply(kind: CallKind, value: Value) -> Result<Reply, RpcErr
         CallKind::RuntimeDescribe => from_value(value).map(Reply::RuntimeDescribe),
         CallKind::ProfilesList => from_value(value).map(Reply::ProfilesList),
         CallKind::ProfilesCreate => from_value(value).map(Reply::ProfilesCreate),
+        CallKind::ProfilesConfigure => from_value(value).map(Reply::ProfilesConfigure),
         CallKind::CronList => from_value(value).map(Reply::CronList),
+        CallKind::CronManage => from_value(value).map(Reply::CronManage),
+        CallKind::CronSubmit => from_value(value).map(Reply::CronSubmit),
         CallKind::PluginsList => from_value(value).map(Reply::PluginsList),
+        CallKind::SessionList => from_value(value).map(Reply::SessionList),
         CallKind::SessionCreate => from_value(value).map(|s| Reply::SessionCreate(Box::new(s))),
         CallKind::SessionResume => from_value(value).map(|s| Reply::SessionResume(Box::new(s))),
         CallKind::SessionEventsSince => decode_events_since(value).map(Reply::SessionEventsSince),
         CallKind::SessionInterrupt => from_value(value).map(Reply::SessionInterrupt),
         CallKind::SessionTranscript => from_value(value).map(Reply::SessionTranscript),
+        CallKind::SessionMutate => from_value(value).map(Reply::SessionMutate),
+        CallKind::ModelOptions => from_value(value).map(Reply::ModelOptions),
         CallKind::PromptSubmit => from_value(value).map(Reply::PromptSubmit),
         CallKind::ApprovalRespond => from_value(value).map(Reply::ApprovalRespond),
         CallKind::ClarifyRespond => from_value(value).map(Reply::ClarifyRespond),
+        CallKind::MessageReact => from_value(value).map(Reply::MessageReact),
+        CallKind::ImageAttachBytes => from_value(value).map(Reply::ImageAttachBytes),
+        CallKind::FileAttach => from_value(value).map(Reply::FileAttach),
     }
 }
 
@@ -613,9 +962,14 @@ fn decode_err(err: serde_json::Error) -> RpcError {
     RpcError {
         code: RPC_ERR_DECODE,
         message: err.to_string(),
+        data: None,
     }
 }
 
 fn to_json<T: Serialize>(value: &T) -> Value {
-    serde_json::to_value(value).expect("call params must serialize to JSON")
+    serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }

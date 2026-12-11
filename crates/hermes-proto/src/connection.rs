@@ -340,6 +340,7 @@ fn closed_error(message: &str) -> RpcError {
     RpcError {
         code: RPC_ERR_CLOSED,
         message: message.to_owned(),
+        data: None,
     }
 }
 
@@ -352,12 +353,15 @@ mod tests {
 
     use super::*;
     use crate::call::{
-        ApprovalRespondParams, ClarifyRespondParams, CronListParams, ProfilesCreateParams,
-        PromptSubmitParams, SessionCreateParams, SessionEventsSinceParams, SessionInterruptParams,
-        SessionResumeParams, SessionTranscriptParams,
+        ApprovalRespondParams, ClarifyRespondParams, CronAction, CronListParams, CronManageParams,
+        CronSubmitParams, FileAttachParams, ImageAttachBytesParams, MessageReactParams,
+        ModelOptionsParams, ProfilesConfigureParams, ProfilesCreateParams, PromptAttachment,
+        PromptSubmitParams, SessionCreateChatParams, SessionCreateParams, SessionEventsSinceParams,
+        SessionInterruptParams, SessionListParams, SessionMutateParams, SessionResumeParams,
+        SessionScope, SessionTranscriptParams, SubmitPromptParams,
     };
 
-    const FIXTURES: [(&str, &str); 11] = [
+    const FIXTURES: [(&str, &str); 19] = [
         ("text", include_str!("../../../fixtures/text.jsonl")),
         (
             "reasoning",
@@ -381,6 +385,29 @@ mod tests {
         ),
         ("error", include_str!("../../../fixtures/error.jsonl")),
         ("admin", include_str!("../../../fixtures/admin.jsonl")),
+        ("chats", include_str!("../../../fixtures/chats.jsonl")),
+        ("models", include_str!("../../../fixtures/models.jsonl")),
+        (
+            "profile_look",
+            include_str!("../../../fixtures/profile_look.jsonl"),
+        ),
+        (
+            "clarify_batch",
+            include_str!("../../../fixtures/clarify_batch.jsonl"),
+        ),
+        (
+            "masked_prompts",
+            include_str!("../../../fixtures/masked_prompts.jsonl"),
+        ),
+        ("routines", include_str!("../../../fixtures/routines.jsonl")),
+        (
+            "subagent_todo_react",
+            include_str!("../../../fixtures/subagent_todo_react.jsonl"),
+        ),
+        (
+            "attachments",
+            include_str!("../../../fixtures/attachments.jsonl"),
+        ),
     ];
 
     const ALLOWED_UNKNOWN_EVENTS: [&str; 3] =
@@ -423,10 +450,57 @@ mod tests {
                 clone_from: opt_str(&params["clone_from"]),
                 description: req_str(&params["description"]),
             }),
-            "cron.manage" => Call::CronList(CronListParams {
-                profile: req_str(&params["profile"]),
+            "profiles.configure" => Call::ProfilesConfigure(ProfilesConfigureParams {
+                name: req_str(&params["name"]),
+                ui_meta: params.get("ui_meta").and_then(|v| {
+                    v.as_object()
+                        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                }),
+                ui_meta_expected_revisions: params.get("ui_meta_expected_revisions").map(map_u64),
+                description: opt_str(&params["description"]),
+            }),
+            "cron.manage" => match params["action"].as_str().unwrap() {
+                "list" => Call::CronList(CronListParams {
+                    profile: req_str(&params["profile"]),
+                }),
+                other => Call::CronManage(CronManageParams {
+                    action: match other {
+                        "pause" => CronAction::Pause,
+                        "resume" => CronAction::Resume,
+                        "remove" => CronAction::Remove,
+                        _ => panic!("unexpected cron action: {other}"),
+                    },
+                    name: req_str(&params["name"]),
+                    profile: req_str(&params["profile"]),
+                }),
+            },
+            "cron.submit" => Call::CronSubmit(CronSubmitParams {
+                job_id: req_str(&params["job_id"]),
+                request_id: req_str(&params["request_id"]),
+                extra_prompt: req_str(&params["extra_prompt"]),
             }),
             "plugins.list" => Call::PluginsList,
+            "session.list" => Call::SessionList(SessionListParams {
+                profile: req_str(&params["profile"]),
+                scope: match params["scope"].as_str().unwrap() {
+                    "live" => SessionScope::Live,
+                    "stored" => SessionScope::Stored,
+                    other => panic!("unexpected scope: {other}"),
+                },
+                limit: params["limit"].as_u64(),
+                title: opt_str(&params["title"]),
+                include_hidden: params["include_hidden"].as_bool().unwrap_or(false),
+                picker: params["picker"].as_bool().unwrap_or(false),
+            }),
+            "session.create" if params.get("source").is_some() => {
+                Call::SessionCreateChat(SessionCreateChatParams {
+                    profile: req_str(&params["profile"]),
+                    source: req_str(&params["source"]),
+                    title: opt_str(&params["title"]),
+                    model: opt_str(&params["model"]),
+                    provider: opt_str(&params["provider"]),
+                })
+            }
             "session.create" => Call::SessionCreate(SessionCreateParams {
                 profile: req_str(&params["profile"]),
                 title: req_str(&params["title"]),
@@ -456,6 +530,45 @@ mod tests {
                 limit: params["limit"].as_u64(),
                 order: opt_str(&params["order"]),
             }),
+            "session.mutate" => Call::SessionMutate(SessionMutateParams {
+                profile: req_str(&params["profile"]),
+                session_id: req_str(&params["session_id"]),
+                request_id: req_str(&params["request_id"]),
+                expected_revision: params["expected_revision"].as_u64().unwrap(),
+                expected_generation: params["expected_generation"].as_u64(),
+                operation: req_str(&params["operation"]),
+                payload: params["payload"].clone(),
+            }),
+            "model.options" => Call::ModelOptions(ModelOptionsParams {
+                profile: req_str(&params["profile"]),
+                session_id: opt_str(&params["session_id"]),
+                explicit_only: params["explicit_only"].as_bool().unwrap_or(false),
+            }),
+            "prompt.submit"
+                if params.get("attachments").is_some() || params.get("clarify_batch").is_some() =>
+            {
+                let attachments = params
+                    .get("attachments")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .map(|item| PromptAttachment {
+                                path: req_str(&item["path"]),
+                                mime: req_str(&item["mime"]),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Call::SubmitPrompt(SubmitPromptParams {
+                    profile: req_str(&params["profile"]),
+                    session_id: req_str(&params["session_id"]),
+                    text: req_str(&params["text"]),
+                    submission_id: req_str(&params["submission_id"]),
+                    attachments,
+                    clarify_batch: params["clarify_batch"].as_bool().unwrap_or(false),
+                })
+            }
             "prompt.submit" => Call::PromptSubmit(PromptSubmitParams {
                 profile: req_str(&params["profile"]),
                 session_id: req_str(&params["session_id"]),
@@ -474,6 +587,27 @@ mod tests {
                 execution_generation: params["execution_generation"].as_u64().unwrap(),
                 prompt_id: req_str(&params["prompt_id"]),
                 answer: req_str(&params["answer"]),
+            }),
+            "message.react" => Call::MessageReact(MessageReactParams {
+                profile: req_str(&params["profile"]),
+                session_id: req_str(&params["session_id"]),
+                row_id: params["row_id"].as_u64(),
+                newest_role: opt_str(&params["newest_role"]),
+                emoji: opt_str(&params["emoji"]),
+                author: opt_str(&params["author"]),
+            }),
+            "image.attach_bytes" => Call::ImageAttachBytes(ImageAttachBytesParams {
+                profile: req_str(&params["profile"]),
+                session_id: req_str(&params["session_id"]),
+                content_base64: req_str(&params["content_base64"]),
+                filename: opt_str(&params["filename"]),
+            }),
+            "file.attach" => Call::FileAttach(FileAttachParams {
+                profile: req_str(&params["profile"]),
+                session_id: req_str(&params["session_id"]),
+                path: opt_str(&params["path"]),
+                data_url: opt_str(&params["data_url"]),
+                name: opt_str(&params["name"]),
             }),
             other => panic!("unexpected recorded outbound method: {other}"),
         }
@@ -536,6 +670,15 @@ mod tests {
                     continue;
                 }
                 let id = row.frame["id"].as_str().unwrap();
+                if row.frame.get("method").is_none() {
+                    let encoded: Value = serde_json::from_str(&encode_server_result(
+                        id,
+                        row.frame["result"].clone(),
+                    ))
+                    .unwrap();
+                    assert_eq!(encoded, row.frame, "{name}: server reply mismatch for {id}");
+                    continue;
+                }
                 let call = call_from_recorded(&row.frame);
                 let encoded: Value = serde_json::from_str(&encode(id, &call)).unwrap();
                 assert_eq!(encoded, row.frame, "{name}: mismatch for {id}");
@@ -566,6 +709,18 @@ mod tests {
             now += 10;
             if row.dir == "out" {
                 let rec_id = row.frame["id"].as_str().unwrap().to_owned();
+                if row.frame.get("method").is_none() {
+                    let outs = conn.step(
+                        Input::ReplyServerRequest {
+                            id: rec_id,
+                            outcome: Ok(row.frame["result"].clone()),
+                        },
+                        now,
+                        0.5,
+                    );
+                    assert_eq!(extract_sent_json(&outs), row.frame, "{name}: srq reply");
+                    continue;
+                }
                 if let Some((hs_id, hs_sent)) = pending_handshake.take() {
                     if row.frame["method"] == "client.hello"
                         && row.frame["params"]["watermarks"]
@@ -587,6 +742,7 @@ mod tests {
                 continue;
             }
             let mut frame = row.frame.clone();
+            let is_error_frame = frame.get("error").is_some();
             let is_ready = frame["method"] == "event" && frame["params"]["type"] == "gateway.ready";
             if is_ready && conn.state() == ConnState::Ready {
                 reopen_connection(&mut conn, &mut now);
@@ -600,7 +756,7 @@ mod tests {
                 let wire_id = sent["id"].as_str().unwrap().to_owned();
                 pending_handshake = Some((wire_id, sent));
             }
-            typed_replies += count_ok_replies(name, &outs);
+            typed_replies += count_replies(name, &outs, is_error_frame);
         }
         assert!(typed_replies > 0, "{name}: expected typed replies");
         assert_eq!(conn.state(), ConnState::Ready, "{name}: final state");
@@ -622,11 +778,15 @@ mod tests {
         }
     }
 
-    fn count_ok_replies(name: &str, outs: &[Output]) -> usize {
+    fn count_replies(name: &str, outs: &[Output], expect_err: bool) -> usize {
         let mut count = 0;
         for out in outs {
             if let Output::Reply { reply, .. } = out {
-                assert!(reply.is_ok(), "{name}: reply failed: {reply:?}");
+                if expect_err {
+                    assert!(reply.is_err(), "{name}: expected rpc error: {reply:?}");
+                } else {
+                    assert!(reply.is_ok(), "{name}: reply failed: {reply:?}");
+                }
                 count += 1;
             }
         }
@@ -695,6 +855,7 @@ mod tests {
                 outcome: Err(RpcError {
                     code: -32601,
                     message: "not implemented".to_owned(),
+                    data: None,
                 }),
             },
             20,

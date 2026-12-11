@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import os
 import subprocess
@@ -20,6 +21,12 @@ from tests.fakes.fake_llm_provider import (
 TOKEN = "fixture-token"
 PROFILE = "default"
 TURN_TIMEOUT_SECONDS = 60
+TINY_PNG_BASE64 = base64.b64encode(
+    bytes.fromhex(
+        "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+        "0000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082"
+    )
+).decode("ascii")
 
 
 @dataclass(frozen=True)
@@ -72,10 +79,99 @@ class Rpc:
 
 
 @dataclass(frozen=True)
+class CreateSideChat:
+    pass
+
+
+@dataclass(frozen=True)
+class SubmitEx:
+    text: str
+    submission_id: str
+    clarify_batch: bool = False
+    use_last_image: bool = False
+
+
+@dataclass(frozen=True)
+class AnswerServerRequest:
+    method: str
+    result: dict | None = None
+    clarify_answers: list[str] | None = None
+
+
+@dataclass(frozen=True)
+class MutateSession:
+    operation: str
+    payload: dict
+    request_id: str
+    stale_generation: int | None = None
+    include_generation: bool = False
+
+
+@dataclass(frozen=True)
+class ModelOptions:
+    pass
+
+
+@dataclass(frozen=True)
+class ListSessions:
+    scope: str
+
+
+@dataclass(frozen=True)
+class AttachImage:
+    filename: str
+
+
+@dataclass(frozen=True)
+class AttachFile:
+    name: str
+    content: str
+
+
+@dataclass(frozen=True)
+class CronManage:
+    action: str
+    name: str | None = None
+    schedule: str | None = None
+    prompt: str | None = None
+    use_last_job: bool = False
+    recorded: bool = True
+
+
+@dataclass(frozen=True)
+class CronSubmit:
+    request_id: str
+
+
+@dataclass(frozen=True)
+class WaitWatchEvent:
+    event_type: str
+    timeout_s: float = 3.0
+
+
+@dataclass(frozen=True)
+class RestartHermes:
+    pass
+
+
+@dataclass(frozen=True)
+class MessageReact:
+    newest_role: str
+    emoji: str
+
+
+@dataclass(frozen=True)
+class ResumeCurrent:
+    pass
+
+
+@dataclass(frozen=True)
 class Scenario:
     provider: object
     steps: list
     extra_config: str = "approvals:\n  mode: 'off'\n"
+    extra_files: dict = field(default_factory=dict)
+    create_bot_chat: bool = True
 
 
 DEFAULT_STEPS = [
@@ -310,6 +406,236 @@ SCENARIOS = {
         ],
         steps=DEFAULT_STEPS,
     ),
+    "chats": Scenario(
+        provider=[
+            Text("Hello from the side chat."),
+            Text("Cron run finished."),
+        ],
+        steps=[
+            CreateSideChat(),
+            Submit("hello side chat", "sub-1"),
+            WaitTurnEnd(),
+            ListSessions("live"),
+            ListSessions("stored"),
+            ResumeCurrent(),
+            MutateSession("rename", {"title": "Project Notes"}, "req-rename-1"),
+            MutateSession("sidebar", {"pinned": True, "unread": True}, "req-sidebar-1"),
+            CronManage("add", name="side cron", schedule="0 9 * * *", prompt="Run check.", recorded=False),
+            CronSubmit("req-cron-run-1"),
+            RestartHermes(),
+            ListSessions("live"),
+            ListSessions("stored"),
+            ResumeCurrent(),
+            MutateSession("delete", {}, "req-delete-1", include_generation=True),
+        ],
+    ),
+    "models": Scenario(
+        provider=[
+            Text(
+                "Streaming slowly while the model switches for the next turn.",
+                chunk_chars=3,
+                delay_per_chunk=0.06,
+            ),
+            Text("Reply on the newly picked model."),
+        ],
+        steps=[
+            CreateSideChat(),
+            ModelOptions(),
+            MutateSession(
+                "model",
+                {"model": "alpha-1", "provider": "custom:agents-alpha"},
+                "req-model-stale",
+                stale_generation=99,
+            ),
+            MutateSession(
+                "model",
+                {"model": "alpha-1", "provider": "custom:agents-alpha"},
+                "req-model-1",
+                include_generation=True,
+            ),
+            Submit("slow turn before switch", "sub-1"),
+            WaitEvent("message.delta"),
+            MutateSession(
+                "model",
+                {"model": "alpha-2", "provider": "custom:agents-alpha"},
+                "req-model-deferred",
+                include_generation=True,
+            ),
+            WaitTurnEnd(),
+            Submit("turn after deferred switch", "sub-2"),
+            WaitTurnEnd(turns=2),
+            Transcript(),
+        ],
+        extra_config=(
+            "approvals:\n  mode: 'off'\n"
+            "providers:\n"
+            "  agents-alpha:\n"
+            "    name: Agents Alpha\n"
+            "    base_url: {base_url}\n"
+            "    api_key: dummy-key\n"
+            "    models:\n"
+            "      - alpha-1\n"
+            "      - alpha-2\n"
+            "model_aliases:\n"
+            "  a1:\n"
+            "    provider: custom:agents-alpha\n"
+            "    model: alpha-1\n"
+        ),
+    ),
+    "profile_look": Scenario(
+        provider=[],
+        steps=[
+            Rpc(
+                "profiles.configure",
+                {
+                    "name": PROFILE,
+                    "ui_meta": {
+                        "hermes-bot": {
+                            "shape": "star",
+                            "color": "blue",
+                            "pinned": True,
+                            "pin_order": 0,
+                            "section_id": "sec-work",
+                            "section_name": "Work",
+                            "hidden": False,
+                            "display_name": "Scout",
+                        },
+                        "hermes-bots": {
+                            "shape": "hexagon",
+                            "color": "blue",
+                            "pinned": True,
+                            "hidden": False,
+                            "sectionId": "sec-work",
+                            "sectionName": "Work",
+                            "title": "Scout",
+                            "custom": True,
+                        },
+                    },
+                    "ui_meta_expected_revisions": {"hermes-bot": 0, "hermes-bots": 0},
+                },
+            ),
+            Rpc(
+                "profiles.configure",
+                {
+                    "name": PROFILE,
+                    "ui_meta": {"hermes-bot": {"shape": "cloud", "color": "red"}},
+                    "ui_meta_expected_revisions": {"hermes-bot": 0},
+                },
+            ),
+            Rpc("profiles.list", {}),
+        ],
+    ),
+    "clarify_batch": Scenario(
+        provider=[
+            ToolCall(
+                "clarify",
+                {
+                    "questions": [
+                        {"question": "Pick a color?", "choices": ["Blue", "Red"]},
+                        {"question": "Pick a size?", "choices": ["Small", "Large"]},
+                    ]
+                },
+            ),
+            Text("Using Blue and Large."),
+        ],
+        steps=[
+            CreateSideChat(),
+            SubmitEx("configure options", "sub-1", clarify_batch=True),
+            AnswerServerRequest("clarify", clarify_answers=["Blue", "Large"]),
+            WaitTurnEnd(),
+            Transcript(),
+        ],
+    ),
+    "masked_prompts": Scenario(
+        provider=[
+            ToolCall("terminal", {"command": "sudo -k && sudo echo fixture_sudo"}),
+            Text("Sudo prompt handled."),
+            ToolCall("skill_view", {"name": "needs-secret"}),
+            Text("Secret prompt handled."),
+        ],
+        steps=[
+            CreateSideChat(),
+            Submit("run sudo command", "sub-1"),
+            AnswerServerRequest("sudo", result={"value": ""}),
+            WaitTurnEnd(),
+            Submit("load secret skill", "sub-2"),
+            AnswerServerRequest("secret", result={"value": "fixture-secret-value"}),
+            WaitTurnEnd(turns=2),
+            Transcript(),
+        ],
+        extra_files={
+            "skills/needs-secret/SKILL.md": (
+                "---\n"
+                "name: needs-secret\n"
+                "description: Fixture skill requiring a secret\n"
+                "required_environment_variables:\n"
+                "  - name: FIXTURE_SECRET_KEY\n"
+                "    prompt: Enter fixture secret key\n"
+                "---\n"
+                "# Needs Secret\nUses FIXTURE_SECRET_KEY.\n"
+            ),
+        },
+    ),
+    "routines": Scenario(
+        provider=[
+            Text("Routine ran cleanly."),
+        ],
+        steps=[
+            CronManage("add", name="daily digest", schedule="0 9 * * *", prompt="Write daily digest.", recorded=False),
+            CronManage("list"),
+            CronManage("pause", use_last_job=True),
+            CronManage("list"),
+            CronManage("resume", use_last_job=True),
+            CronSubmit("req-routine-run-1"),
+            WaitWatchEvent("cron.changed"),
+            CronManage("remove", use_last_job=True),
+            CronManage("list"),
+        ],
+    ),
+    "subagent_todo_react": Scenario(
+        provider=[
+            ToolCall(
+                "todo_list",
+                {
+                    "todos": [
+                        {"id": "1", "content": "Inspect workspace", "status": "completed"},
+                        {"id": "2", "content": "Run checks", "status": "in_progress"},
+                    ]
+                },
+            ),
+            ToolCall("react_to_message", {"emoji": "👍"}),
+            Text("Checklist updated and reacted."),
+            ToolCall(
+                "delegate_task",
+                {"goal": "Check build status", "context": "Fixture check", "background": False},
+            ),
+            Text("Subagent verified the build."),
+            Text("Parent received the subagent summary."),
+        ],
+        steps=[
+            CreateSideChat(),
+            Submit("plan and react", "sub-1"),
+            WaitTurnEnd(),
+            MessageReact("assistant", "🔥"),
+            Submit("delegate verification", "sub-2"),
+            WaitTurnEnd(turns=2),
+            Transcript(),
+        ],
+        extra_config="approvals:\n  mode: 'off'\ndisplay:\n  message_reactions: true\n",
+    ),
+    "attachments": Scenario(
+        provider=[
+            Text("I received the image and file."),
+        ],
+        steps=[
+            CreateSideChat(),
+            AttachImage("dot.png"),
+            AttachFile("notes.txt", "hello attachment"),
+            SubmitEx("check these attachments", "sub-1", use_last_image=True),
+            WaitTurnEnd(),
+            Transcript(),
+        ],
+    ),
 }
 
 
@@ -322,10 +648,15 @@ class Recorder:
         self.replay_epoch = None
         self.session_epoch = None
         self.last_seq = 0
+        self.revision = 0
         self.execution_generation = 0
         self.running = False
         self.turns_ended = 0
         self.last_event_by_type = {}
+        self.server_requests = []
+        self.last_image = None
+        self.last_file_ref = None
+        self.last_job_id = None
         self.pre_resume_events = 0
         self.muted = False
 
@@ -335,6 +666,9 @@ class Recorder:
         self.out.write(json.dumps({"dir": direction, "frame": frame}, sort_keys=True) + "\n")
 
     def observe(self, frame):
+        if "method" in frame and "id" in frame:
+            self.server_requests.append(frame)
+            return
         if frame.get("method") != "event":
             return
         params = frame.get("params", {})
@@ -349,9 +683,11 @@ class Recorder:
                 self.session_epoch = params["replay_epoch"]
             if isinstance(params.get("execution_generation"), int):
                 self.execution_generation = params["execution_generation"]
-        if etype == "session.info":
+        if etype == "session.info" and params.get("session_id") == self.session_id:
             if isinstance(payload.get("execution_generation"), int):
                 self.execution_generation = payload["execution_generation"]
+            if isinstance(payload.get("revision"), int):
+                self.revision = payload["revision"]
             r = payload.get("running")
             if self.running and r is False:
                 self.turns_ended += 1
@@ -373,7 +709,22 @@ class Recorder:
         await self.socket.send(json.dumps(request))
         while True:
             frame = await self.read()
-            if frame.get("id") == request["id"]:
+            if frame.get("id") == request["id"] and "method" not in frame:
+                return frame
+
+    async def reply_server_request(self, request_id, result):
+        response = {"jsonrpc": "2.0", "id": request_id, "result": result}
+        self.write("out", response)
+        await self.socket.send(json.dumps(response))
+
+    async def wait_server_request(self, method):
+        for index, req in enumerate(self.server_requests):
+            if req.get("method") == method:
+                return self.server_requests.pop(index)
+        while True:
+            frame = await asyncio.wait_for(self.read(), TURN_TIMEOUT_SECONDS)
+            if frame.get("method") == method and "id" in frame:
+                self.server_requests.pop()
                 return frame
 
     async def handshake(self, watermarks=None, session_epochs=None, session_profiles=None):
@@ -412,7 +763,7 @@ def ready_port(server):
     raise SystemExit("hermes exited before it was ready")
 
 
-async def run_step(step, recorder, port):
+async def run_step(step, recorder, port, restart_fn=None):
     if isinstance(step, Submit):
         await recorder.call(
             "prompt.submit",
@@ -423,6 +774,154 @@ async def run_step(step, recorder, port):
                 "submission_id": step.submission_id,
             },
         )
+    elif isinstance(step, SubmitEx):
+        text = step.text
+        if recorder.last_file_ref:
+            text = f"{text}\n{recorder.last_file_ref}"
+        params = {
+            "profile": PROFILE,
+            "session_id": recorder.session_id,
+            "text": text,
+            "submission_id": step.submission_id,
+        }
+        if step.clarify_batch:
+            params["clarify_batch"] = True
+        if step.use_last_image and recorder.last_image:
+            params["attachments"] = [recorder.last_image]
+        await recorder.call("prompt.submit", params)
+    elif isinstance(step, CreateSideChat):
+        created = await recorder.call(
+            "session.create",
+            {"profile": PROFILE, "source": "gui"},
+        )
+        res = created["result"]
+        recorder.session_id = res["session_id"]
+        recorder.session_epoch = res.get("replay_epoch")
+        recorder.last_seq = res.get("last_sequence", 0)
+        recorder.revision = res.get("revision", 0)
+        recorder.execution_generation = res.get("execution_generation", 0)
+    elif isinstance(step, AnswerServerRequest):
+        req = await recorder.wait_server_request(step.method)
+        if step.clarify_answers is not None:
+            qs = req["params"]["questions"]
+            answers = {q["qid"]: ans for q, ans in zip(qs, step.clarify_answers)}
+            result = {"answers": answers, "outcome": "submitted"}
+        else:
+            result = step.result or {}
+        await recorder.reply_server_request(req["id"], result)
+    elif isinstance(step, MutateSession):
+        params = {
+            "profile": PROFILE,
+            "session_id": recorder.session_id,
+            "request_id": step.request_id,
+            "expected_revision": recorder.revision,
+            "operation": step.operation,
+            "payload": step.payload,
+        }
+        if step.stale_generation is not None:
+            params["expected_generation"] = step.stale_generation
+        elif step.include_generation:
+            params["expected_generation"] = recorder.execution_generation
+        reply = await recorder.call("session.mutate", params)
+        res = reply.get("result") or {}
+        if isinstance(res.get("revision"), int):
+            recorder.revision = res["revision"]
+        if isinstance(res.get("execution_generation"), int):
+            recorder.execution_generation = res["execution_generation"]
+    elif isinstance(step, ModelOptions):
+        await recorder.call(
+            "model.options",
+            {"profile": PROFILE, "session_id": recorder.session_id, "explicit_only": True},
+        )
+    elif isinstance(step, ListSessions):
+        await recorder.call(
+            "session.list",
+            {"profile": PROFILE, "scope": step.scope, "picker": True, "include_hidden": True},
+        )
+    elif isinstance(step, AttachImage):
+        reply = await recorder.call(
+            "image.attach_bytes",
+            {
+                "profile": PROFILE,
+                "session_id": recorder.session_id,
+                "content_base64": TINY_PNG_BASE64,
+                "filename": step.filename,
+            },
+        )
+        res = reply["result"]
+        recorder.last_image = {"path": res["path"], "mime": res["mime"]}
+    elif isinstance(step, AttachFile):
+        data_url = "data:text/plain;base64," + base64.b64encode(step.content.encode("utf-8")).decode("ascii")
+        reply = await recorder.call(
+            "file.attach",
+            {
+                "profile": PROFILE,
+                "session_id": recorder.session_id,
+                "data_url": data_url,
+                "name": step.name,
+            },
+        )
+        recorder.last_file_ref = reply["result"]["ref_text"]
+    elif isinstance(step, CronManage):
+        params = {"action": step.action, "profile": PROFILE}
+        if step.action == "list":
+            params["include_disabled"] = True
+        if step.use_last_job:
+            params["name"] = recorder.last_job_id
+        elif step.name is not None:
+            params["name"] = step.name
+        if step.schedule is not None:
+            params["schedule"] = step.schedule
+        if step.prompt is not None:
+            params["prompt"] = step.prompt
+        recorder.muted = not step.recorded
+        reply = await recorder.call("cron.manage", params)
+        recorder.muted = False
+        if step.action == "add" and reply.get("result", {}).get("job_id"):
+            recorder.last_job_id = reply["result"]["job_id"]
+    elif isinstance(step, CronSubmit):
+        await recorder.call(
+            "cron.submit",
+            {"job_id": recorder.last_job_id, "request_id": step.request_id, "extra_prompt": ""},
+        )
+    elif isinstance(step, WaitWatchEvent):
+        if step.event_type in recorder.last_event_by_type:
+            return
+        try:
+            while True:
+                frame = await asyncio.wait_for(recorder.read(), step.timeout_s)
+                params = frame.get("params", {})
+                if frame.get("method") == "event" and params.get("type") == step.event_type:
+                    return
+        except TimeoutError:
+            pass
+    elif isinstance(step, RestartHermes):
+        await recorder.socket.close()
+        new_port = restart_fn()
+        recorder.socket = await websockets.connect(
+            f"ws://127.0.0.1:{new_port}/api/ws?token={TOKEN}", origin=None
+        )
+        await recorder.handshake()
+    elif isinstance(step, MessageReact):
+        await recorder.call(
+            "message.react",
+            {
+                "profile": PROFILE,
+                "session_id": recorder.session_id,
+                "newest_role": step.newest_role,
+                "emoji": step.emoji,
+            },
+        )
+    elif isinstance(step, ResumeCurrent):
+        resumed = await recorder.call(
+            "session.resume",
+            {"profile": PROFILE, "session_id": recorder.session_id, "display_projection": True},
+        )
+        res = resumed.get("result") or {}
+        if isinstance(res.get("revision"), int):
+            recorder.revision = res["revision"]
+        if isinstance(res.get("execution_generation"), int):
+            recorder.execution_generation = res["execution_generation"]
     elif isinstance(step, WaitEvent):
         await recorder.wait_event(step.event_type)
     elif isinstance(step, AnswerApproval):
@@ -512,37 +1011,32 @@ async def run_step(step, recorder, port):
         recorder.muted = False
 
 
-async def record(port, out, scenario):
+async def record(port, out, scenario, restart_fn=None):
     socket = await websockets.connect(f"ws://127.0.0.1:{port}/api/ws?token={TOKEN}", origin=None)
     recorder = Recorder(socket, out)
     try:
         await recorder.handshake()
         await recorder.call("runtime.describe", {})
         await recorder.call("profiles.list", {})
-        created = await recorder.call(
-            "session.create",
-            {"profile": PROFILE, "title": "Bot Chat", "hidden": True, "follow_profile_config": True},
-        )
-        if created["result"]["info"]["model"] != MODEL_ID:
-            raise SystemExit("hermes is not using the fake provider")
-        recorder.session_id = created["result"]["session_id"]
-        recorder.session_epoch = created["result"].get("replay_epoch")
-        recorder.execution_generation = created["result"].get("execution_generation", 0)
+        if scenario.create_bot_chat:
+            created = await recorder.call(
+                "session.create",
+                {"profile": PROFILE, "title": "Bot Chat", "hidden": True, "follow_profile_config": True},
+            )
+            if created["result"]["info"]["model"] != MODEL_ID:
+                raise SystemExit("hermes is not using the fake provider")
+            recorder.session_id = created["result"]["session_id"]
+            recorder.session_epoch = created["result"].get("replay_epoch")
+            recorder.revision = created["result"].get("revision", 0)
+            recorder.execution_generation = created["result"].get("execution_generation", 0)
         for step in scenario.steps:
-            await run_step(step, recorder, port)
+            await run_step(step, recorder, port, restart_fn=restart_fn)
     finally:
         await recorder.socket.close()
     return recorder
 
 
-def start_isolated_hermes(home, provider, extra_config):
-    hermes_home = write_hermes_home(
-        Path(home) / ".hermes",
-        provider.base_url,
-        extra_config=extra_config,
-    )
-    managed = Path(home) / "managed"
-    managed.mkdir()
+def spawn_hermes_process(home, hermes_home, managed):
     env = os.environ | {
         "HOME": home,
         "HERMES_HOME": str(hermes_home),
@@ -558,9 +1052,30 @@ def start_isolated_hermes(home, provider, extra_config):
     )
 
 
+def prepare_hermes_home(home, provider, extra_config, extra_files=None):
+    rendered = extra_config.replace("{base_url}", provider.base_url)
+    hermes_home = write_hermes_home(
+        Path(home) / ".hermes",
+        provider.base_url,
+        extra_config=rendered,
+    )
+    for rel_path, content in (extra_files or {}).items():
+        target = hermes_home / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    managed = Path(home) / "managed"
+    managed.mkdir(exist_ok=True)
+    return hermes_home, managed
+
+
+def start_isolated_hermes(home, provider, extra_config, extra_files=None):
+    hermes_home, managed = prepare_hermes_home(home, provider, extra_config, extra_files)
+    return spawn_hermes_process(home, hermes_home, managed)
+
+
 def serve_scenario(scenario):
     with tempfile.TemporaryDirectory() as home, FakeLLMServer(scenario.provider) as provider:
-        server = start_isolated_hermes(home, provider, scenario.extra_config)
+        server = start_isolated_hermes(home, provider, scenario.extra_config, scenario.extra_files)
         try:
             port = ready_port(server)
             print(
@@ -580,15 +1095,23 @@ def main():
     name, out_path = sys.argv[1], Path(sys.argv[2])
     scenario = SCENARIOS[name]
     with tempfile.TemporaryDirectory() as home, FakeLLMServer(scenario.provider) as provider:
-        server = start_isolated_hermes(home, provider, scenario.extra_config)
+        hermes_home, managed = prepare_hermes_home(home, provider, scenario.extra_config, scenario.extra_files)
+        state = {"server": spawn_hermes_process(home, hermes_home, managed)}
+
+        def restart():
+            state["server"].terminate()
+            state["server"].wait()
+            state["server"] = spawn_hermes_process(home, hermes_home, managed)
+            return ready_port(state["server"])
+
         try:
             with out_path.open("w") as out:
-                recorder = asyncio.run(record(ready_port(server), out, scenario))
+                recorder = asyncio.run(record(ready_port(state["server"]), out, scenario, restart_fn=restart))
             if name == "reconnect":
                 print(f"reconnect pre_resume_events={recorder.pre_resume_events}")
         finally:
-            server.terminate()
-            server.wait()
+            state["server"].terminate()
+            state["server"].wait()
 
 
 main()

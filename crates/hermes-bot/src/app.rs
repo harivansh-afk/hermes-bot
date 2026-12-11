@@ -331,6 +331,7 @@ impl Shell {
                     outcome: Err(RpcError {
                         code: RPC_ERR_METHOD_NOT_FOUND,
                         message: format!("unsupported server request: {method}"),
+                        data: None,
                     }),
                 });
             }
@@ -379,6 +380,7 @@ impl Shell {
                 reply: Err(RpcError {
                     code: RPC_ERR_CLOSED,
                     message: "the connection is not accepting calls".to_owned(),
+                    data: None,
                 }),
             },
             now_unix(),
