@@ -4,7 +4,7 @@ use crate::motion::{
     BLINK_SECS, MotionFrame, PokeDelta, is_static, next_event_in, sample_motion, sample_poke,
 };
 use crate::shape::{ShapeSpec, shape_spec};
-use crate::spring::{CriticallyDampedSpring, GazeTracker, normalize_pointer_offset};
+use crate::spring::{CriticallyDampedSpring, GazeTracker, SPRING_OMEGA, normalize_pointer_offset};
 use crate::types::{BLEED, Cubic, Eye, EyeExpression, Identity, Outline, Poke, Pose, State, Vec2};
 
 pub const MAX_PITCH_DEG: f32 = 19.0;
@@ -27,6 +27,7 @@ const EYE_GAP_SPREAD: f32 = 0.18;
 const REST_SLANT: f32 = -0.16;
 const LOOK_LIMIT: f32 = 0.34;
 const ATTEND_TURN_KEEP: f32 = 0.25;
+const ATTEND_OMEGA: f32 = 19.5;
 const PERSPECTIVE_FOCAL: f32 = 3.15;
 const JACOBIAN_STEP: f32 = 1e-3;
 const SAD_TILT_RAD: f32 = 28.0 * PI / 180.0;
@@ -94,9 +95,9 @@ impl BodySprings {
         Self(Self::channels(frame).map(CriticallyDampedSpring::new))
     }
 
-    fn step(&mut self, target: &MotionFrame, dt: f32) {
+    fn step(&mut self, target: &MotionFrame, dt: f32, omega: f32) {
         for (spring, goal) in self.0.iter_mut().zip(Self::channels(target)) {
-            spring.step(goal, dt);
+            spring.step(goal, dt, omega);
         }
     }
 
@@ -233,7 +234,12 @@ impl AvatarRig {
             }
         }
         let target = self.target();
-        self.springs.step(&target, dt);
+        let omega = if self.attending {
+            ATTEND_OMEGA
+        } else {
+            SPRING_OMEGA
+        };
+        self.springs.step(&target, dt, omega);
         self.lid = target.lid;
         self.advance_swap(target.expression, dt);
     }
@@ -719,7 +725,7 @@ mod tests {
     }
 
     #[test]
-    fn attending_turns_upright_within_150_ms_with_centred_larger_eyes() {
+    fn attending_turns_upright_over_350_ms_with_centred_larger_eyes() {
         let id = Identity {
             shape: Shape::Clover,
             color: Color::Magenta,
@@ -734,16 +740,20 @@ mod tests {
         );
         rig.set_attending(true);
         let mut prev = rest_tilt;
-        for step in 1..=36 {
+        for step in 1..=42 {
             rig.advance(1.0 / 120.0);
             let tilt = rig.pose().eyes[0].tilt;
             assert!(tilt >= prev - 1e-4 && tilt <= 1e-3, "{prev} -> {tilt}");
             if step == 18 {
-                assert!(tilt > 0.2 * rest_tilt, "turn at 150 ms only reached {tilt}");
+                let turned = 1.0 - tilt / rest_tilt;
+                assert!(
+                    (0.7..=0.8).contains(&turned),
+                    "turn at 150 ms reached {turned} of the way"
+                );
             }
             prev = tilt;
         }
-        assert!(prev.abs() < 0.03, "upright after 0.3 s, got {prev}");
+        assert!(prev.abs() < 0.03, "upright after 0.35 s, got {prev}");
         let attended = rig.pose();
         let look = face(&attended);
         assert!(
@@ -757,10 +767,14 @@ mod tests {
             "attending eyes grow {grown} times in area"
         );
         rig.set_attending(false);
-        for _ in 0..36 {
+        for _ in 0..18 {
             rig.advance(1.0 / 120.0);
         }
-        assert!((rig.pose().eyes[0].tilt - rest_tilt).abs() < 0.03 * rest_tilt.abs());
+        let back = rig.pose().eyes[0].tilt / rest_tilt;
+        assert!(
+            (0.85..=1.05).contains(&back),
+            "leaving is {back} of the way back at 150 ms"
+        );
     }
 
     #[test]
@@ -883,7 +897,7 @@ mod tests {
             let mut prev = start;
             let increasing = target > start;
             for _ in 0..180 {
-                let cur = spring.step(target, 1.0 / 120.0);
+                let cur = spring.step(target, 1.0 / 120.0, SPRING_OMEGA);
                 if increasing {
                     assert!(cur >= prev - 1e-6 && cur <= target + 1e-6);
                 } else {
@@ -1141,6 +1155,54 @@ mod tests {
         let pose = rig.pose();
         let (_, body) = area_and_centroid(&sample_outline_polygon(&pose.body, 8));
         ((pose.eyes[0].center + pose.eyes[1].center) * 0.5 - body) * BLEED
+    }
+
+    fn eye_progress(rig: &mut AvatarRig) -> Vec<f32> {
+        let from = eye_shift(rig).x;
+        let curve: Vec<f32> = (0..72)
+            .map(|_| {
+                rig.advance(1.0 / 120.0);
+                eye_shift(rig).x
+            })
+            .collect();
+        let to = curve[71];
+        curve.iter().map(|x| (x - from) / (to - from)).collect()
+    }
+
+    #[test]
+    fn attending_eyes_ease_in_and_across_over_350_ms_and_leave_within_150_ms() {
+        let id = Identity {
+            shape: Shape::Blob,
+            color: Color::Black,
+            seed: 9,
+        };
+        let mut rig = AvatarRig::new(id);
+        rig.set_pointer(Vec2::new(-0.3, 0.0));
+        rig.set_attending(true);
+        let enter = eye_progress(&mut rig);
+        rig.set_pointer(Vec2::new(0.3, 0.0));
+        let jump = eye_progress(&mut rig);
+        rig.set_attending(false);
+        let leave = eye_progress(&mut rig);
+        for (name, curve, overshoot) in [("enter", &enter, 0.01), ("gaze jump", &jump, 0.05)] {
+            assert!(
+                (0.7..=0.8).contains(&curve[17]),
+                "{name} is {} of the way at 150 ms",
+                curve[17]
+            );
+            assert!(
+                curve.iter().all(|p| *p <= 1.0 + overshoot),
+                "{name} overshoots"
+            );
+            assert!(
+                curve[41..].iter().all(|p| (p - 1.0).abs() <= 0.02),
+                "{name} still moving after 350 ms"
+            );
+        }
+        assert!(
+            leave[17..].iter().all(|p| (p - 1.0).abs() <= 0.05),
+            "leaving still moving after 150 ms"
+        );
     }
 
     #[test]
