@@ -2,7 +2,7 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use crate::types::{Cubic, Outline, Shape, Vec2};
 
-const SAMPLES: usize = 48;
+const SAMPLES: usize = 56;
 const BASE_HALF_EXTENT: f32 = 0.41;
 const CENTER: f32 = 0.5;
 const TWO_THIRDS: f32 = 2.0 / 3.0;
@@ -11,76 +11,90 @@ pub(crate) struct ShapeSpec {
     pub(crate) outline: Outline,
     pub(crate) eye_anchor: Vec2,
     pub(crate) eye_scale: f32,
+    pub(crate) tilt_scale: f32,
 }
 
 pub(crate) fn base_shape(shape: Shape) -> ShapeSpec {
     match shape {
-        Shape::Blob => smooth_spec(sample_blob(), Vec2::new(0.50, 0.49), 1.0),
-        Shape::Pebble => smooth_spec(sample_pebble(), Vec2::new(0.50, 0.50), 1.0),
-        Shape::Bean => smooth_spec(sample_bean(), Vec2::new(0.50, 0.49), 0.95),
-        Shape::Egg => smooth_spec(sample_egg(), Vec2::new(0.50, 0.52), 0.94),
+        Shape::Blob => smooth_spec(sample_blob(), Vec2::new(0.50, 0.49), 1.0, 0.72),
+        Shape::Pebble => smooth_spec(sample_pebble(), Vec2::new(0.50, 0.50), 0.98, 0.72),
+        Shape::Bean => smooth_spec(sample_bean(), Vec2::new(0.50, 0.44), 0.88, 0.90),
+        Shape::Egg => smooth_spec(sample_egg(), Vec2::new(0.50, 0.52), 0.92, 0.88),
         Shape::Squircle => smooth_spec(
-            sample_superellipse(1.0, 1.0, 3.8),
+            sample_superellipse(1.0, 1.0, 3.6),
             Vec2::new(0.50, 0.49),
+            1.0,
             1.0,
         ),
         Shape::Tablet => smooth_spec(
-            sample_superellipse(1.12, 0.78, 4.2),
+            sample_horizontal_stadium(1.12, 0.72),
             Vec2::new(0.50, 0.50),
-            0.94,
+            0.90,
+            1.0,
         ),
-        Shape::Capsule => smooth_spec(sample_stadium(0.70, 1.06), Vec2::new(0.50, 0.47), 0.88),
+        Shape::Capsule => smooth_spec(
+            sample_vertical_stadium(0.70, 1.06),
+            Vec2::new(0.50, 0.47),
+            0.84,
+            0.95,
+        ),
         Shape::Cylinder => smooth_spec(
             sample_superellipse(0.78, 1.04, 5.5),
             Vec2::new(0.50, 0.48),
-            0.92,
+            0.90,
+            0.95,
         ),
         Shape::Hex => poly_spec(
             &regular_polygon(6, -FRAC_PI_2),
-            0.16,
+            0.18,
             Vec2::new(0.50, 0.50),
-            0.96,
-        ),
-        Shape::Gem => poly_spec(&gem_vertices(), 0.14, Vec2::new(0.50, 0.45), 0.92),
-        Shape::Crystal => poly_spec(&crystal_vertices(), 0.12, Vec2::new(0.50, 0.50), 0.84),
-        Shape::Wedge => poly_spec(&wedge_vertices(), 0.24, Vec2::new(0.50, 0.58), 0.86),
-        Shape::Shield => poly_spec(&shield_vertices(), 0.18, Vec2::new(0.50, 0.46), 0.94),
-        Shape::Dome => smooth_spec(sample_dome(), Vec2::new(0.50, 0.54), 0.96),
-        Shape::Arch => smooth_spec(sample_arch(), Vec2::new(0.50, 0.52), 0.88),
-        Shape::Cloud => smooth_spec(sample_cloud(), Vec2::new(0.50, 0.52), 0.92),
-        Shape::Teardrop => smooth_spec(sample_teardrop(), Vec2::new(0.50, 0.58), 0.90),
-        Shape::Leaf => smooth_spec(sample_leaf(), Vec2::new(0.50, 0.51), 0.84),
-        Shape::Square => smooth_spec(
-            sample_superellipse(0.95, 0.95, 7.0),
-            Vec2::new(0.50, 0.49),
+            0.94,
             1.0,
         ),
-        Shape::Sparkle => smooth_spec(sample_sparkle(), Vec2::new(0.50, 0.50), 0.72),
-        Shape::Clover => smooth_spec(sample_clover(), Vec2::new(0.50, 0.50), 0.86),
-        Shape::Flower => smooth_spec(sample_flower(), Vec2::new(0.50, 0.50), 0.88),
-        Shape::Heart => smooth_spec(sample_heart(), Vec2::new(0.50, 0.49), 0.88),
-        Shape::House => poly_spec(&house_vertices(), 0.12, Vec2::new(0.50, 0.56), 0.92),
-        Shape::Star => smooth_spec(sample_star(), Vec2::new(0.50, 0.52), 0.78),
+        Shape::Gem => poly_spec(&gem_vertices(), 0.14, Vec2::new(0.50, 0.45), 0.88, 1.0),
+        Shape::Crystal => poly_spec(&crystal_vertices(), 0.12, Vec2::new(0.50, 0.50), 0.80, 1.0),
+        Shape::Wedge => poly_spec(&wedge_vertices(), 0.26, Vec2::new(0.50, 0.58), 0.82, 0.55),
+        Shape::Shield => poly_spec(&shield_vertices(), 0.18, Vec2::new(0.50, 0.46), 0.92, 0.92),
+        Shape::Dome => smooth_spec(sample_dome(), Vec2::new(0.50, 0.54), 0.94, 0.90),
+        Shape::Arch => smooth_spec(sample_arch(), Vec2::new(0.50, 0.52), 0.86, 0.95),
+        Shape::Cloud => smooth_spec(sample_cloud(), Vec2::new(0.50, 0.54), 0.88, 0.92),
+        Shape::Teardrop => smooth_spec(sample_teardrop(), Vec2::new(0.50, 0.57), 0.88, 0.85),
+        Shape::Leaf => smooth_spec(sample_leaf(), Vec2::new(0.50, 0.50), 0.78, 0.90),
+        Shape::Square => poly_spec(&square_vertices(), 0.22, Vec2::new(0.50, 0.49), 0.98, 1.0),
+        Shape::Sparkle => smooth_spec(sample_sparkle(), Vec2::new(0.50, 0.50), 0.78, 0.92),
+        Shape::Clover => smooth_spec(sample_clover(), Vec2::new(0.50, 0.50), 0.88, 0.92),
+        Shape::Flower => smooth_spec(sample_flower(), Vec2::new(0.50, 0.50), 0.88, 0.92),
+        Shape::Heart => smooth_spec(sample_heart(), Vec2::new(0.50, 0.47), 0.86, 0.60),
+        Shape::House => poly_spec(&house_vertices(), 0.16, Vec2::new(0.50, 0.56), 0.90, 0.95),
+        Shape::Star => smooth_spec(sample_star(), Vec2::new(0.50, 0.52), 0.78, 0.92),
     }
 }
 
-fn smooth_spec(raw: Vec<Vec2>, eye_anchor: Vec2, eye_scale: f32) -> ShapeSpec {
+fn smooth_spec(raw: Vec<Vec2>, eye_anchor: Vec2, eye_scale: f32, tilt_scale: f32) -> ShapeSpec {
     let pts = normalize_cw(raw);
     let outline = catmull_rom_closed(&pts);
     ShapeSpec {
         outline,
         eye_anchor,
         eye_scale,
+        tilt_scale,
     }
 }
 
-fn poly_spec(verts: &[Vec2], corner_fraction: f32, eye_anchor: Vec2, eye_scale: f32) -> ShapeSpec {
+fn poly_spec(
+    verts: &[Vec2],
+    corner_fraction: f32,
+    eye_anchor: Vec2,
+    eye_scale: f32,
+    tilt_scale: f32,
+) -> ShapeSpec {
     let pts = normalize_cw(verts.to_vec());
     let outline = rounded_polygon_outline(&pts, corner_fraction);
     ShapeSpec {
         outline,
         eye_anchor,
         eye_scale,
+        tilt_scale,
     }
 }
 
@@ -92,7 +106,7 @@ fn sample_parametric(f: impl Fn(f32) -> Vec2) -> Vec<Vec2> {
 
 fn sample_blob() -> Vec<Vec2> {
     sample_parametric(|t| {
-        let r = 1.0 + 0.08 * (3.0 * t + 0.6).sin() + 0.035 * (5.0 * t - 0.9).cos();
+        let r = 1.0 + 0.042 * (3.0 * t + 0.6).sin() + 0.024 * (2.0 * t - 0.8).cos();
         Vec2::new(r * t.cos(), r * t.sin())
     })
 }
@@ -105,14 +119,16 @@ fn sample_pebble() -> Vec<Vec2> {
 }
 
 fn sample_bean() -> Vec<Vec2> {
+    let rot = -0.16_f32;
+    let cr = rot.cos();
+    let sr = rot.sin();
     sample_parametric(|t| {
         let c = t.cos();
         let s = t.sin();
-        let indent = 0.14
-            * (-((t - FRAC_PI_2).sin().powi(2)) * 3.0).exp()
-            * (if s > 0.0 { 1.0 } else { 0.0 });
-        let r = 1.0 - indent + 0.06 * (2.0 * t).cos();
-        Vec2::new(1.10 * r * c, 0.88 * r * s)
+        let indent = 0.44 * s.max(0.0).powi(4);
+        let lx = 1.08 * c;
+        let ly = 0.78 * s - indent;
+        Vec2::new(lx * cr - ly * sr, lx * sr + ly * cr)
     })
 }
 
@@ -136,7 +152,7 @@ fn sample_superellipse(rx: f32, ry: f32, exp: f32) -> Vec<Vec2> {
     })
 }
 
-fn sample_stadium(rx: f32, ry: f32) -> Vec<Vec2> {
+fn sample_vertical_stadium(rx: f32, ry: f32) -> Vec<Vec2> {
     let straight = (ry - rx).max(0.0);
     let mut pts = Vec::with_capacity(SAMPLES);
     let half = SAMPLES / 2;
@@ -151,9 +167,24 @@ fn sample_stadium(rx: f32, ry: f32) -> Vec<Vec2> {
     pts
 }
 
+fn sample_horizontal_stadium(rx: f32, ry: f32) -> Vec<Vec2> {
+    let straight = (rx - ry).max(0.0);
+    let mut pts = Vec::with_capacity(SAMPLES);
+    let half = SAMPLES / 2;
+    for i in 0..half {
+        let angle = -FRAC_PI_2 + PI * (i as f32) / ((half - 1) as f32);
+        pts.push(Vec2::new(straight + ry * angle.cos(), ry * angle.sin()));
+    }
+    for i in 0..half {
+        let angle = FRAC_PI_2 + PI * (i as f32) / ((half - 1) as f32);
+        pts.push(Vec2::new(-straight + ry * angle.cos(), ry * angle.sin()));
+    }
+    pts
+}
+
 fn sample_dome() -> Vec<Vec2> {
     let mut pts = Vec::with_capacity(SAMPLES);
-    let arc_count = 32;
+    let arc_count = 36;
     for i in 0..=arc_count {
         let angle = PI + PI * (i as f32) / (arc_count as f32);
         pts.push(Vec2::new(angle.cos(), 0.34 + 1.12 * angle.sin()));
@@ -162,7 +193,7 @@ fn sample_dome() -> Vec<Vec2> {
     for i in 1..=base_steps {
         let u = (i as f32) / ((base_steps + 1) as f32);
         let x = 1.0 - 2.0 * u;
-        let y = 0.34 + 0.14 * (1.0 - (x * x).powi(3));
+        let y = 0.34 + 0.12 * (1.0 - (x * x).powi(3));
         pts.push(Vec2::new(x, y));
     }
     pts
@@ -171,17 +202,17 @@ fn sample_dome() -> Vec<Vec2> {
 fn sample_arch() -> Vec<Vec2> {
     let rx = 0.78;
     let mut pts = Vec::with_capacity(SAMPLES);
-    let arc_count = 24;
+    let arc_count = 28;
     for i in 0..=arc_count {
         let angle = PI + PI * (i as f32) / (arc_count as f32);
         pts.push(Vec2::new(rx * angle.cos(), -0.22 + rx * angle.sin()));
     }
-    let side = 7;
+    let side = 8;
     for i in 1..=side {
         let u = (i as f32) / (side as f32);
         pts.push(Vec2::new(rx, -0.22 + 1.18 * u));
     }
-    let bottom = 9;
+    let bottom = 11;
     for i in 1..bottom {
         let u = (i as f32) / (bottom as f32);
         pts.push(Vec2::new(rx * (1.0 - 2.0 * u), 0.96));
@@ -194,91 +225,133 @@ fn sample_arch() -> Vec<Vec2> {
 }
 
 fn sample_cloud() -> Vec<Vec2> {
-    let lobes = [
-        Vec2::new(-0.46, 0.10),
-        Vec2::new(-0.22, -0.24),
-        Vec2::new(0.18, -0.26),
-        Vec2::new(0.48, 0.08),
-        Vec2::new(0.0, 0.16),
+    let puffs = [
+        (Vec2::new(-0.48, 0.16), 0.44),
+        (Vec2::new(-0.18, -0.22), 0.52),
+        (Vec2::new(0.24, -0.16), 0.46),
+        (Vec2::new(0.50, 0.16), 0.42),
+        (Vec2::new(-0.20, 0.18), 0.41),
+        (Vec2::new(0.20, 0.18), 0.41),
     ];
-    let radii = [0.46, 0.44, 0.48, 0.46, 0.48];
+    let raw = sample_circle_union(&puffs, 0.055);
+    smooth_ring(raw, 1)
+}
+
+fn sample_teardrop() -> Vec<Vec2> {
+    let raw = sample_parametric(|t| {
+        let angle = t - FRAC_PI_2;
+        let half = (angle * 0.5).sin().abs();
+        let x = 0.88 * angle.sin() * (0.24 + 0.76 * half.powf(0.85));
+        let tip_lift = 0.12 * (1.0 - half).powi(2);
+        let y = -angle.cos() - tip_lift;
+        Vec2::new(x, y)
+    });
+    smooth_ring(raw, 1)
+}
+
+fn sample_leaf() -> Vec<Vec2> {
+    let rot = -0.55_f32;
+    let cr = rot.cos();
+    let sr = rot.sin();
+    let raw = sample_parametric(|t| {
+        let u = t.cos();
+        let v = t.sin();
+        let arch = (1.0 - v * v).max(0.0).powf(0.72);
+        let lx = 0.70 * u.signum() * arch;
+        let ly = 1.04 * v;
+        Vec2::new(lx * cr - ly * sr, lx * sr + ly * cr)
+    });
+    smooth_ring(raw, 2)
+}
+
+fn sample_sparkle() -> Vec<Vec2> {
+    sample_parametric(|t| {
+        let wave = 0.5 + 0.5 * (4.0 * t).cos();
+        let r = 0.64 + 0.36 * wave.powf(1.35);
+        Vec2::new(r * t.cos(), r * t.sin())
+    })
+}
+
+fn sample_clover() -> Vec<Vec2> {
+    let lobes = [
+        (Vec2::new(0.36, 0.36), 0.54),
+        (Vec2::new(-0.36, 0.36), 0.54),
+        (Vec2::new(-0.36, -0.36), 0.54),
+        (Vec2::new(0.36, -0.36), 0.54),
+    ];
+    let raw = sample_circle_union(&lobes, 0.07);
+    smooth_ring(raw, 1)
+}
+
+fn sample_flower() -> Vec<Vec2> {
+    let mut petals = [(Vec2::ZERO, 0.0_f32); 6];
+    for (i, slot) in petals.iter_mut().enumerate() {
+        let angle = TAU * (i as f32) / 6.0;
+        *slot = (Vec2::new(0.51 * angle.cos(), 0.51 * angle.sin()), 0.39);
+    }
+    let raw = sample_circle_union(&petals, 0.035);
+    smooth_ring(raw, 1)
+}
+
+fn sample_heart() -> Vec<Vec2> {
+    let raw = sample_parametric(|t| {
+        let s = t.sin();
+        let x = 16.0 * s * s * s;
+        let y = -(13.0 * t.cos()
+            - 4.2 * (2.0 * t).cos()
+            - 1.4 * (3.0 * t).cos()
+            - 0.4 * (4.0 * t).cos());
+        Vec2::new(x, y.min(14.8))
+    });
+    smooth_ring(raw, 2)
+}
+
+fn sample_star() -> Vec<Vec2> {
+    sample_parametric(|t| {
+        let r = 0.77 + 0.23 * (5.0 * (t + FRAC_PI_2)).cos();
+        Vec2::new(r * t.cos(), r * t.sin())
+    })
+}
+
+fn sample_circle_union(circles: &[(Vec2, f32)], blend: f32) -> Vec<Vec2> {
     sample_parametric(|t| {
         let dx = t.cos();
         let dy = t.sin();
         let mut best = 0.0_f32;
-        for (center, &rad) in lobes.iter().zip(radii.iter()) {
+        for &(center, rad) in circles {
             let proj = dx * center.x + dy * center.y;
             let disc = proj * proj - (center.x * center.x + center.y * center.y) + rad * rad;
             if disc > 0.0 {
-                best = best.max(proj + disc.sqrt());
+                best = smooth_max(best, proj + disc.sqrt(), blend);
             }
         }
         Vec2::new(dx * best, dy * best)
     })
 }
 
-fn sample_teardrop() -> Vec<Vec2> {
-    sample_parametric(|t| {
-        let angle = t - FRAC_PI_2;
-        let half = (angle * 0.5).sin();
-        let x = 0.92 * angle.sin() * (0.45 + 0.55 * half.abs());
-        let y = -angle.cos();
-        Vec2::new(x, y)
-    })
+fn smooth_max(a: f32, b: f32, k: f32) -> f32 {
+    if a == 0.0 {
+        return b;
+    }
+    let h = (k - (a - b).abs()).max(0.0) / k;
+    a.max(b) + h * h * k * 0.25
 }
 
-fn sample_leaf() -> Vec<Vec2> {
-    let rot = -0.45_f32;
-    let cr = rot.cos();
-    let sr = rot.sin();
-    sample_parametric(|t| {
-        let u = t.cos();
-        let v = t.sin();
-        let pinch = 1.0 - 0.52 * v.abs().powf(1.35);
-        let lx = 0.78 * u * pinch;
-        let ly = 1.08 * v;
-        Vec2::new(lx * cr - ly * sr, lx * sr + ly * cr)
-    })
-}
-
-fn sample_sparkle() -> Vec<Vec2> {
-    sample_parametric(|t| {
-        let r = 0.78 + 0.24 * (4.0 * t).cos();
-        Vec2::new(r * t.cos(), r * t.sin())
-    })
-}
-
-fn sample_clover() -> Vec<Vec2> {
-    sample_parametric(|t| {
-        let r = 0.84 + 0.18 * (4.0 * (t - FRAC_PI_4)).cos();
-        Vec2::new(r * t.cos(), r * t.sin())
-    })
-}
-
-fn sample_flower() -> Vec<Vec2> {
-    sample_parametric(|t| {
-        let r = 0.85 + 0.15 * (6.0 * t).cos();
-        Vec2::new(r * t.cos(), r * t.sin())
-    })
-}
-
-fn sample_heart() -> Vec<Vec2> {
-    sample_parametric(|t| {
-        let s = t.sin();
-        let x = 16.0 * s * s * s;
-        let y = -(13.0 * t.cos()
-            - 4.0 * (2.0 * t).cos()
-            - 1.5 * (3.0 * t).cos()
-            - 0.6 * (4.0 * t).cos());
-        Vec2::new(x, y)
-    })
-}
-
-fn sample_star() -> Vec<Vec2> {
-    sample_parametric(|t| {
-        let r = 0.80 + 0.22 * (5.0 * (t + FRAC_PI_2)).cos();
-        Vec2::new(r * t.cos(), r * t.sin())
-    })
+fn smooth_ring(mut pts: Vec<Vec2>, passes: usize) -> Vec<Vec2> {
+    let n = pts.len();
+    for _ in 0..passes {
+        let prev = pts.clone();
+        for i in 0..n {
+            let a = prev[(i + n - 1) % n];
+            let b = prev[i];
+            let c = prev[(i + 1) % n];
+            pts[i] = Vec2::new(
+                0.22 * a.x + 0.56 * b.x + 0.22 * c.x,
+                0.22 * a.y + 0.56 * b.y + 0.22 * c.y,
+            );
+        }
+    }
+    pts
 }
 
 fn regular_polygon(sides: usize, start_angle: f32) -> Vec<Vec2> {
@@ -288,6 +361,10 @@ fn regular_polygon(sides: usize, start_angle: f32) -> Vec<Vec2> {
             Vec2::new(a.cos(), a.sin())
         })
         .collect()
+}
+
+fn square_vertices() -> Vec<Vec2> {
+    regular_polygon(4, FRAC_PI_4)
 }
 
 fn gem_vertices() -> Vec<Vec2> {

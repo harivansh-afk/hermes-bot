@@ -1,7 +1,15 @@
 mod motion;
 mod pose;
 mod shape;
+mod spring;
 mod types;
 
-pub use pose::{pose, still};
-pub use types::{Color, Cubic, Eye, Identity, Outline, Pose, Shape, State, Vec2};
+pub use pose::{
+    AvatarRig, MAX_EYE_SHIFT_X, MAX_EYE_SHIFT_Y, MAX_PITCH_DEG, MAX_YAW_DEG, pose, pose_with_gaze,
+    pose_with_poke, still,
+};
+pub use spring::{CriticallyDampedSpring, GAZE_EASE_SECS, SPRING_OMEGA};
+pub use types::{
+    Color, ColorPalette, Cubic, Eye, EyeExpression, GRADIENT_ANGLE_DEG, Identity, Look, Outline,
+    Poke, Pose, Shape, State, Theme, Vec2,
+};
