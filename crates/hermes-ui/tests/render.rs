@@ -2765,6 +2765,22 @@ fn assert_top_fade_over_table(cx: &mut HeadlessAppContext) {
             "content alpha {alpha:.2} at y={dy}, expected {expected:.2}"
         );
     }
+    let pane_rgb = [16, 8, 0].map(|shift| ((palette.bg_pane >> shift) & 0xff) as i32);
+    let empty_x = f32::from(card.left()) - 24.0;
+    let top = f32::from(pane.top());
+    for scale in [SCALE_2X, 1.0] {
+        cx.simulate_window_scale_factor_change(handle, scale);
+        advance(cx, handle, 50);
+        let shot = Shot::take(cx, handle);
+        let x = (empty_x * scale) as usize;
+        for y in (top * scale) as usize..((top + 80.0) * scale) as usize {
+            assert_eq!(
+                shot.pixel(x, y),
+                pane_rgb,
+                "the fade over empty pane at {scale}x, row {y}"
+            );
+        }
+    }
 }
 
 fn assert_icons_centred(cx: &mut HeadlessAppContext) {
