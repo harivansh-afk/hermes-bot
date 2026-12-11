@@ -1,3 +1,5 @@
+use crate::ball::Ball;
+
 const FNV32_OFFSET_BASIS: u32 = 2_166_136_261;
 const FNV32_PRIME: u32 = 16_777_619;
 const FNV64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
@@ -801,6 +803,17 @@ pub struct Eye {
     pub lid: f32,
     pub expression: EyeExpression,
     pub tilt: f32,
+    pub ball: Ball,
+}
+
+impl Eye {
+    pub fn at(&self, local: Vec2) -> Vec2 {
+        self.ball.wrap(self.center, local.rotate(self.tilt))
+    }
+
+    pub fn squeeze(&self) -> f32 {
+        self.ball.squeeze(self.center)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
