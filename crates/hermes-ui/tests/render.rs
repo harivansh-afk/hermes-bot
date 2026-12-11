@@ -290,6 +290,7 @@ fn make_bot(
         look_shape: String::new(),
         look_color: String::new(),
         hidden: false,
+        bot_chat_id: Some(format!("sid-{profile}")),
     }
 }
 
@@ -1913,6 +1914,7 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
             look_shape: String::new(),
             look_color: String::new(),
             hidden: false,
+            bot_chat_id: None,
         },
         BotSummary {
             profile: "sec-bot".to_owned(),
@@ -1930,6 +1932,7 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
             look_shape: String::new(),
             look_color: String::new(),
             hidden: false,
+            bot_chat_id: None,
         },
         BotSummary {
             profile: "pin-bot".to_owned(),
@@ -1947,6 +1950,7 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
             look_shape: String::new(),
             look_color: String::new(),
             hidden: false,
+            bot_chat_id: None,
         },
     ];
     let streaming = streaming_overflow_session();
@@ -5386,6 +5390,7 @@ fn sample_sidebar_v2_bots() -> Vec<BotSummary> {
             look_shape: "heart".to_owned(),
             look_color: "cyan".to_owned(),
             hidden: false,
+            bot_chat_id: None,
         },
         BotSummary {
             profile: "dev".to_owned(),
@@ -5403,6 +5408,7 @@ fn sample_sidebar_v2_bots() -> Vec<BotSummary> {
             look_shape: "star".to_owned(),
             look_color: "violet".to_owned(),
             hidden: false,
+            bot_chat_id: None,
         },
         BotSummary {
             profile: "ghost".to_owned(),
@@ -5420,6 +5426,7 @@ fn sample_sidebar_v2_bots() -> Vec<BotSummary> {
             look_shape: "cloud".to_owned(),
             look_color: "blue".to_owned(),
             hidden: true,
+            bot_chat_id: None,
         },
     ]
 }
@@ -5840,11 +5847,21 @@ fn assert_row_hover_menus_and_jitter_clicks(cx: &mut HeadlessAppContext) {
                     "ctx-bot-unread",
                 ],
                 &["ctx-bot-rename"],
+                &["ctx-bot-copy-id"],
                 &["ctx-bot-hide", "ctx-bot-delete"],
             ],
         );
-        window.press("escape", cx);
+        assert_eq!(
+            window.find("ctx-bot-copy-id").label(),
+            Some("Copy conversation ID")
+        );
+        window.click("ctx-bot-copy-id", cx);
     });
+    assert_eq!(
+        cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text())),
+        Some("sid-ada".to_owned()),
+        "copy conversation id copies the bot chat session"
+    );
     save(cx, handle, &view, BotWindow::set_appearance, "ctx-row");
 
     let tile = cx
@@ -5866,6 +5883,7 @@ fn assert_row_hover_menus_and_jitter_clicks(cx: &mut HeadlessAppContext) {
             menu,
             &[
                 &["ctx-bot-new-chat", "ctx-bot-pin", "ctx-bot-unread"],
+                &["ctx-bot-copy-id"],
                 &["ctx-bot-hide"],
             ],
         );

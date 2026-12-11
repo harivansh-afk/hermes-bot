@@ -754,6 +754,7 @@ pub(crate) enum BotAction {
     Rename,
     Hide,
     Show,
+    CopyConversationId,
     Delete,
     MoveToSection(Option<String>),
     NewSection,
@@ -776,7 +777,7 @@ struct BotItem {
     shown: fn(&BotSummary) -> bool,
 }
 
-static BOT_ITEMS: [BotItem; 10] = [
+static BOT_ITEMS: [BotItem; 11] = [
     BotItem {
         section: 0,
         id: "ctx-bot-new-chat",
@@ -842,6 +843,15 @@ static BOT_ITEMS: [BotItem; 10] = [
     },
     BotItem {
         section: 2,
+        id: "ctx-bot-copy-id",
+        label: "Copy conversation ID",
+        icon: Icon::Copy,
+        danger: false,
+        kind: BotItemKind::Action(BotAction::CopyConversationId),
+        shown: |bot| bot.bot_chat_id.is_some(),
+    },
+    BotItem {
+        section: 3,
         id: "ctx-bot-hide",
         label: "Show in sidebar",
         icon: Icon::Eye,
@@ -850,7 +860,7 @@ static BOT_ITEMS: [BotItem; 10] = [
         shown: |bot| bot.hidden,
     },
     BotItem {
-        section: 2,
+        section: 3,
         id: "ctx-bot-hide",
         label: "Hide from sidebar",
         icon: Icon::EyeOff,
@@ -859,7 +869,7 @@ static BOT_ITEMS: [BotItem; 10] = [
         shown: |bot| !bot.hidden,
     },
     BotItem {
-        section: 2,
+        section: 3,
         id: "ctx-bot-delete",
         label: "Delete",
         icon: Icon::Trash,
@@ -875,7 +885,7 @@ pub(crate) fn build_bot_menu(
     pointer: Point<Pixels>,
     on_action: BotActionHandler,
 ) -> ContextMenuState {
-    let mut groups: [Vec<MenuEntry>; 3] = Default::default();
+    let mut groups: [Vec<MenuEntry>; 4] = Default::default();
     for item in BOT_ITEMS.iter().filter(|item| (item.shown)(bot)) {
         groups[item.section].push(bot_entry(item, bot, sections, &on_action));
     }

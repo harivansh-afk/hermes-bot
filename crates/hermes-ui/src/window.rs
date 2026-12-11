@@ -2057,6 +2057,11 @@ impl BotWindow {
             BotAction::Rename => {
                 entity.update(cx, |this, cx| this.rename_bot(bot, rail, window, cx))
             }
+            BotAction::CopyConversationId => {
+                if let Some(id) = &bot.bot_chat_id {
+                    cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+                }
+            }
             BotAction::Delete => entity.update(cx, |this, cx| this.confirm_delete_bot(bot, cx)),
         }
     }

@@ -55,6 +55,7 @@ pub struct BotSummary {
     pub look_shape: String,
     pub look_color: String,
     pub hidden: bool,
+    pub bot_chat_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

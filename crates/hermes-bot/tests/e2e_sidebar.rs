@@ -232,6 +232,19 @@ fn e2e_sidebar() {
         .update_window(handle, |_, window, _| find_bot_chat_id(window))
         .expect("window open")
         .expect("Bot Chat row");
+    right_click(&mut cx, handle, "roster-row-default");
+    wait_until(
+        &mut cx,
+        handle,
+        "Copy conversation ID in the bot menu",
+        |window| window.try_find("ctx-bot-copy-id").is_some(),
+    );
+    click(&mut cx, handle, "ctx-bot-copy-id");
+    assert_eq!(
+        cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text())),
+        Some(bot_chat_id.clone()),
+        "the bot menu copies the Bot Chat session id"
+    );
     right_click(
         &mut cx,
         handle,
