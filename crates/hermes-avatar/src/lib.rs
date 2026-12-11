@@ -10,6 +10,6 @@ pub use pose::{
 };
 pub use spring::{CriticallyDampedSpring, GAZE_EASE_SECS, SPRING_OMEGA};
 pub use types::{
-    Color, ColorPalette, Cubic, Eye, EyeExpression, GRADIENT_ANGLE_DEG, Identity, Look, Outline,
-    Poke, Pose, Shape, State, Theme, Vec2,
+    BLEED, Color, ColorPalette, Cubic, Eye, EyeExpression, GRADIENT_ANGLE_DEG, Identity, Look,
+    Outline, Poke, Pose, Shape, State, Theme, Vec2,
 };

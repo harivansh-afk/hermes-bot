@@ -24,7 +24,7 @@ pub struct Avatar {
 }
 
 impl Avatar {
-    pub const BLEED: f32 = 1.24;
+    pub const BLEED: f32 = hermes_avatar::BLEED;
     pub const MAX_FPS: u32 = 60;
     pub const MIN_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
@@ -73,7 +73,9 @@ impl RenderOnce for Avatar {
         let appearance = self
             .appearance
             .unwrap_or_else(|| Appearance::from(window.appearance()));
-        pose_canvas(self.pose, appearance).w(self.size).h(self.size)
+        pose_canvas(self.pose, appearance, |_, _| {})
+            .w(self.size)
+            .h(self.size)
     }
 }
 
@@ -119,7 +121,39 @@ impl Render for AnimatedAvatar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_ticker(cx);
         let pose = self.rig.borrow().pose();
-        pose_canvas(pose, self.appearance).w(self.size).h(self.size)
+        let rig = self.rig.clone();
+        let view = cx.entity().downgrade();
+        pose_canvas(pose, self.appearance, move |bounds, window| {
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    follow_pointer(&rig, &view, event.position, bounds, cx);
+                }
+            });
+        })
+        .w(self.size)
+        .h(self.size)
+    }
+}
+
+fn follow_pointer(
+    rig: &RefCell<AvatarRig>,
+    view: &WeakEntity<AnimatedAvatar>,
+    position: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    cx: &mut App,
+) {
+    let size = f32::from(bounds.size.width);
+    let offset = position - bounds.center();
+    let attending = {
+        let mut rig = rig.borrow_mut();
+        rig.set_pointer(Vec2::new(
+            f32::from(offset.x) / size,
+            f32::from(offset.y) / size,
+        ));
+        rig.attending()
+    };
+    if attending {
+        view.update(cx, |_, cx| cx.notify()).ok();
     }
 }
 
@@ -156,14 +190,19 @@ fn spawn_avatar_ticker(
     })
 }
 
-fn pose_canvas(pose: Pose, appearance: Appearance) -> Canvas<Option<Path>> {
+fn pose_canvas(
+    pose: Pose,
+    appearance: Appearance,
+    after_paint: impl FnOnce(Bounds<Pixels>, &mut Window) + 'static,
+) -> Canvas<Option<Path>> {
     let fill = rgb(rgb_hex(fill_rgb(pose.color, appearance)));
     canvas(
         move |bounds, _, _| build_avatar_path(&pose, bounds),
-        move |_, path, window, _| {
+        move |bounds, path, window, _| {
             if let Some(path) = path {
                 window.paint_path(path, fill);
             }
+            after_paint(bounds, window);
         },
     )
 }
@@ -548,6 +587,33 @@ mod tests {
             .collect()
     }
 
+    fn attended(id: Identity, pointer: Vec2) -> Pose {
+        let mut rig = AvatarRig::new(id);
+        rig.set_attending(true);
+        rig.set_pointer(pointer);
+        rig.advance(0.5);
+        rig.pose()
+    }
+
+    fn gaze_rows() -> Vec<Vec<Cell>> {
+        let columns = [-43.5 / 56.0, 0.0, 43.5 / 56.0];
+        let rows = [-32.0 / 56.0, 10.0 / 56.0, 52.0 / 56.0];
+        let mut sheet = Vec::new();
+        for (shape, color) in [(Shape::Blob, Color::Black), (Shape::Teardrop, Color::Blue)] {
+            for dy in rows {
+                let cells = [40.0, 56.0].into_iter().flat_map(|size| {
+                    columns.map(|dx| Cell {
+                        pose: attended(identity(shape, color), Vec2::new(dx, dy)),
+                        size,
+                        appearance: Appearance::Dark,
+                    })
+                });
+                sheet.push(cells.collect());
+            }
+        }
+        sheet
+    }
+
     fn sidebar_rows() -> Vec<Vec<Cell>> {
         let pinned = vec![Cell {
             pose: still(identity(Shape::Blob, Color::Black)),
@@ -559,17 +625,17 @@ mod tests {
             |rig| rig.set_state(State::Working),
             &[1.0],
         );
-        let mut rows = vec![pinned, strip(working, 36.0)];
+        let mut rows = vec![pinned, strip(working, 40.0)];
         for (shape, color) in [
             (Shape::Clover, Color::Magenta),
             (Shape::Square, Color::Violet),
             (Shape::Wedge, Color::Cyan),
             (Shape::Teardrop, Color::Red),
-            (Shape::Blob, Color::Blue),
+            (Shape::Teardrop, Color::Blue),
         ] {
             rows.push(vec![Cell {
                 pose: still(identity(shape, color)),
-                size: 36.0,
+                size: 40.0,
                 appearance: Appearance::Dark,
             }]);
         }
@@ -941,10 +1007,11 @@ mod tests {
         render_sheet(
             &mut cx,
             sidebar_rows(),
-            22.0,
+            14.0,
             SIDEBAR_BG,
             "sidebar-avatars.png",
         );
+        render_sheet(&mut cx, gaze_rows(), 16.0, SIDEBAR_BG, "avatar-gaze.png");
         render_sheet(
             &mut cx,
             motion_rows(),
@@ -1006,5 +1073,38 @@ mod tests {
             attending <= Avatar::MIN_FRAME_INTERVAL,
             "attending wakes the avatar, next frame in {attending:?}"
         );
+    }
+
+    #[core::prelude::v1::test]
+    fn attending_avatar_hands_its_rig_the_pointer_offset_in_box_units() {
+        let mut cx = headless_ctx();
+        let rig = Rc::new(RefCell::new(AvatarRig::new(identity(
+            Shape::Blob,
+            Color::Black,
+        ))));
+        rig.borrow_mut().set_attending(true);
+        let rig_for_view = rig.clone();
+        let (handle, _) = open_headless(&mut cx, 64.0, 64.0, move |_, cx| {
+            cx.new(|_| AnimatedAvatar::new(rig_for_view, px(64.0), Appearance::Dark))
+        });
+        let mut expected = rig.borrow().clone();
+        expected.set_pointer(Vec2::new(0.375, -0.25));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(56.0), px(16.0)),
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        let mut actual = rig.borrow().clone();
+        actual.advance(0.5);
+        expected.advance(0.5);
+        let eyes = |rig: &AvatarRig| rig.pose().eyes.map(|eye| eye.center);
+        assert_eq!(eyes(&actual), eyes(&expected));
     }
 }

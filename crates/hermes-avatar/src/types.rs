@@ -5,6 +5,7 @@ const FNV64_PRIME: u64 = 0x0000_0100_0000_01b3;
 const COLOR_MIX_SALT: u32 = 0x9e37_79b9;
 const MAIN_BOT_ID: &str = "default";
 
+pub const BLEED: f32 = 1.24;
 pub const GRADIENT_ANGLE_DEG: f32 = 135.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -5,7 +5,7 @@ use crate::motion::{
 };
 use crate::shape::{ShapeSpec, shape_spec};
 use crate::spring::{CriticallyDampedSpring, GazeTracker, normalize_pointer_offset};
-use crate::types::{Cubic, Eye, EyeExpression, Identity, Outline, Poke, Pose, State, Vec2};
+use crate::types::{BLEED, Cubic, Eye, EyeExpression, Identity, Outline, Poke, Pose, State, Vec2};
 
 pub const MAX_PITCH_DEG: f32 = 19.0;
 pub const MAX_YAW_DEG: f32 = 26.0;
@@ -17,14 +17,16 @@ const REST_YAW_DEG: f32 = 16.0;
 const REST_PITCH_DEG: f32 = 10.0;
 const FACING_EYE_RX: f32 = 1.16;
 const FACING_EYE_RY: f32 = 1.08;
-const ATTEND_EYE_RY: f32 = 1.2;
+const POINTER_GAZE_LIMIT: f32 = 0.115;
+const POINTER_GAZE_GAIN: f32 = 2.5;
+const POINTER_BODY_FOLLOW: f32 = 0.16;
 const EYE_RX: f32 = 0.0545;
 const EYE_RY: f32 = 0.134;
 const EYE_HALF_GAP: f32 = 0.135;
 const EYE_GAP_SPREAD: f32 = 0.18;
 const REST_SLANT: f32 = -0.16;
 const LOOK_LIMIT: f32 = 0.34;
-const ATTEND_GAZE_KEEP: f32 = 0.25;
+const ATTEND_TURN_KEEP: f32 = 0.25;
 const PERSPECTIVE_FOCAL: f32 = 3.15;
 const JACOBIAN_STEP: f32 = 1e-3;
 const SAD_TILT_RAD: f32 = 28.0 * PI / 180.0;
@@ -146,6 +148,7 @@ pub struct AvatarRig {
     clock: f32,
     state_clock: f32,
     attending: bool,
+    pointer: Vec2,
     gaze: GazeTracker,
     poke: Option<(Poke, f32)>,
     springs: BodySprings,
@@ -163,6 +166,7 @@ impl AvatarRig {
             clock: 0.0,
             state_clock: 0.0,
             attending: false,
+            pointer: Vec2::ZERO,
             gaze: GazeTracker::new(),
             poke: None,
             springs: BodySprings::from_frame(&initial),
@@ -201,6 +205,10 @@ impl AvatarRig {
 
     pub fn set_attending(&mut self, attending: bool) {
         self.attending = attending;
+    }
+
+    pub fn set_pointer(&mut self, offset: Vec2) {
+        self.pointer = offset;
     }
 
     pub fn set_gaze(&mut self, offset: Option<Vec2>) {
@@ -261,13 +269,18 @@ impl AvatarRig {
         if !self.attending {
             return frame;
         }
+        let eyes = pointer_gaze(self.pointer) * (1.0 / BLEED);
+        let size = shape_spec(self.identity.shape).size;
         MotionFrame {
             face: 1.0,
-            gaze_x: frame.gaze_x * ATTEND_GAZE_KEEP,
-            gaze_y: frame.gaze_y * ATTEND_GAZE_KEEP,
-            yaw_deg: frame.yaw_deg * ATTEND_GAZE_KEEP,
-            pitch_deg: frame.pitch_deg * ATTEND_GAZE_KEEP,
-            eye_ry_scale: frame.eye_ry_scale * ATTEND_EYE_RY,
+            tx: frame.tx + POINTER_BODY_FOLLOW * eyes.x,
+            ty: frame.ty + POINTER_BODY_FOLLOW * eyes.y,
+            gaze_x: eyes.x / size,
+            gaze_y: eyes.y / size,
+            yaw_deg: frame.yaw_deg * ATTEND_TURN_KEEP,
+            pitch_deg: frame.pitch_deg * ATTEND_TURN_KEEP,
+            eye_rx_scale: frame.eye_rx_scale * FACING_EYE_RX,
+            eye_ry_scale: frame.eye_ry_scale * FACING_EYE_RY,
             ..frame
         }
     }
@@ -285,6 +298,13 @@ impl AvatarRig {
         }
         self.swap = (elapsed < SWAP_SECS).then_some(elapsed);
     }
+}
+
+fn pointer_gaze(pointer: Vec2) -> Vec2 {
+    Vec2::new(
+        POINTER_GAZE_LIMIT * (POINTER_GAZE_GAIN * pointer.x).tanh(),
+        POINTER_GAZE_LIMIT * (POINTER_GAZE_GAIN * pointer.y).tanh(),
+    )
 }
 
 fn bell(x: f32) -> f32 {
@@ -698,12 +718,8 @@ mod tests {
         }
     }
 
-    fn eye_height(eye: &Eye) -> f32 {
-        (eye.ry - eye.rx) * eye.tilt.cos().abs() + eye.rx
-    }
-
     #[test]
-    fn attending_turns_upright_within_150_ms_with_centred_taller_eyes() {
+    fn attending_turns_upright_within_150_ms_with_centred_larger_eyes() {
         let id = Identity {
             shape: Shape::Clover,
             color: Color::Magenta,
@@ -735,10 +751,10 @@ mod tests {
             "eyes centred: {:?}",
             look.offset
         );
-        let grown = eye_height(&attended.eyes[0]) / eye_height(&rest.eyes[0]);
+        let grown = look.eye_frac / face(&rest).eye_frac;
         assert!(
-            (1.2..=1.45).contains(&grown),
-            "attending eyes grow {grown} times taller"
+            (1.15..=1.4).contains(&grown),
+            "attending eyes grow {grown} times in area"
         );
         rig.set_attending(false);
         for _ in 0..36 {
@@ -1118,6 +1134,98 @@ mod tests {
         assert!(
             high - low >= 20.0,
             "working rock spans {low}..{high} degrees"
+        );
+    }
+
+    fn eye_shift(rig: &AvatarRig) -> Vec2 {
+        let pose = rig.pose();
+        let (_, body) = area_and_centroid(&sample_outline_polygon(&pose.body, 8));
+        ((pose.eyes[0].center + pose.eyes[1].center) * 0.5 - body) * BLEED
+    }
+
+    #[test]
+    fn pointer_gaze_is_centred_symmetric_and_saturates() {
+        assert_eq!(pointer_gaze(Vec2::ZERO), Vec2::ZERO);
+        let mut prev = 0.0;
+        for step in 1..=40 {
+            let d = step as f32 * 0.05;
+            let gaze = pointer_gaze(Vec2::new(d, -d));
+            assert_eq!(pointer_gaze(Vec2::new(-d, d)), gaze * -1.0);
+            assert!(gaze.x > prev && gaze.x <= POINTER_GAZE_LIMIT);
+            assert_eq!(gaze.y, -gaze.x);
+            prev = gaze.x;
+        }
+        assert!(prev > 0.99 * POINTER_GAZE_LIMIT, "saturates at {prev}");
+    }
+
+    #[test]
+    fn attending_eyes_follow_the_pointer_like_the_reference() {
+        let id = Identity {
+            shape: Shape::Blob,
+            color: Color::Black,
+            seed: 9,
+        };
+        let mut rig = AvatarRig::new(id);
+        rig.set_attending(true);
+        rig.advance(0.5);
+        let centre = eye_shift(&rig);
+        let samples = [
+            (Vec2::new(-43.5, 0.0), -6.4),
+            (Vec2::new(-21.5, 0.0), -4.5),
+            (Vec2::new(21.5, 0.0), 5.7),
+            (Vec2::new(43.5, 0.0), 6.5),
+            (Vec2::new(0.0, -32.0), -6.3),
+            (Vec2::new(0.0, -11.0), -2.5),
+            (Vec2::new(0.0, 10.0), 2.3),
+            (Vec2::new(0.0, 31.0), 6.3),
+        ];
+        for (pointer_px, eye_px) in samples {
+            rig.set_pointer(pointer_px * (1.0 / 56.0));
+            let before = eye_shift(&rig) - centre;
+            rig.advance(1.0 / 60.0);
+            let first = eye_shift(&rig) - centre;
+            rig.advance(0.5);
+            let pose = rig.pose();
+            let shift = (eye_shift(&rig) - centre) * 56.0;
+            let along = if pointer_px.x == 0.0 {
+                shift.y
+            } else {
+                shift.x
+            };
+            let across = if pointer_px.x == 0.0 {
+                shift.x
+            } else {
+                shift.y
+            };
+            assert!(
+                (along - eye_px).abs() <= 1.2,
+                "{pointer_px:?}: eyes moved {along} px, Grok {eye_px}"
+            );
+            assert!(
+                across.abs() <= 0.3,
+                "{pointer_px:?}: eyes drifted {across} px across"
+            );
+            assert!(
+                (first - before).length() * 56.0 < 0.5 * eye_px.abs(),
+                "{pointer_px:?} snapped"
+            );
+            assert!(
+                pose.eyes.iter().all(|eye| eye.tilt.abs() < 0.02),
+                "eyes stay vertical"
+            );
+            rig.set_pointer(Vec2::ZERO);
+            rig.advance(0.5);
+        }
+        rig.set_pointer(Vec2::new(0.9, 0.0));
+        rig.advance(0.5);
+        let (_, body) = area_and_centroid(&sample_outline_polygon(&rig.pose().body, 8));
+        rig.set_pointer(Vec2::ZERO);
+        rig.advance(0.5);
+        let (_, still_body) = area_and_centroid(&sample_outline_polygon(&rig.pose().body, 8));
+        let follow = (body.x - still_body.x) * BLEED * 56.0;
+        assert!(
+            (0.5..=1.6).contains(&follow),
+            "body follows the pointer by {follow} px"
         );
     }
 }
