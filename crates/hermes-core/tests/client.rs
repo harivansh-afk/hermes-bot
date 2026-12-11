@@ -178,6 +178,44 @@ fn list_bots(client: &mut Client, recording: &Recording) -> Vec<Effect> {
     ok(client, &listing, recording.profiles())
 }
 
+#[test]
+fn a_stop_lost_with_the_socket_is_sent_again_while_the_turn_still_runs() {
+    for finished_offline in [false, true] {
+        let recording = Recording::new(TEXT);
+        let events = recording.events();
+        let mut client = open_chat(&recording);
+        let mut fed = 0;
+        while client.bots()[0].activity == Activity::Idle {
+            feed(&mut client, &events[fed..=fed]);
+            fed += 1;
+        }
+        let stop = one(client.step(Input::Interrupt, NOW));
+        assert_eq!(stop.call.method(), "session.interrupt");
+        assert!(closed(&mut client, &stop).is_empty());
+        assert!(client.step(Input::Conn(ConnState::Backoff), NOW).is_empty());
+
+        let total = events.len() as u64;
+        let resume = one(list_bots(&mut client, &recording));
+        let after = if finished_offline {
+            let since = one(ok(
+                &mut client,
+                &resume,
+                Reply::SessionResume(recording.snapshot(total)),
+            ));
+            ok(&mut client, &since, replay(&events[fed..], total))
+        } else {
+            let mut snapshot = recording.snapshot(fed as u64);
+            snapshot.running = true;
+            ok(&mut client, &resume, Reply::SessionResume(snapshot))
+        };
+        let resent = after
+            .iter()
+            .filter(|effect| effect.call.method() == "session.interrupt")
+            .count();
+        assert_eq!(resent, usize::from(!finished_offline), "{after:?}");
+    }
+}
+
 fn open_chat(recording: &Recording) -> Client {
     let mut client = Client::new(SEED);
     assert!(list_bots(&mut client, recording).is_empty());
@@ -227,12 +265,16 @@ fn a_prompt_shows_once_from_typing_to_the_finished_turn() {
         );
         for envelope in recording.events() {
             client.step(Input::Event(Box::new(envelope)), NOW);
-            let users = client
-                .rows()
+            let rows = client.rows();
+            let users: Vec<&Row> = rows
                 .iter()
                 .filter(|row| matches!(&row.body, RowBody::User { text, .. } if *text == recording.prompt()))
-                .count();
-            assert_eq!(users, 1);
+                .collect();
+            assert_eq!(users.len(), 1);
+            assert!(
+                users[0].at_unix.is_some(),
+                "the prompt lost its time while queued"
+            );
         }
         assert_eq!(
             bodies(&client.rows()),

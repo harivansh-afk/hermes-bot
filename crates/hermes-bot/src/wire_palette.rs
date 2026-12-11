@@ -88,6 +88,7 @@ pub(crate) fn saved_to_user_prefs(saved: SavedPrefs) -> UserPrefs {
         notifications: saved.notifications,
         notification_sound: saved.notification_sound,
         zoom: saved.zoom,
+        dock_icon: saved.dock_icon,
     }
 }
 
@@ -107,6 +108,7 @@ pub(crate) fn merge_saved_prefs(window: WindowPrefs, user: UserPrefs) -> SavedPr
         notifications: user.notifications,
         notification_sound: user.notification_sound,
         zoom: user.zoom,
+        dock_icon: user.dock_icon,
     }
 }
 
@@ -124,6 +126,8 @@ pub(crate) fn wire_view(
 ) {
     let saved = Rc::new(Cell::new(spec.initial));
     view.set_user_prefs(saved_to_user_prefs(spec.initial), window, cx);
+    #[cfg(target_os = "macos")]
+    crate::dock::show(|px| spec.initial.dock_icon.svg(px));
 
     let win_saved = saved.clone();
     let win_emit = spec.on_save_prefs.clone();
@@ -135,6 +139,10 @@ pub(crate) fn wire_view(
 
     let user_emit = spec.on_save_prefs;
     view.set_on_user_prefs_change(Rc::new(move |user_prefs, _, _| {
+        #[cfg(target_os = "macos")]
+        if user_prefs.dock_icon != saved.get().dock_icon {
+            crate::dock::show(|px| user_prefs.dock_icon.svg(px));
+        }
         let merged = merge_saved_prefs(saved_to_window_prefs(saved.get()), user_prefs);
         saved.set(merged);
         user_emit(merged);

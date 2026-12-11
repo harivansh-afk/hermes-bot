@@ -31,7 +31,7 @@ fn main() {
     let opening = cx.update(|cx| {
         let ep = endpoint.clone();
         hermes_bot::open(
-            endpoint,
+            endpoint.clone(),
             setup(&cache_dir, 7, move || Some(ep.clone()), &forgotten),
             cx,
         )
@@ -44,11 +44,13 @@ fn main() {
 
     send(&mut cx, handle, "run tool and reply with code");
 
+    let mut frames = Vec::new();
     wait_until(
         &mut cx,
         handle,
         "the live activity row with a step",
         |window| {
+            frames.push(frame(window));
             window.try_find("transcript-working").is_some()
                 && window
                     .try_find("transcript-working")
@@ -79,8 +81,10 @@ fn main() {
     .expect("window is open");
 
     wait_until(&mut cx, handle, "the fenced code reply", |window| {
+        frames.push(frame(window));
         window.try_find("block-code").is_some() && window.try_find("transcript-working").is_none()
     });
+    assert_turn_in_place(&frames);
 
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(counts(window), (1, 1));
@@ -114,6 +118,41 @@ fn main() {
     page_keys(&mut cx, handle);
 
     screenshot(&mut cx, handle, "e2e-chrome.png");
+
+    let fresh_cache = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e-chrome-fresh-cache");
+    let _ = std::fs::remove_dir_all(&fresh_cache);
+    let opening = cx.update(|cx| {
+        let ep = endpoint.clone();
+        hermes_bot::open(
+            endpoint.clone(),
+            setup(&fresh_cache, 8, move || Some(ep.clone()), &forgotten),
+            cx,
+        )
+    });
+    let fresh = opened(&mut cx, opening);
+    let mut landed = None;
+    wait_until(
+        &mut cx,
+        fresh,
+        "the history of a chat opened cold",
+        |window| {
+            assert!(
+                window.try_find("chat-empty").is_none(),
+                "a chat with history never shows the empty state"
+            );
+            landed = long_reply_top(window);
+            landed.is_some()
+        },
+    );
+    for _ in 0..20 {
+        cx.update_window(fresh, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(long_reply_top(window), landed, "history appears in place");
+        })
+        .expect("window is open");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cx.advance_clock(std::time::Duration::from_millis(20));
+    }
     println!("E2E CHROME PASSED");
 }
 
@@ -216,4 +255,45 @@ fn page_keys(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
     assert_eq!(top, grown, "page up stays in a multi-line composer");
     let (top, _) = press(cx, handle, "home");
     assert_eq!(top, grown, "home stays in a multi-line composer");
+}
+
+type Frame = (Option<Pixels>, Option<Pixels>, Option<Pixels>);
+
+fn frame(window: &Window) -> Frame {
+    let top = |id: &'static str| {
+        window
+            .find_all(id)
+            .into_iter()
+            .last()
+            .map(|el| el.bounds().top())
+    };
+    (
+        top("transcript-user"),
+        top("transcript-working"),
+        top("transcript-assistant"),
+    )
+}
+
+fn assert_turn_in_place(frames: &[Frame]) {
+    for pair in frames.windows(2) {
+        if let (Some(before), Some(after)) = (pair[0].0, pair[1].0) {
+            assert!(after <= before, "the sent message moved down: {pair:?}");
+        }
+    }
+    let first_reply = frames
+        .iter()
+        .position(|frame| frame.2.is_some())
+        .expect("the reply appeared");
+    let working = frames[..first_reply]
+        .iter()
+        .rev()
+        .find_map(|frame| frame.1)
+        .expect("the working row came before the reply");
+    for frame in &frames[first_reply..] {
+        assert_eq!(
+            frame.2,
+            Some(working),
+            "the reply takes the working row's place and stays there"
+        );
+    }
 }

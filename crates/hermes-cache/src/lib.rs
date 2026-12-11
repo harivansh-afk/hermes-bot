@@ -3,6 +3,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use hermes_avatar::{DockBody, DockColor, DockEdge, DockIcon};
 use hermes_core::{Row, SavedRoster};
 use serde_json::{Value, json};
 
@@ -50,6 +51,7 @@ pub struct SavedPrefs {
     pub notifications: bool,
     pub notification_sound: bool,
     pub zoom: f32,
+    pub dock_icon: DockIcon,
 }
 
 impl Default for SavedPrefs {
@@ -65,6 +67,7 @@ impl Default for SavedPrefs {
             notifications: true,
             notification_sound: true,
             zoom: 1.0,
+            dock_icon: DockIcon::default(),
         }
     }
 }
@@ -144,6 +147,9 @@ impl Cache {
                 .get("zoom")
                 .and_then(Value::as_f64)
                 .map_or(defaults.zoom, |zoom| zoom as f32),
+            dock_icon: value
+                .get("dock_icon")
+                .map_or(defaults.dock_icon, dock_icon_from),
         })
     }
 
@@ -168,6 +174,7 @@ impl Cache {
             "notifications": prefs.notifications,
             "notification_sound": prefs.notification_sound,
             "zoom": prefs.zoom,
+            "dock_icon": dock_icon_json(prefs.dock_icon),
         });
         if !existing_drafts.is_empty()
             && let Some(obj) = payload.as_object_mut()
@@ -227,5 +234,46 @@ impl Cache {
         fs::write(&temporary, bytes)?;
         fs::rename(&temporary, path)?;
         Ok(())
+    }
+}
+
+fn dock_icon_json(icon: DockIcon) -> Value {
+    let color = match icon.color {
+        DockColor::Black => "black",
+        DockColor::Blue => "blue",
+        DockColor::White => "white",
+    };
+    let body = match icon.body {
+        DockBody::Halftone => "halftone",
+        DockBody::Solid => "solid",
+    };
+    let (edge, border) = match icon.edge {
+        DockEdge::Plain => ("plain", false),
+        DockEdge::Perforated { border } => ("perforated", border),
+    };
+    json!({ "color": color, "body": body, "edge": edge, "border": border })
+}
+
+fn dock_icon_from(value: &Value) -> DockIcon {
+    let field = |key: &str| value.get(key).and_then(Value::as_str);
+    DockIcon {
+        color: match field("color") {
+            Some("blue") => DockColor::Blue,
+            Some("white") => DockColor::White,
+            _ => DockColor::Black,
+        },
+        body: match field("body") {
+            Some("solid") => DockBody::Solid,
+            _ => DockBody::Halftone,
+        },
+        edge: match field("edge") {
+            Some("perforated") => DockEdge::Perforated {
+                border: value
+                    .get("border")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            },
+            _ => DockEdge::Plain,
+        },
     }
 }

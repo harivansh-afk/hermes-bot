@@ -52,6 +52,7 @@ pub struct Session {
     admitted: Vec<PendingPrompt>,
     inputs: BTreeSet<String>,
     submitted_attachments: BTreeMap<String, Vec<Attachment>>,
+    submitted_at: BTreeMap<String, i64>,
     server_row_ids: BTreeMap<u64, RowId>,
     row_to_server_id: BTreeMap<RowId, u64>,
     activity_shown: Option<ActivityLine>,
@@ -150,7 +151,17 @@ impl Session {
         &self.pending
     }
 
-    pub fn register_attachments(&mut self, submission_id: String, attachments: Vec<Attachment>) {
+    pub fn submitted_at(&self, submission_id: &str) -> Option<i64> {
+        self.submitted_at.get(submission_id).copied()
+    }
+
+    pub fn register_submission(
+        &mut self,
+        submission_id: String,
+        attachments: Vec<Attachment>,
+        at_unix: i64,
+    ) {
+        self.submitted_at.insert(submission_id.clone(), at_unix);
         if !attachments.is_empty() {
             self.submitted_attachments
                 .insert(submission_id, attachments);

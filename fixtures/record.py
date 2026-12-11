@@ -8,6 +8,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import psutil
 import websockets
 from tests.fakes.fake_llm_provider import (
     MODEL_ID,
@@ -1240,20 +1241,40 @@ async def record(port, out, scenario, restart_fn=None):
     return recorder
 
 
-def spawn_hermes_process(home, hermes_home, managed):
-    env = os.environ | {
+def hermes_env(home, hermes_home, managed):
+    return os.environ | {
         "HOME": home,
         "HERMES_HOME": str(hermes_home),
         "HERMES_MANAGED_DIR": str(managed),
         "HERMES_DASHBOARD_SESSION_TOKEN": TOKEN,
     }
+
+
+def spawn_hermes_process(home, hermes_home, managed):
     return subprocess.Popen(
         [os.environ["HERMES_BIN"], "serve", "--host", "127.0.0.1", "--port", "0"],
-        env=env,
+        env=hermes_env(home, hermes_home, managed),
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
     )
+
+
+def stop_hermes(server, home, hermes_home, managed):
+    server.terminate()
+    server.wait()
+    subprocess.run(
+        [os.environ["HERMES_BIN"], "gateway", "stop", "--yes"],
+        env=hermes_env(home, hermes_home, managed),
+        stdout=subprocess.DEVNULL,
+    )
+    left = [
+        process.pid
+        for process in psutil.process_iter(["environ"])
+        if (process.info["environ"] or {}).get("HERMES_HOME") == str(hermes_home)
+    ]
+    if left:
+        raise SystemExit(f"processes {left} still use {hermes_home} after shutdown")
 
 
 def prepare_hermes_home(home, provider, extra_config, extra_files=None):
@@ -1272,14 +1293,10 @@ def prepare_hermes_home(home, provider, extra_config, extra_files=None):
     return hermes_home, managed
 
 
-def start_isolated_hermes(home, provider, extra_config, extra_files=None):
-    hermes_home, managed = prepare_hermes_home(home, provider, extra_config, extra_files)
-    return spawn_hermes_process(home, hermes_home, managed)
-
-
 def serve_scenario(scenario):
     with tempfile.TemporaryDirectory() as home, FakeLLMServer(scenario.provider) as provider:
-        server = start_isolated_hermes(home, provider, scenario.extra_config, scenario.extra_files)
+        hermes_home, managed = prepare_hermes_home(home, provider, scenario.extra_config, scenario.extra_files)
+        server = spawn_hermes_process(home, hermes_home, managed)
         try:
             port = ready_port(server)
             if scenario.seed_on_serve:
@@ -1291,8 +1308,7 @@ def serve_scenario(scenario):
             )
             sys.stdin.read()
         finally:
-            server.terminate()
-            server.wait()
+            stop_hermes(server, home, hermes_home, managed)
 
 
 def main():
@@ -1317,8 +1333,7 @@ def main():
             if name == "reconnect":
                 print(f"reconnect pre_resume_events={recorder.pre_resume_events}")
         finally:
-            state["server"].terminate()
-            state["server"].wait()
+            stop_hermes(state["server"], home, hermes_home, managed)
 
 
 main()

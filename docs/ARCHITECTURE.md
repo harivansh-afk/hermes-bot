@@ -8,7 +8,7 @@
 - The WebSocket pump: `crates/hermes-net`.
 - The cache directory: `crates/hermes-cache`.
 - Views, `tokens.rs` and the avatar painter: `crates/hermes-ui`.
-- The `.app`, Keychain and wiring: `crates/hermes-bot`. The wiring is `src/app.rs`, the menu bar is `src/menu.rs`, and the Keychain calls are in `src/main.rs`.
+- The `.app`, Keychain and wiring: `crates/hermes-bot`. The wiring is `src/app.rs`, the menu bar is `src/menu.rs`, the Dock tile is `src/dock.rs`, and the Keychain calls are in `src/main.rs`.
 - The isolated Hermes launcher and the shared test harness: `fixtures/record.py` and `fixtures/harness.rs`.
 - What each crate may depend on: `ci/boundaries.json`.
 

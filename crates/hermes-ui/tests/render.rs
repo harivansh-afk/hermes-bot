@@ -10,7 +10,10 @@ use gpui_kit::{
     test::{TestQueryExt as _, TestWindowExt as _},
     *,
 };
-use hermes_avatar::{Color, Extras, Identity, Look, Shape, State, pose, still};
+use hermes_avatar::{
+    Color, DockBody, DockColor, DockEdge, DockIcon, Extras, Identity, Look, Shape, State, pose,
+    still,
+};
 use hermes_core::{
     Activity, ActivityLine, Attachment, Attention, BotSummary, ChatSummary, Creation, Link,
     McpServer, McpStatus, ModelChoice, ReactionTarget, Routine, RoutineState, Row, Session,
@@ -4165,7 +4168,11 @@ fn assert_working_row_geometry(window: &Window, row: Bounds<Pixels>) {
     assert_eq!(avatar.left() - composer.left(), px(6.0));
     assert_eq!(avatar.center().y, row.center().y);
     assert_eq!(label.left() - composer.left(), px(44.0));
-    assert_eq!(row.top() - user.bottom(), px(4.0));
+    assert_eq!(
+        row.top() - user.bottom(),
+        px(16.0),
+        "the working row sits where the reply will land"
+    );
     assert_eq!(
         window.find("transcript-working-elapsed").label(),
         Some("\u{a0}·\u{a0}1m")
@@ -7066,6 +7073,7 @@ const SECTIONS: &[runner::Section] = &[
     ("assert_callout_card", "markdown", assert_callout_card),
     ("assert_many_columns_scroll", "markdown", assert_many_columns_scroll),
     ("assert_top_fade_over_table", "markdown", assert_top_fade_over_table),
+    ("assert_chat_pane_at_every_zoom_and_width", "chat", assert_chat_pane_at_every_zoom_and_width),
     ("assert_bubbles_and_banners_fit_at_all_widths", "chat", assert_bubbles_and_banners_fit_at_all_widths),
     ("assert_connect_view", "chrome", assert_connect_view),
     ("assert_dialog_details_and_pages", "chrome", assert_dialog_details_and_pages),
@@ -7080,6 +7088,7 @@ const SECTIONS: &[runner::Section] = &[
     ("assert_command_palette", "palette", assert_command_palette),
     ("assert_shortcuts_sheet_and_bindings", "chrome", assert_shortcuts_sheet_and_bindings),
     ("assert_settings_modal_tabs_and_theme", "settings", assert_settings_modal_tabs_and_theme),
+    ("assert_settings_dock_icon", "settings", assert_settings_dock_icon),
     ("assert_banner_retry_and_edit_actions", "chat", assert_banner_retry_and_edit_actions),
     ("assert_cards_approval_and_clarify", "cards", assert_cards_approval_and_clarify),
     ("assert_cards_batch_and_form", "cards", assert_cards_batch_and_form),
@@ -8933,6 +8942,176 @@ fn assert_menu_corner_and_second_pointer(
     });
 }
 
+fn dock_preview(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) -> (Vec<u8>, [u8; 4]) {
+    for _ in 0..2 {
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+    let bounds = cx
+        .update_window(handle, |_, window, _| {
+            window.find("settings-dock-preview").bounds()
+        })
+        .unwrap();
+    let inset = px(tokens::SETTINGS_ROW_PAD_X);
+    let top_centre = point(
+        bounds.left() + inset + px(32.0),
+        bounds.top() + inset + px(2.5),
+    );
+    let ground = sample_pixel(cx, handle, top_centre);
+    let shot = cx.capture_screenshot(handle).unwrap();
+    let left = (f32::from(bounds.left()) * SCALE_2X) as u32;
+    let top = (f32::from(bounds.top()) * SCALE_2X) as u32;
+    let width = (f32::from(bounds.size.width) * SCALE_2X) as u32;
+    let height = (f32::from(bounds.size.height) * SCALE_2X) as u32;
+    let mut pixels = Vec::new();
+    for y in top..top + height {
+        for x in left..left + width {
+            pixels.extend(shot.get_pixel(x, y).0);
+        }
+    }
+    (pixels, ground)
+}
+
+fn assert_settings_dock_icon(cx: &mut HeadlessAppContext) {
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        |window, cx| {
+            cx.new(|cx| {
+                BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows: Vec::new(),
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
+    drive(cx, handle, |window, cx| window.press("cmd-,", cx));
+    advance(cx, handle, 220);
+    drive(cx, handle, |window, cx| {
+        window.scroll(
+            "settings-content",
+            ScrollDelta::Pixels(point(px(0.0), px(-1000.0))),
+            cx,
+        );
+    });
+    drive(cx, handle, |window, _| {
+        let card = window.find("settings-card").bounds();
+        let preview = window.find("settings-dock-preview").bounds();
+        assert!(
+            card.contains(&preview.origin),
+            "the preview scrolls into view"
+        );
+        assert!(
+            window.try_find("settings-dock-border").is_none(),
+            "a plain edge has no paper border row"
+        );
+        assert_eq!(
+            window.find("settings-dock-edge").bounds().size.height,
+            px(32.0)
+        );
+    });
+    let (mut shown, ground) = dock_preview(cx, handle);
+    assert_rgb_close(ground, hex_rgb(0x0b0b0b), "the default dock icon is black");
+
+    let blue_ground = hex_rgb(0x0000f2);
+    let picks = [
+        (
+            "settings-dock-color",
+            "settings-dock-color-blue",
+            DockIcon {
+                color: DockColor::Blue,
+                ..DockIcon::default()
+            },
+            blue_ground,
+        ),
+        (
+            "settings-dock-body",
+            "settings-dock-body-solid",
+            DockIcon {
+                color: DockColor::Blue,
+                body: DockBody::Solid,
+                edge: DockEdge::Plain,
+            },
+            blue_ground,
+        ),
+        (
+            "settings-dock-edge",
+            "settings-dock-edge-perforated",
+            DockIcon {
+                color: DockColor::Blue,
+                body: DockBody::Solid,
+                edge: DockEdge::Perforated { border: false },
+            },
+            blue_ground,
+        ),
+    ];
+    for (dropdown, choice, expected, top) in picks {
+        drive(cx, handle, |window, cx| window.click(dropdown, cx));
+        drive(cx, handle, |window, cx| window.click(choice, cx));
+        assert_eq!(
+            cx.update(|cx| view.read(cx).user_prefs().dock_icon),
+            expected
+        );
+        let (next, ground) = dock_preview(cx, handle);
+        assert_ne!(next, shown, "{choice} changes the preview");
+        assert_rgb_close(ground, top, choice);
+        shown = next;
+    }
+
+    drive(cx, handle, |window, cx| {
+        assert!(
+            window.try_find("settings-dock-border").is_some(),
+            "a perforated edge shows the paper border row"
+        );
+        window.click("settings-dock-border", cx);
+    });
+    assert_eq!(
+        cx.update(|cx| view.read(cx).user_prefs().dock_icon.edge),
+        DockEdge::Perforated { border: true }
+    );
+    let (next, ground) = dock_preview(cx, handle);
+    assert_ne!(next, shown, "the paper border changes the preview");
+    assert_rgb_close(ground, hex_rgb(0xf2f2f2), "the paper border is the ink");
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "settings-dock-icon",
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.click("settings-dock-edge", cx)
+    });
+    drive(cx, handle, |window, cx| {
+        window.click("settings-dock-edge-plain", cx)
+    });
+    drive(cx, handle, |window, _| {
+        assert!(
+            window.try_find("settings-dock-border").is_none(),
+            "going back to a plain edge removes the paper border row"
+        );
+    });
+    assert_eq!(
+        cx.update(|cx| view.read(cx).user_prefs().dock_icon.edge),
+        DockEdge::Plain
+    );
+}
+
 fn assert_settings_radii(
     cx: &mut HeadlessAppContext,
     handle: AnyWindowHandle,
@@ -8967,4 +9146,206 @@ fn assert_settings_radii(
     drive(cx, handle, |_, cx| {
         view.update(cx, |this, cx| this.set_appearance(Appearance::Light, cx));
     });
+}
+
+const LONG_CODE_REPLY: &str = "One long line.\n\n```rust\nlet sentence = \"this single line of code runs far past the right edge of the bubble so the block has to scroll it sideways instead of wrapping or widening the bubble\";\n```";
+
+fn assert_chat_pane_at_every_zoom_and_width(cx: &mut HeadlessAppContext) {
+    for width in [800.0, 1040.0, 1400.0] {
+        for zoom in [1.0, 1.2, 1.5] {
+            assert_chat_pane_holds(cx, width, zoom);
+        }
+    }
+    tokens::set_zoom(1.0);
+}
+
+fn assert_chat_pane_holds(cx: &mut HeadlessAppContext, width: f32, zoom: f32) {
+    let mut rows: Vec<serde_json::Value> = (0..16)
+        .map(|i| {
+            serde_json::json!({"id": i + 1, "body": {"Assistant": {
+                "turn_id": format!("f-{i}"), "segment": 0,
+                "text": "Filler reply that gives the transcript something to scroll.", "streaming": false
+            }}})
+        })
+        .collect();
+    rows.push(serde_json::json!({"id": 20, "body": {"User": {"submission_id": "s-z", "text": "Show me both"}}}));
+    for (id, text) in [(21, TWELVE_COLUMNS), (22, LONG_CODE_REPLY)] {
+        rows.push(serde_json::json!({"id": id, "body": {"Assistant": {
+            "turn_id": "t-z", "segment": id, "text": text, "streaming": false
+        }}}));
+    }
+    let rows: Vec<Row> = serde_json::from_value(serde_json::Value::Array(rows)).unwrap();
+    let (handle, view) = open_window_sync(cx, width, tokens::WINDOW_HEIGHT, move |window, cx| {
+        cx.new(|cx| {
+            BotWindow::new(
+                WindowState {
+                    bots: five_bots(),
+                    selected: Some("kenny".to_owned()),
+                    rows,
+                    link: Link::Online,
+                    server: "hermes.example.com".to_owned(),
+                    now_unix: NOW_UNIX,
+                    utc_offset: 0,
+                    avatar_t: SAMPLE_T,
+                    prefs: WindowPrefs::default(),
+                },
+                |_, _, _| {},
+                window,
+                cx,
+            )
+        })
+    });
+    drive(cx, handle, |window, cx| {
+        view.update(cx, |this, cx| {
+            let prefs = UserPrefs {
+                zoom,
+                ..this.user_prefs()
+            };
+            this.set_user_prefs(prefs, window, cx);
+        });
+    });
+    advance(cx, handle, 400);
+    let at = format!("width {width} zoom {zoom}");
+    let z = |v: f32| px(v * zoom);
+    let near = |a: Pixels, b: Pixels| (f32::from(a) - f32::from(b)).abs() <= 0.5;
+
+    drive(cx, handle, |window, _| {
+        let pane = window.find("transcript").bounds();
+        let code = window.find("block-code").bounds();
+        let code_body = window.find(("block-code-body", 1usize)).bounds();
+        let code_text = window.find(("block-code-text", 1usize)).bounds();
+        assert!(
+            code.left() >= pane.left() && code.right() <= pane.right(),
+            "{at}: code block leaves the pane"
+        );
+        assert!(
+            code_text.size.width > code_body.size.width,
+            "{at}: the long line must scroll inside the block"
+        );
+        assert!(
+            near(
+                code_body.right(),
+                code.right() - px(tokens::BORDER_HAIRLINE)
+            ) || code_body.right() <= code.right(),
+            "{at}"
+        );
+        let composer = window.find("composer").bounds();
+        assert!(
+            near(composer.size.height, z(44.0)),
+            "{at}: one line is {:?}",
+            composer.size.height
+        );
+        assert!(
+            near(composer.center().x, pane.center().x),
+            "{at}: composer is centred in the pane"
+        );
+        assert!(
+            composer.left() >= pane.left() && composer.right() <= pane.right(),
+            "{at}"
+        );
+    });
+
+    drive(cx, handle, |_, cx| {
+        let transcript = view.read(cx).transcript().read(cx);
+        transcript.list_state().scroll_to(ListOffset {
+            item_ix: 17,
+            offset_in_item: px(0.0),
+        });
+        view.update(cx, |_, cx| cx.notify());
+    });
+    advance(cx, handle, 300);
+    drive(cx, handle, |window, _| {
+        let pane = window.find("transcript").bounds();
+        let card = window.find("block-table").bounds();
+        assert!(
+            card.left() >= pane.left() && card.right() <= pane.right(),
+            "{at}: table card leaves the pane"
+        );
+        assert!(
+            window.try_find(("block-table-scroll", 1usize)).is_some(),
+            "{at}: twelve columns scroll inside the card"
+        );
+    });
+
+    drive(cx, handle, |_, cx| {
+        let transcript = view.read(cx).transcript().read(cx);
+        transcript.list_state().scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.0),
+        });
+        view.update(cx, |_, cx| cx.notify());
+    });
+    advance(cx, handle, 300);
+    drive(cx, handle, |window, _| {
+        let btn = window
+            .try_find("scroll-to-bottom")
+            .unwrap_or_else(|| panic!("{at}: no scroll button"))
+            .bounds();
+        let composer = window.find("composer").bounds();
+        assert!(
+            near(btn.size.width, z(32.0)),
+            "{at}: scroll button is {:?}",
+            btn.size
+        );
+        assert!(
+            near(btn.center().x, composer.center().x),
+            "{at}: scroll button is centred"
+        );
+        assert!(
+            near(composer.top() - btn.bottom(), z(tokens::SCROLL_BTN_GAP)),
+            "{at}: scroll button gap"
+        );
+        let pill = window.find("chat-header-identity").bounds();
+        let fade = window.find("transcript-top-fade").bounds();
+        assert!(
+            fade.top() <= pill.top() && fade.bottom() >= pill.bottom(),
+            "{at}: the fade must cover the pill band, fade {fade:?} pill {pill:?}"
+        );
+    });
+
+    let heights = [
+        ("one\ntwo", None, 96.0),
+        ("1\n2\n3\n4\n5\n6\n7\n8", None, 176.0),
+        ("", Some("notes.txt"), 120.0),
+    ];
+    for (text, file, expected) in heights {
+        drive(cx, handle, |window, cx| {
+            view.update(cx, |this, cx| {
+                this.composer()
+                    .update(cx, |composer, cx| composer.set_text(text, window, cx));
+                let attachments: Vec<Attachment> = file
+                    .map(|name| Attachment {
+                        name: name.to_owned(),
+                        mime: "text/plain".to_owned(),
+                        path: format!("/tmp/{name}"),
+                    })
+                    .into_iter()
+                    .collect();
+                this.set_attachments(&attachments, cx);
+            });
+        });
+        advance(cx, handle, 400);
+        drive(cx, handle, |window, _| {
+            let composer = window.find("composer").bounds();
+            let pane = window.find("transcript").bounds();
+            assert!(
+                near(composer.size.height, z(expected)),
+                "{at}: {text:?} {file:?} is {:?}",
+                composer.size.height
+            );
+            assert!(
+                near(composer.center().x, pane.center().x),
+                "{at}: composer stays centred"
+            );
+        });
+    }
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        &format!("zoom-{zoom}-width-{width}"),
+    );
+    cx.update_window(handle, |_, window, _| window.remove_window())
+        .unwrap();
 }

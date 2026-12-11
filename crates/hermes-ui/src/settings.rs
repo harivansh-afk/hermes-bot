@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
@@ -7,6 +8,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
+use hermes_avatar::{DockBody, DockColor, DockEdge, DockIcon};
 use hermes_core::Link;
 
 use crate::context_menu::{
@@ -81,6 +83,7 @@ pub struct UserPrefs {
     pub notifications: bool,
     pub notification_sound: bool,
     pub zoom: f32,
+    pub dock_icon: DockIcon,
 }
 
 impl Default for UserPrefs {
@@ -93,6 +96,7 @@ impl Default for UserPrefs {
             notifications: true,
             notification_sound: true,
             zoom: tokens::ZOOM_DEFAULT,
+            dock_icon: DockIcon::default(),
         }
     }
 }
@@ -924,12 +928,143 @@ fn general_panel(
                         busy.into(),
                         prefs,
                         palette,
-                        on_menu,
-                        on_prefs,
+                        on_menu.clone(),
+                        on_prefs.clone(),
                     ),
                 )),
         ))
+        .child(dock_icon_section(prefs, palette, on_menu, on_prefs))
         .into_any_element()
+}
+
+fn dock_icon_section(
+    prefs: UserPrefs,
+    palette: Palette,
+    on_menu: MenuOpenHandler,
+    on_prefs: UserPrefsHandler,
+) -> impl IntoElement {
+    let icon = prefs.dock_icon;
+    let pick = move |dock_icon| UserPrefs { dock_icon, ..prefs };
+    let border = match icon.edge {
+        DockEdge::Plain => None,
+        DockEdge::Perforated { border } => Some(border),
+    };
+    let colors = [
+        ("settings-dock-color-black", "Black", DockColor::Black),
+        ("settings-dock-color-blue", "Blue", DockColor::Blue),
+        ("settings-dock-color-white", "White", DockColor::White),
+    ]
+    .map(|(id, label, color)| Choice {
+        id,
+        label,
+        next: pick(DockIcon { color, ..icon }),
+    });
+    let bodies = [
+        (
+            "settings-dock-body-halftone",
+            "Halftone",
+            DockBody::Halftone,
+        ),
+        ("settings-dock-body-solid", "Solid", DockBody::Solid),
+    ]
+    .map(|(id, label, body)| Choice {
+        id,
+        label,
+        next: pick(DockIcon { body, ..icon }),
+    });
+    let edges = [
+        ("settings-dock-edge-plain", "Plain", DockEdge::Plain),
+        (
+            "settings-dock-edge-perforated",
+            "Perforated",
+            DockEdge::Perforated {
+                border: border.unwrap_or(false),
+            },
+        ),
+    ]
+    .map(|(id, label, edge)| Choice {
+        id,
+        label,
+        next: pick(DockIcon { edge, ..icon }),
+    });
+    let border_row = border.map(|border| {
+        let on_prefs = on_prefs.clone();
+        let edge = DockEdge::Perforated { border: !border };
+        let toggle: ClickHandler = Rc::new(move |window, cx| {
+            on_prefs(pick(DockIcon { edge, ..icon }), window, cx);
+        });
+        setting_row(
+            false,
+            "Paper border",
+            palette,
+            toggle_switch(
+                "settings-dock-border",
+                "Paper border",
+                border,
+                true,
+                palette,
+                toggle,
+            ),
+        )
+    });
+    let preview = div()
+        .id("settings-dock-preview")
+        .test_support()
+        .p(px(tokens::SETTINGS_ROW_PAD_X))
+        .flex()
+        .flex_row()
+        .items_end()
+        .gap(px(tokens::SETTINGS_DOCK_PREVIEW_GAP))
+        .children(tokens::SETTINGS_DOCK_PREVIEW_SIZES.map(|size| {
+            let svg = Image::from_bytes(ImageFormat::Svg, icon.svg(size).into_bytes());
+            img(Arc::new(svg)).size(px(size as f32))
+        }));
+    section(
+        "Dock icon",
+        palette,
+        card_box(palette)
+            .child(preview)
+            .child(setting_row(
+                false,
+                "Color",
+                palette,
+                choice_dropdown(
+                    "settings-dock-color",
+                    colors.into(),
+                    prefs,
+                    palette,
+                    on_menu.clone(),
+                    on_prefs.clone(),
+                ),
+            ))
+            .child(setting_row(
+                false,
+                "Body",
+                palette,
+                choice_dropdown(
+                    "settings-dock-body",
+                    bodies.into(),
+                    prefs,
+                    palette,
+                    on_menu.clone(),
+                    on_prefs.clone(),
+                ),
+            ))
+            .child(setting_row(
+                false,
+                "Edge",
+                palette,
+                choice_dropdown(
+                    "settings-dock-edge",
+                    edges.into(),
+                    prefs,
+                    palette,
+                    on_menu,
+                    on_prefs,
+                ),
+            ))
+            .children(border_row),
+    )
 }
 
 fn notifications_panel(
