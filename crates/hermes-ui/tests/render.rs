@@ -688,9 +688,9 @@ fn assert_sidebar_resize_rail_and_persistence(cx: &mut HeadlessAppContext) {
         let name = window.find("sidebar-server-name").bounds();
         assert_eq!(name.origin.x, px(64.0));
         assert_eq!(name.center().y, server.center().y);
-        assert_box(window, "sidebar-shortcuts", (143.0, 708.0), (36.0, 36.0));
-        assert_box(window, "sidebar-settings", (187.0, 708.0), (36.0, 36.0));
-        assert!(server.right() <= px(135.0));
+        assert!(window.try_find("sidebar-shortcuts").is_none());
+        assert!(window.try_find("sidebar-settings").is_none());
+        assert!(server.right() <= px(228.0), "{server:?}");
         assert_eq!(
             window.find("sidebar-server").label(),
             Some("hermes.example.com")
@@ -878,19 +878,14 @@ fn assert_rail_layout(window: &mut Window) {
         assert_near(fill.origin.y, 128.0 + 58.0 * index as f32, "rail row y");
         assert_eq!(fill.size, size(px(55.0), px(55.0)));
     }
-    for (index, id) in [
-        "sidebar-search",
-        "sidebar-new-bot",
-        "sidebar-shortcuts",
-        "sidebar-settings",
-    ]
-    .into_iter()
-    .enumerate()
+    for (index, id) in ["sidebar-search", "sidebar-new-bot"]
+        .into_iter()
+        .enumerate()
     {
         assert_box(
             window,
             id,
-            (29.0, 562.0 + 34.0 * index as f32),
+            (29.0, 630.0 + 34.0 * index as f32),
             (28.0, 28.0),
         );
     }
@@ -3835,9 +3830,7 @@ fn assert_server_menu(
     });
     assert_eq!(asked.borrow().as_slice(), ["reconnect", "sign out"]);
 
-    drive(cx, handle, |window, cx| {
-        window.click("sidebar-settings", cx)
-    });
+    drive(cx, handle, |window, cx| window.press("cmd-,", cx));
     drive(cx, handle, |window, cx| {
         assert!(window.try_find("settings-modal").is_some());
         window.press("escape", cx);
@@ -6450,6 +6443,18 @@ fn assert_sidebar_v2_rail_popover_and_drag_indicator(cx: &mut HeadlessAppContext
     );
 }
 
+fn many_side_chats(n: usize) -> Vec<ChatSummary> {
+    let mut chats = sample_sidebar_v2_chats()[..1].to_vec();
+    for i in 0..n {
+        let mut chat = sample_sidebar_v2_chats()[2].clone();
+        chat.id = format!("sid-{i}");
+        chat.title = format!("Side chat {i}");
+        chat.unread = false;
+        chats.push(chat);
+    }
+    chats
+}
+
 fn quiet_bots() -> Vec<BotSummary> {
     let mut bots = five_bots();
     for bot in &mut bots {
@@ -6608,6 +6613,97 @@ fn assert_avatars_scale_with_zoom(cx: &mut HeadlessAppContext) {
     cx.simulate_window_scale_factor_change(handle, SCALE_2X);
 }
 
+fn assert_long_chat_list_scrolls_above_the_bottom_bar(cx: &mut HeadlessAppContext) {
+    let log = Rc::new(RefCell::new(SidebarLog::default()));
+    let mut chats = many_side_chats(30);
+    chats[1].title = String::new();
+    let (handle, view) =
+        open_sidebar_v2_window(cx, five_bots(), "kenny", chats, Some("sid-15"), &log);
+    set_zoom(cx, handle, &view, 1.0);
+    let sidebar_bg = hex_rgb(tokens::palette(Appearance::Light).bg_sidebar);
+    let band_is_clear = |cx: &mut HeadlessAppContext| {
+        let (footer, pill) = cx
+            .update_window(handle, |_, window, _| {
+                (
+                    window.find("sidebar-footer").bounds(),
+                    window.find("sidebar-server").bounds(),
+                )
+            })
+            .unwrap();
+        let shot = Shot::take(cx, handle);
+        let mut x = pill.right() + px(2.0);
+        while x < footer.right() - px(2.0) {
+            let mut y = footer.top() + px(1.0);
+            while y < footer.bottom() - px(1.0) {
+                let p = shot.pixel(
+                    (f32::from(x) * SCALE_2X) as usize,
+                    (f32::from(y) * SCALE_2X) as usize,
+                );
+                assert_eq!(
+                    p.map(|c| c as u8),
+                    sidebar_bg,
+                    "the bottom bar at ({x:?}, {y:?}) shows only the sidebar colour"
+                );
+                y += px(4.0);
+            }
+            x += px(4.0);
+        }
+    };
+    drive(cx, handle, |window, _| {
+        let footer = window.find("sidebar-footer").bounds();
+        assert_eq!(
+            footer,
+            bounds(point(px(0.0), px(708.0)), size(px(239.0), px(52.0)))
+        );
+        assert_eq!(
+            window.find("sidebar-server").bounds().origin,
+            point(px(20.0), px(708.0))
+        );
+        assert!(window.find("sidebar-roster").bounds().bottom() <= footer.top());
+        let selected = window.find("chat-row-sid-15").bounds();
+        assert!(
+            selected.top() < footer.bottom() && selected.bottom() > footer.top(),
+            "the selected chat row sits behind the bottom bar before scrolling: {selected:?}"
+        );
+        assert_eq!(window.find("chat-row-sid-0").label(), Some("Untitled chat"));
+    });
+    band_is_clear(cx);
+    drive(cx, handle, |window, cx| {
+        window.scroll(
+            "sidebar-roster",
+            ScrollDelta::Pixels(point(px(0.0), px(-5000.0))),
+            cx,
+        );
+    });
+    advance(cx, handle, 100);
+    drive(cx, handle, |window, _| {
+        let footer = window.find("sidebar-footer").bounds();
+        let last = row_fill(window, "milo");
+        assert!(
+            last.bottom() <= footer.top(),
+            "the last row scrolls into view: {last:?}"
+        );
+        assert!(
+            last.bottom() >= footer.top() - px(24.0),
+            "the list scrolled to its end: {last:?}"
+        );
+        let new_chat = window.find("sidebar-new-chat").bounds();
+        assert!(new_chat.top() >= px(0.0) && new_chat.bottom() <= footer.top());
+    });
+    band_is_clear(cx);
+    let pill = cx
+        .update_window(handle, |_, window, _| {
+            window.find("sidebar-server").bounds()
+        })
+        .unwrap();
+    hover_at(cx, handle, pill.center());
+    advance(cx, handle, 200);
+    assert_eq!(
+        sample_pixel(cx, handle, point(pill.right() - px(4.0), pill.center().y))[..3],
+        sidebar_bg,
+        "the account pill does not highlight on hover"
+    );
+}
 fn main() {
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
@@ -6664,6 +6760,7 @@ fn main() {
     assert_sidebar_v2_context_menus_and_dialogs(&mut cx);
     assert_sidebar_v2_rail_popover_and_drag_indicator(&mut cx);
     assert_avatars_scale_with_zoom(&mut cx);
+    assert_long_chat_list_scrolls_above_the_bottom_bar(&mut cx);
 }
 
 fn sample_chats() -> Vec<ChatSummary> {

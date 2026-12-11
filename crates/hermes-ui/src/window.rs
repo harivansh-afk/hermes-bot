@@ -2444,11 +2444,7 @@ impl Render for BotWindow {
             });
         });
         let on_new_bot = Self::handler(cx, |this, window, cx| this.new_bot(window, cx));
-        let on_shortcuts = Self::handler(cx, |this, window, cx| this.open_shortcuts(window, cx));
         let on_search = Self::handler(cx, |this, window, cx| this.open_palette(window, cx));
-        let on_settings = Self::handler(cx, |this, window, cx| {
-            this.open_settings_modal(SettingsTab::General, window, cx)
-        });
         let on_server: BoundsHandler = Rc::new({
             let entity = entity.clone();
             move |anchor, window, cx| {
@@ -2482,8 +2478,6 @@ impl Render for BotWindow {
                 on_create_chat: on_create_chat.clone(),
                 on_new_bot,
                 on_search,
-                on_settings,
-                on_shortcuts,
                 on_server,
                 on_resize_start: on_sidebar_resize,
                 on_bot_context,

@@ -279,8 +279,6 @@ pub(crate) struct Sidebar<'a> {
     pub on_create_chat: CreateChatHandler,
     pub on_new_bot: ClickHandler,
     pub on_search: ClickHandler,
-    pub on_settings: ClickHandler,
-    pub on_shortcuts: ClickHandler,
     pub on_server: BoundsHandler,
     pub on_resize_start: DragStartHandler,
     pub on_bot_context: BotContextHandler,
@@ -447,7 +445,7 @@ pub(crate) fn sidebar(
     let footer = if props.rail {
         rail_footer(&props, palette, window, cx).into_any_element()
     } else {
-        expanded_footer(&props, palette, window, cx).into_any_element()
+        expanded_footer(&props, palette).into_any_element()
     };
     let on_resize_start = props.on_resize_start;
 
@@ -1924,7 +1922,6 @@ fn server_badge(server: &str, palette: Palette) -> impl IntoElement {
 fn server_trigger(
     id: &'static str,
     props: &Sidebar<'_>,
-    palette: Palette,
 ) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
     let on_server = props.on_server.clone();
     let bounds = Rc::new(Cell::new(Bounds::default()));
@@ -1943,56 +1940,25 @@ fn server_trigger(
                 .absolute()
                 .size_full(),
         )
-        .hover(|s| s.bg(rgba(palette.bg_hover)))
 }
 
-fn expanded_footer(
-    props: &Sidebar<'_>,
-    palette: Palette,
-    window: &mut Window,
-    cx: &mut App,
-) -> impl IntoElement {
-    let buttons: Vec<AnyElement> = [
-        (
-            "sidebar-shortcuts",
-            "Keyboard shortcuts",
-            Icon::Keyboard,
-            props.on_shortcuts.clone(),
-        ),
-        (
-            "sidebar-settings",
-            "Settings",
-            Icon::Gear,
-            props.on_settings.clone(),
-        ),
-    ]
-    .into_iter()
-    .map(|(id, label, glyph, on_click)| {
-        let glyph = icon(
-            glyph,
-            tokens::SIDEBAR_HEADER_ICON_SIZE,
-            tokens::SIDEBAR_HEADER_ICON_SIZE,
-            rgba(palette.icon_primary),
-        );
-        elevated_round_button(id, label, glyph, palette, on_click, window, cx)
-    })
-    .collect();
+fn expanded_footer(props: &Sidebar<'_>, palette: Palette) -> impl IntoElement {
     div()
         .id("sidebar-footer")
         .test_support()
         .flex_shrink_0()
-        .h(px(tokens::SIDEBAR_FOOTER_HEIGHT))
-        .mb(px(tokens::SIDEBAR_FOOTER_PAD_BOTTOM))
+        .h(px(
+            tokens::SIDEBAR_FOOTER_HEIGHT + tokens::SIDEBAR_FOOTER_PAD_BOTTOM
+        ))
+        .pb(px(tokens::SIDEBAR_FOOTER_PAD_BOTTOM))
         .pl(px(tokens::SIDEBAR_FOOTER_PAD_LEFT))
         .pr(px(tokens::SIDEBAR_HEADER_PAD_RIGHT))
+        .bg(rgb(palette.bg_sidebar))
         .flex()
         .flex_row()
         .items_center()
-        .justify_between()
-        .gap(px(tokens::SIDEBAR_FOOTER_GAP))
         .child(
-            server_trigger("sidebar-server", props, palette)
-                .flex_shrink(1.0)
+            server_trigger("sidebar-server", props)
                 .min_w_0()
                 .h(px(tokens::SIDEBAR_FOOTER_HEIGHT))
                 .pr(px(tokens::SERVER_PILL_PAD_RIGHT))
@@ -2015,14 +1981,6 @@ fn expanded_footer(
                         .child(server_host(props.server).to_owned()),
                 ),
         )
-        .child(
-            div()
-                .flex_shrink_0()
-                .flex()
-                .flex_row()
-                .gap(px(tokens::SIDEBAR_FOOTER_GAP))
-                .children(buttons),
-        )
 }
 
 fn rail_footer(
@@ -2043,18 +2001,6 @@ fn rail_footer(
             "New Bot",
             Icon::Plus,
             props.on_new_bot.clone(),
-        ),
-        (
-            "sidebar-shortcuts",
-            "Keyboard shortcuts",
-            Icon::Keyboard,
-            props.on_shortcuts.clone(),
-        ),
-        (
-            "sidebar-settings",
-            "Settings",
-            Icon::Gear,
-            props.on_settings.clone(),
         ),
     ]
     .into_iter()
@@ -2094,7 +2040,7 @@ fn rail_footer(
         .gap(px(tokens::RAIL_STACK_PITCH - tokens::RAIL_STACK_BUTTON_SIZE))
         .children(stack)
         .child(
-            server_trigger("sidebar-server", props, palette)
+            server_trigger("sidebar-server", props)
                 .w(px(tokens::RAIL_ITEM_WIDTH))
                 .h(px(tokens::RAIL_PINNED_HEIGHT))
                 .rounded(px(tokens::RADIUS_SIDEBAR_ROW))
