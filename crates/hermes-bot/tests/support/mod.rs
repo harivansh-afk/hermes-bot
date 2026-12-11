@@ -81,7 +81,11 @@ pub(crate) fn wait_until(
             return;
         }
         if Instant::now() >= deadline {
-            screenshot(cx, handle, "timeout.png");
+            screenshot(
+                cx,
+                handle,
+                concat!(env!("CARGO_CRATE_NAME"), "-timeout.png"),
+            );
             panic!("timed out waiting for {what}");
         }
         thread::sleep(POLL);
