@@ -85,6 +85,7 @@ pub(crate) fn wait_until(
             panic!("timed out waiting for {what}");
         }
         thread::sleep(POLL);
+        cx.advance_clock(POLL);
     }
 }
 

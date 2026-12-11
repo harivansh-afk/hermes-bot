@@ -1,6 +1,6 @@
 use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
-use hermes_ui::BotWindow;
+use hermes_ui::{BotWindow, ToggleSidebar};
 
 use crate::app::in_active_window;
 
@@ -64,6 +64,7 @@ pub fn init(cx: &mut App) {
             MenuItem::os_action("Paste", Paste, OsAction::Paste),
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
         ]),
+        Menu::new("View").items([MenuItem::action("Compact Sidebar", ToggleSidebar)]),
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", Zoom),

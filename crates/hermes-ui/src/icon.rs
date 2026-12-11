@@ -6,16 +6,20 @@ use gpui_kit::*;
 pub(crate) enum Icon {
     Plus,
     Search,
-    Monitor,
+    PanelRight,
     Plug,
     Close,
     ArrowUp,
+    ArrowDown,
     Person,
     Clock,
     Pause,
+    Sidebar,
+    ChevronRight,
+    Star,
 }
 
-const ICONS: [(Icon, &str, &[u8]); 9] = [
+const ICONS: [(Icon, &str, &[u8]); 13] = [
     (
         Icon::Plus,
         "icons/plus.svg",
@@ -27,9 +31,9 @@ const ICONS: [(Icon, &str, &[u8]); 9] = [
         include_bytes!("../assets/icons/search.svg"),
     ),
     (
-        Icon::Monitor,
-        "icons/monitor.svg",
-        include_bytes!("../assets/icons/monitor.svg"),
+        Icon::PanelRight,
+        "icons/panel-right.svg",
+        include_bytes!("../assets/icons/panel-right.svg"),
     ),
     (
         Icon::Plug,
@@ -47,6 +51,11 @@ const ICONS: [(Icon, &str, &[u8]); 9] = [
         include_bytes!("../assets/icons/arrow-up.svg"),
     ),
     (
+        Icon::ArrowDown,
+        "icons/arrow-down.svg",
+        include_bytes!("../assets/icons/arrow-down.svg"),
+    ),
+    (
         Icon::Person,
         "icons/person.svg",
         include_bytes!("../assets/icons/person.svg"),
@@ -60,6 +69,21 @@ const ICONS: [(Icon, &str, &[u8]); 9] = [
         Icon::Pause,
         "icons/pause.svg",
         include_bytes!("../assets/icons/pause.svg"),
+    ),
+    (
+        Icon::Sidebar,
+        "icons/sidebar.svg",
+        include_bytes!("../assets/icons/sidebar.svg"),
+    ),
+    (
+        Icon::ChevronRight,
+        "icons/chevron-right.svg",
+        include_bytes!("../assets/icons/chevron-right.svg"),
+    ),
+    (
+        Icon::Star,
+        "icons/star.svg",
+        include_bytes!("../assets/icons/star.svg"),
     ),
 ];
 

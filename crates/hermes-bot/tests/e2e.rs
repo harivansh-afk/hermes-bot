@@ -261,7 +261,7 @@ fn main() {
         assert_eq!(window.find("roster-row-default").selected(), Some(true));
         assert_eq!(
             window.find("chat-header-name").bounds().size.height,
-            px(18.0)
+            px(20.0)
         );
     })
     .expect("window is open");

@@ -1,20 +1,25 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::{
-    base::{Scrollbar, TextView, TextViewStyle},
+    base::{
+        Scrollbar, TextView, TextViewStyle,
+        motion::{MotionStatus, Presence, Transition, TransitionState},
+    },
     prelude::FluentBuilder as _,
     *,
 };
-use hermes_avatar::{Identity, still};
+use hermes_avatar::{Color, Identity, still};
 use hermes_core::{
     Activity, Question, Row, RowBody, RowId, ToolCall, ToolOutcome, close_open_markdown,
 };
 
 use crate::avatar::Avatar;
 use crate::icon::{Icon, icon};
-use crate::tokens::{self, Appearance, Palette};
+use crate::motion::{RoundButton, round_button};
+use crate::tokens::{self, Appearance, BotAccent, Palette};
 
 pub type AnswerHandler = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
 
@@ -26,12 +31,38 @@ const APPROVAL_LABELS: [(&str, &str); 4] = [
     ("deny", "Deny"),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sender {
+    User,
+    Assistant,
+}
+
+#[derive(Clone, Copy)]
+struct BubbleTheme {
+    max_w: f32,
+    appearance: Appearance,
+    bot_color: Color,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stack {
+    Single,
+    First,
+    Middle,
+    Last,
+}
+
 pub struct Transcript {
     rows: Vec<Row>,
     appearance: Appearance,
+    bot_color: Color,
+    pane_width: f32,
     list_state: ListState,
     expanded_tools: HashSet<RowId>,
     expanded_reasoning: HashSet<RowId>,
+    seen_rows: HashSet<RowId>,
+    entering_rows: HashMap<RowId, TransitionState<f32>>,
+    pending_enter: HashSet<RowId>,
     chat: usize,
     on_answer: Option<AnswerHandler>,
     working_label: Option<String>,
@@ -39,18 +70,33 @@ pub struct Transcript {
 }
 
 impl Transcript {
-    pub fn new(rows: &[Row], appearance: Appearance) -> Self {
+    pub fn new(
+        rows: &[Row],
+        appearance: Appearance,
+        bot_color: Color,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let list_state = ListState::new(
             rows.len(),
             ListAlignment::Top,
             px(tokens::TRANSCRIPT_OVERDRAW),
         );
+        let weak = cx.weak_entity();
+        list_state.set_scroll_handler(move |_, _, cx| {
+            let _ = weak.update(cx, |_, cx| cx.notify());
+        });
+        let seen_rows = rows.iter().map(|row| row.id).collect();
         let this = Self {
             rows: rows.to_vec(),
             appearance,
+            bot_color,
+            pane_width: tokens::WINDOW_WIDTH - tokens::SIDEBAR_DEFAULT_WIDTH,
             list_state,
             expanded_tools: HashSet::new(),
             expanded_reasoning: HashSet::new(),
+            seen_rows,
+            entering_rows: HashMap::new(),
+            pending_enter: HashSet::new(),
             chat: 0,
             on_answer: None,
             working_label: None,
@@ -64,6 +110,9 @@ impl Transcript {
         self.rows = rows.to_vec();
         self.expanded_tools.clear();
         self.expanded_reasoning.clear();
+        self.seen_rows = rows.iter().map(|row| row.id).collect();
+        self.entering_rows.clear();
+        self.pending_enter.clear();
         self.chat += 1;
         self.list_state.reset(self.item_count());
         self.list_state.set_follow_mode(FollowMode::Tail);
@@ -81,6 +130,11 @@ impl Transcript {
             .count();
         let sent = rows.len() > old_len
             && matches!(rows.last().map(|row| &row.body), Some(RowBody::User { .. }));
+        for row in rows {
+            if self.seen_rows.insert(row.id) {
+                self.pending_enter.insert(row.id);
+            }
+        }
         self.rows = rows.to_vec();
         let new_count = self.item_count();
         if common == old_len && old_count == new_count {
@@ -129,6 +183,21 @@ impl Transcript {
         cx.notify();
     }
 
+    pub fn set_bot_color(&mut self, color: Color, cx: &mut Context<Self>) {
+        if self.bot_color == color {
+            return;
+        }
+        self.bot_color = color;
+        cx.notify();
+    }
+
+    pub fn set_pane_width(&mut self, width: f32) {
+        if (self.pane_width - width).abs() > 0.5 {
+            self.pane_width = width;
+            self.list_state.remeasure();
+        }
+    }
+
     pub fn set_on_answer(&mut self, handler: AnswerHandler) {
         self.on_answer = Some(handler);
     }
@@ -139,6 +208,12 @@ impl Transcript {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.rows.is_empty() && !self.working_visible()
+    }
+
+    fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        self.list_state.scroll_to_end();
+        self.list_state.set_follow_mode(FollowMode::Tail);
+        cx.notify();
     }
 
     fn last_row_streaming(&self) -> bool {
@@ -175,38 +250,98 @@ impl Transcript {
         cx.notify();
     }
 
-    fn render_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn bubble_max_width(&self) -> f32 {
+        let content_w = (self.pane_width - tokens::TRANSCRIPT_MIN_PAD_X * 2.0)
+            .clamp(0.0, tokens::TRANSCRIPT_MAX_CONTENT_WIDTH);
+        (content_w * tokens::BUBBLE_MAX_FRACTION)
+            .min(tokens::BUBBLE_MAX_WIDTH)
+            .min((content_w - tokens::BUBBLE_TRAY_RESERVE).max(0.0))
+    }
+
+    fn render_row(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette = tokens::palette(self.appearance);
-        let body = if index == self.rows.len() {
+        let accent = tokens::bot_accent(self.bot_color, self.appearance);
+        let max_w = self.bubble_max_width();
+
+        let (body, rise) = if index == self.rows.len() {
             let label = self.working_label.as_deref().unwrap_or("Thinking");
-            render_working_row(label, self.avatar_t, palette).into_any_element()
+            (
+                render_working_row(label, self.avatar_t, palette).into_any_element(),
+                0.0,
+            )
         } else {
-            self.render_body(index, palette, cx)
+            let row_id = self.rows[index].id;
+            let rise = self.sample_row_enter(row_id, window, cx);
+            (self.render_body(index, max_w, palette, accent, cx), rise)
         };
 
-        let gap = if self.is_assistant(index) && index > 0 && self.is_assistant(index - 1) {
-            tokens::TRANSCRIPT_STACK_GAP
+        let same_sender = index > 0
+            && self.sender_at(index).is_some()
+            && self.sender_at(index) == self.sender_at(index - 1);
+        let gap = if same_sender {
+            tokens::TRANSCRIPT_SAME_SENDER_GAP
         } else {
-            tokens::TRANSCRIPT_ROW_GAP
+            tokens::TRANSCRIPT_SAME_SENDER_GAP + tokens::TRANSCRIPT_SENDER_CHANGE_EXTRA
         };
+
         div()
             .id(("transcript-item", index))
+            .relative()
             .w_full()
             .when(index > 0, |d| d.pt(px(gap)))
+            .when(rise > 0.0, |d| d.top(px(rise)))
             .child(body)
             .into_any_element()
     }
 
-    fn is_assistant(&self, index: usize) -> bool {
-        matches!(
-            self.rows.get(index).map(|row| &row.body),
-            Some(RowBody::Assistant { .. })
-        )
+    fn sample_row_enter(&mut self, row_id: RowId, window: &mut Window, cx: &mut App) -> f32 {
+        if self.pending_enter.remove(&row_id) {
+            let state = TransitionState::default();
+            let _ = state.sample(0.0, Transition::new(Duration::ZERO), window, cx);
+            self.entering_rows.insert(row_id, state);
+        }
+        let Some(state) = self.entering_rows.get(&row_id) else {
+            return 0.0;
+        };
+        let sample = state.sample(
+            1.0,
+            Transition::new(tokens::DURATION_ROW_ENTER).easing(tokens::EASE_ROW_ENTER),
+            window,
+            cx,
+        );
+        if sample.status == MotionStatus::Finished {
+            self.entering_rows.remove(&row_id);
+            return 0.0;
+        }
+        tokens::ROW_ENTER_RISE * (1.0 - sample.value.clamp(0.0, 1.0))
     }
 
-    fn stack(&self, index: usize) -> Stack {
-        let above = index > 0 && self.is_assistant(index - 1);
-        let below = self.is_assistant(index + 1);
+    fn sender_at(&self, index: usize) -> Option<Sender> {
+        match self.rows.get(index).map(|row| &row.body) {
+            Some(RowBody::User { .. }) => Some(Sender::User),
+            Some(RowBody::Assistant { .. }) => Some(Sender::Assistant),
+            _ => None,
+        }
+    }
+
+    fn bubble_sender_at(&self, index: usize) -> Option<Sender> {
+        match self.rows.get(index).map(|row| &row.body) {
+            Some(RowBody::User { text, .. }) if !is_single_emoji(text) => Some(Sender::User),
+            Some(RowBody::Assistant { text, .. }) if !is_single_emoji(text) => {
+                Some(Sender::Assistant)
+            }
+            _ => None,
+        }
+    }
+
+    fn stack(&self, index: usize, sender: Sender) -> Stack {
+        let above = index > 0 && self.bubble_sender_at(index - 1) == Some(sender);
+        let below = self.bubble_sender_at(index + 1) == Some(sender);
         match (above, below) {
             (false, false) => Stack::Single,
             (false, true) => Stack::First,
@@ -215,14 +350,37 @@ impl Transcript {
         }
     }
 
-    fn render_body(&self, index: usize, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_body(
+        &self,
+        index: usize,
+        max_w: f32,
+        palette: Palette,
+        accent: BotAccent,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let row = &self.rows[index];
+        let theme = BubbleTheme {
+            max_w,
+            appearance: self.appearance,
+            bot_color: self.bot_color,
+        };
         match &row.body {
-            RowBody::User { text, .. } => render_user_row(text, palette).into_any_element(),
+            RowBody::User { text, .. } => {
+                if is_single_emoji(text) {
+                    return render_emoji_row("transcript-user", text, true).into_any_element();
+                }
+                render_user_row(
+                    text,
+                    self.stack(index, Sender::User),
+                    max_w,
+                    palette,
+                    accent,
+                )
+                .into_any_element()
+            }
             RowBody::Reasoning { text } => {
                 let expanded = self.expanded_reasoning.contains(&row.id);
-                render_reasoning_row(row.id, index, text, expanded, self.appearance, cx)
-                    .into_any_element()
+                render_reasoning_row(row.id, index, text, expanded, theme, cx).into_any_element()
             }
             RowBody::Tools { calls } => {
                 let expanded = self.expanded_tools.contains(&row.id);
@@ -231,27 +389,31 @@ impl Transcript {
             RowBody::Assistant {
                 text, streaming, ..
             } => {
+                if !*streaming && is_single_emoji(text) {
+                    return render_emoji_row("transcript-assistant", text, false)
+                        .into_any_element();
+                }
                 let shown = if *streaming {
                     close_open_markdown(text)
                 } else {
                     Cow::Borrowed(text.as_str())
                 };
-                render_assistant_row(text, &shown, self.stack(index), self.appearance)
+                render_assistant_row(text, &shown, self.stack(index, Sender::Assistant), theme)
                     .into_any_element()
             }
-            RowBody::Failed { text } => render_failed_row(text, palette).into_any_element(),
+            RowBody::Failed { text } => render_failed_row(text, max_w, palette).into_any_element(),
             RowBody::Routine { name, text } => render_delivered_row(
                 "transcript-routine",
                 icon(
                     Icon::Clock,
                     tokens::ROUTINE_ICON_SIZE,
                     tokens::ROUTINE_ICON_SIZE,
-                    rgba(palette.ink_60),
+                    rgba(palette.icon_secondary),
                 )
                 .into_any_element(),
                 name,
                 text,
-                self.appearance,
+                theme,
             )
             .into_any_element(),
             RowBody::Relay { from, text } => render_delivered_row(
@@ -263,7 +425,7 @@ impl Transcript {
                 .into_any_element(),
                 from,
                 text,
-                self.appearance,
+                theme,
             )
             .into_any_element(),
             RowBody::Ask {
@@ -275,6 +437,7 @@ impl Transcript {
                 prompt_id,
                 question,
                 *settled,
+                max_w,
                 self.on_answer.clone(),
                 palette,
             )
@@ -285,14 +448,16 @@ impl Transcript {
 }
 
 impl Render for Transcript {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = tokens::palette(self.appearance);
+        let pad_x = ((self.pane_width - tokens::TRANSCRIPT_MAX_CONTENT_WIDTH) / 2.0)
+            .max(tokens::TRANSCRIPT_MIN_PAD_X);
         let entity = cx.entity();
-        let list_element = list(self.list_state.clone(), move |index, _window, cx| {
-            entity.update(cx, |this, cx| this.render_row(index, cx))
+        let list_element = list(self.list_state.clone(), move |index, window, cx| {
+            entity.update(cx, |this, cx| this.render_row(index, window, cx))
         })
         .size_full()
-        .px(px(tokens::TRANSCRIPT_PAD_X))
+        .px(px(pad_x))
         .pt(px(tokens::TRANSCRIPT_PAD_TOP))
         .pb(px(tokens::TRANSCRIPT_PAD_BOTTOM));
 
@@ -301,11 +466,58 @@ impl Render for Transcript {
                 .track(|track| track.width(px(tokens::SCROLLBAR_TRACK_WIDTH)))
                 .thumb(|thumb| {
                     thumb
-                        .bg(rgba(palette.scrollbar_thumb))
+                        .bg(rgba(palette.border_tertiary))
                         .width(px(tokens::SCROLLBAR_THUMB_WIDTH))
                         .inset(px(tokens::SCROLLBAR_THUMB_INSET))
                         .radius(px(tokens::SCROLLBAR_THUMB_RADIUS))
                 })
+        });
+
+        let max_y: f32 = self.list_state.max_offset_for_scrollbar().y.into();
+        let scroll_y: f32 = (-self.list_state.scroll_px_offset_for_scrollbar().y).into();
+        let dist_from_bottom = (max_y - scroll_y).max(0.0);
+        let show_scroll_btn =
+            !self.list_state.is_following_tail() && dist_from_bottom > tokens::SCROLL_BTN_THRESHOLD;
+        let scroll_presence = Presence::new("scroll-to-bottom-presence", show_scroll_btn)
+            .transition(Transition::new(tokens::DURATION_SCROLL_BTN).easing(tokens::EASE_SLIDE))
+            .sample(window, cx);
+
+        let scroll_btn = scroll_presence.should_render().then(|| {
+            let progress = scroll_presence.progress.clamp(0.0, 1.0);
+            let rise = tokens::SCROLL_BTN_RISE * (1.0 - progress);
+            let target = cx.entity();
+            let button = round_button(
+                RoundButton {
+                    id: "scroll-to-bottom",
+                    label: "Scroll to bottom".into(),
+                    size: tokens::SCROLL_BTN_SIZE,
+                    bg: rgb(palette.bg_elevated).into(),
+                    hover_bg: rgb(palette.bg_elevated_hover).into(),
+                    border: Some(rgba(palette.border_tertiary).into()),
+                    shadows: tokens::inline_shadows(palette),
+                    enabled: true,
+                },
+                icon(
+                    Icon::ArrowDown,
+                    tokens::SCROLL_BTN_ICON_SIZE,
+                    tokens::SCROLL_BTN_ICON_SIZE,
+                    rgba(palette.icon_primary),
+                ),
+                Some(Box::new(move |_, cx| {
+                    target.update(cx, |this, cx| this.scroll_to_bottom(cx));
+                })),
+                window,
+                cx,
+            );
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(tokens::SCROLL_BTN_BOTTOM_INSET - rise))
+                .opacity(progress)
+                .flex()
+                .justify_center()
+                .child(button)
         });
 
         div()
@@ -322,18 +534,20 @@ impl Render for Transcript {
                     .child(list_element),
             )
             .child(scrollbar)
+            .children(scroll_btn)
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stack {
-    Single,
-    First,
-    Middle,
-    Last,
+fn bubble_row(align_end: bool, max_w: f32, bubble: impl IntoElement + Styled) -> impl IntoElement {
+    div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .when(align_end, |d| d.justify_end())
+        .child(bubble.min_w_0().max_w(px(max_w)))
 }
 
-fn bubble_row(align_end: bool, bubble: impl IntoElement + Styled) -> impl IntoElement {
+fn render_emoji_row(id: &'static str, text: &str, align_end: bool) -> impl IntoElement {
     div()
         .w_full()
         .flex()
@@ -341,34 +555,52 @@ fn bubble_row(align_end: bool, bubble: impl IntoElement + Styled) -> impl IntoEl
         .when(align_end, |d| d.justify_end())
         .child(
             div()
-                .max_w(relative(tokens::BUBBLE_MAX_FRACTION))
-                .flex()
-                .flex_row()
-                .when(align_end, |d| d.justify_end())
-                .child(bubble.min_w_0().max_w(px(tokens::BUBBLE_MAX_WIDTH))),
+                .id(id)
+                .test_support()
+                .role(Role::Group)
+                .aria_label(text.trim().to_owned())
+                .text_size(px(tokens::FONT_SIZE_EMOJI))
+                .line_height(px(tokens::LINE_HEIGHT_EMOJI))
+                .child(text.trim().to_owned()),
         )
 }
 
-fn render_user_row(text: &str, palette: Palette) -> impl IntoElement {
-    let radius = if text.contains('\n') {
-        tokens::BUBBLE_RADIUS
-    } else {
-        tokens::BUBBLE_RADIUS_SINGLE
-    };
+fn stack_radii(stack: Stack) -> (f32, f32) {
+    match stack {
+        Stack::Single => (tokens::RADIUS_BUBBLE, tokens::RADIUS_BUBBLE),
+        Stack::First => (tokens::RADIUS_BUBBLE, tokens::RADIUS_SM),
+        Stack::Middle => (tokens::RADIUS_SM, tokens::RADIUS_SM),
+        Stack::Last => (tokens::RADIUS_SM, tokens::RADIUS_BUBBLE),
+    }
+}
+
+fn render_user_row(
+    text: &str,
+    stack: Stack,
+    max_w: f32,
+    palette: Palette,
+    accent: BotAccent,
+) -> impl IntoElement {
+    let (top_right, bottom_right) = stack_radii(stack);
     bubble_row(
         true,
+        max_w,
         div()
             .id("transcript-user")
             .test_support()
             .role(Role::Group)
             .aria_label(text.to_owned())
-            .rounded(px(radius))
-            .bg(rgb(palette.bubble_user))
+            .rounded_tl(px(tokens::RADIUS_BUBBLE))
+            .rounded_bl(px(tokens::RADIUS_BUBBLE))
+            .rounded_tr(px(top_right))
+            .rounded_br(px(bottom_right))
+            .bg(rgba(accent.bubble_user))
+            .shadow(tokens::bubble_shadows(palette))
             .px(px(tokens::BUBBLE_PAD_X))
             .py(px(tokens::BUBBLE_PAD_Y))
-            .text_size(px(tokens::FONT_SIZE_BODY))
-            .line_height(px(tokens::LINE_HEIGHT_BODY))
-            .text_color(rgb(palette.on_bubble))
+            .text_size(px(tokens::FONT_SIZE_LG))
+            .line_height(px(tokens::LINE_HEIGHT_LG))
+            .text_color(rgb(palette.text_on_primary))
             .child(text.to_owned()),
     )
 }
@@ -377,33 +609,30 @@ fn render_assistant_row(
     text: &str,
     shown: &str,
     stack: Stack,
-    appearance: Appearance,
+    theme: BubbleTheme,
 ) -> impl IntoElement {
-    let palette = tokens::palette(appearance);
-    let (top_left, bottom_left) = match stack {
-        Stack::Single => (tokens::BUBBLE_RADIUS, tokens::BUBBLE_RADIUS),
-        Stack::First => (tokens::BUBBLE_RADIUS, tokens::BUBBLE_RADIUS_STACKED),
-        Stack::Middle => (tokens::BUBBLE_RADIUS_STACKED, tokens::BUBBLE_RADIUS_STACKED),
-        Stack::Last => (tokens::BUBBLE_RADIUS_STACKED, tokens::BUBBLE_RADIUS),
-    };
+    let palette = tokens::palette(theme.appearance);
+    let (top_left, bottom_left) = stack_radii(stack);
     bubble_row(
         false,
+        theme.max_w,
         div()
             .id("transcript-assistant")
             .test_support()
             .role(Role::Group)
             .aria_label(text.to_owned())
-            .rounded_tr(px(tokens::BUBBLE_RADIUS))
-            .rounded_br(px(tokens::BUBBLE_RADIUS))
+            .rounded_tr(px(tokens::RADIUS_BUBBLE))
+            .rounded_br(px(tokens::RADIUS_BUBBLE))
             .rounded_tl(px(top_left))
             .rounded_bl(px(bottom_left))
-            .bg(rgb(palette.bubble_bot))
+            .bg(rgba(palette.fill_bubble_agent))
+            .shadow(tokens::bubble_shadows(palette))
             .px(px(tokens::BUBBLE_PAD_X))
             .py(px(tokens::BUBBLE_PAD_Y))
-            .text_size(px(tokens::FONT_SIZE_BODY))
-            .line_height(px(tokens::LINE_HEIGHT_BODY))
-            .text_color(rgb(palette.ink))
-            .child(markdown(shown, appearance)),
+            .text_size(px(tokens::FONT_SIZE_LG))
+            .line_height(px(tokens::LINE_HEIGHT_LG))
+            .text_color(rgb(palette.text_primary))
+            .child(markdown(shown, theme.appearance, theme.bot_color)),
     )
 }
 
@@ -412,15 +641,15 @@ fn render_delivered_row(
     mark: AnyElement,
     sender: &str,
     text: &str,
-    appearance: Appearance,
+    theme: BubbleTheme,
 ) -> impl IntoElement {
-    let palette = tokens::palette(appearance);
+    let palette = tokens::palette(theme.appearance);
     div()
         .w_full()
         .flex()
         .flex_col()
         .items_start()
-        .gap(px(tokens::TRANSCRIPT_STACK_GAP))
+        .gap(px(tokens::TRANSCRIPT_SAME_SENDER_GAP))
         .child(
             div()
                 .id("transcript-sender")
@@ -432,46 +661,49 @@ fn render_delivered_row(
                 .flex_row()
                 .items_center()
                 .gap(px(tokens::DELIVERED_CAPTION_GAP))
-                .text_size(px(tokens::FONT_SIZE_META))
-                .line_height(px(tokens::LINE_HEIGHT_META))
-                .text_color(rgba(palette.ink_60))
+                .text_size(px(tokens::FONT_SIZE_XS))
+                .line_height(px(tokens::LINE_HEIGHT_XS))
+                .text_color(rgba(palette.text_secondary))
                 .child(mark)
                 .child(sender.to_owned()),
         )
         .child(bubble_row(
             false,
+            theme.max_w,
             div()
                 .id(id)
                 .test_support()
                 .role(Role::Group)
                 .aria_label(text.to_owned())
-                .rounded(px(tokens::BUBBLE_RADIUS))
-                .bg(rgb(palette.bubble_bot))
+                .rounded(px(tokens::RADIUS_BUBBLE))
+                .bg(rgba(palette.fill_bubble_agent))
+                .shadow(tokens::bubble_shadows(palette))
                 .px(px(tokens::BUBBLE_PAD_X))
                 .py(px(tokens::BUBBLE_PAD_Y))
-                .text_size(px(tokens::FONT_SIZE_BODY))
-                .line_height(px(tokens::LINE_HEIGHT_BODY))
-                .text_color(rgb(palette.ink))
-                .child(markdown(text, appearance)),
+                .text_size(px(tokens::FONT_SIZE_LG))
+                .line_height(px(tokens::LINE_HEIGHT_LG))
+                .text_color(rgb(palette.text_primary))
+                .child(markdown(text, theme.appearance, theme.bot_color)),
         ))
 }
 
-fn render_failed_row(text: &str, palette: Palette) -> impl IntoElement {
+fn render_failed_row(text: &str, max_w: f32, palette: Palette) -> impl IntoElement {
     bubble_row(
         false,
+        max_w,
         div()
             .id("transcript-failed")
             .test_support()
             .role(Role::Group)
             .aria_label(text.to_owned())
-            .rounded(px(tokens::BUBBLE_RADIUS))
-            .border(px(tokens::HAIRLINE))
-            .border_color(rgb(palette.danger))
+            .rounded(px(tokens::RADIUS_BUBBLE))
+            .border(px(tokens::BORDER_CONTROL))
+            .border_color(rgb(palette.danger_primary))
             .px(px(tokens::BUBBLE_PAD_X))
             .py(px(tokens::BUBBLE_PAD_Y))
-            .text_size(px(tokens::FONT_SIZE_BODY))
-            .line_height(px(tokens::LINE_HEIGHT_BODY))
-            .text_color(rgb(palette.danger))
+            .text_size(px(tokens::FONT_SIZE_LG))
+            .line_height(px(tokens::LINE_HEIGHT_LG))
+            .text_color(rgb(palette.danger_text))
             .child(text.to_owned()),
     )
 }
@@ -480,6 +712,7 @@ fn render_ask_row(
     prompt_id: &str,
     question: &Question,
     settled: bool,
+    max_w: f32,
     on_answer: Option<AnswerHandler>,
     palette: Palette,
 ) -> impl IntoElement {
@@ -519,22 +752,23 @@ fn render_ask_row(
             .role(Role::Group)
             .aria_label(title.clone())
             .min_w_0()
-            .max_w(px(tokens::BUBBLE_MAX_WIDTH))
-            .rounded(px(tokens::BUBBLE_RADIUS))
-            .bg(rgb(palette.card))
-            .border(px(tokens::SUBTLE_BORDER))
-            .border_color(rgba(palette.ink_15))
+            .max_w(px(max_w))
+            .rounded(px(tokens::RADIUS_BUBBLE))
+            .bg(rgb(palette.bg_elevated))
+            .border(px(tokens::BORDER_HAIRLINE))
+            .border_color(rgba(palette.border_secondary))
+            .shadow(tokens::control_shadows(palette))
             .px(px(tokens::ASK_PAD))
             .py(px(tokens::ASK_PAD))
             .flex()
             .flex_col()
             .gap(px(tokens::ASK_GAP))
-            .text_size(px(tokens::FONT_SIZE_BODY))
-            .line_height(px(tokens::LINE_HEIGHT_BODY))
+            .text_size(px(tokens::FONT_SIZE_BASE))
+            .line_height(px(tokens::LINE_HEIGHT_BASE))
             .child(
                 div()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(palette.ink))
+                    .text_color(rgb(palette.text_primary))
                     .child(title),
             )
             .when_some(detail, |d, command| {
@@ -542,14 +776,14 @@ fn render_ask_row(
                     div()
                         .id("transcript-ask-command")
                         .test_support()
-                        .rounded(px(tokens::FOLD_ROW_RADIUS))
+                        .rounded(px(tokens::RADIUS_MD))
                         .px(px(tokens::FOLD_ROW_PAD_X))
                         .py(px(tokens::FOLD_ROW_PAD_Y))
-                        .bg(rgba(palette.control_fill))
+                        .bg(rgba(palette.bg_secondary))
                         .font_family("Menlo")
-                        .text_size(px(tokens::FONT_SIZE_SUB))
-                        .line_height(px(tokens::LINE_HEIGHT_SUB))
-                        .text_color(rgb(palette.ink))
+                        .text_size(px(tokens::FONT_SIZE_SM))
+                        .line_height(px(tokens::LINE_HEIGHT_SM))
+                        .text_color(rgb(palette.text_primary))
                         .child(command),
                 )
             })
@@ -568,9 +802,9 @@ fn render_ask_row(
                     div()
                         .id("transcript-ask-settled")
                         .test_support()
-                        .text_size(px(tokens::FONT_SIZE_SUB))
-                        .line_height(px(tokens::LINE_HEIGHT_SUB))
-                        .text_color(rgba(palette.ink_40))
+                        .text_size(px(tokens::FONT_SIZE_SM))
+                        .line_height(px(tokens::LINE_HEIGHT_SM))
+                        .text_color(rgba(palette.text_tertiary))
                         .child("Answered"),
                 )
             }),
@@ -597,17 +831,17 @@ fn ask_choice(
         .rounded_full()
         .px(px(tokens::ASK_CHOICE_PAD_X))
         .py(px(tokens::ASK_CHOICE_PAD_Y))
-        .text_size(px(tokens::FONT_SIZE_SUB))
-        .line_height(px(tokens::LINE_HEIGHT_SUB))
+        .text_size(px(tokens::FONT_SIZE_SM))
+        .line_height(px(tokens::LINE_HEIGHT_SM))
         .font_weight(FontWeight::MEDIUM)
         .when(primary, |d| {
-            d.bg(rgb(palette.primary))
-                .text_color(rgb(palette.on_primary))
+            d.bg(rgb(palette.bg_primary))
+                .text_color(rgb(palette.text_inverted))
         })
         .when(!primary, |d| {
-            d.bg(rgba(palette.control_fill))
-                .text_color(rgb(palette.ink))
-                .hover(|s| s.bg(rgba(palette.hover)))
+            d.bg(rgba(palette.bg_secondary))
+                .text_color(rgb(palette.text_primary))
+                .hover(|s| s.bg(rgba(palette.bg_secondary_hover)))
         })
         .when_some(on_answer, |d, handler| {
             d.on_click(move |_, window, cx| handler(&prompt_id, &choice, window, cx))
@@ -627,10 +861,10 @@ fn render_reasoning_row(
     index: usize,
     text: &str,
     expanded: bool,
-    appearance: Appearance,
+    theme: BubbleTheme,
     cx: &mut Context<Transcript>,
 ) -> impl IntoElement {
-    let palette = tokens::palette(appearance);
+    let palette = tokens::palette(theme.appearance);
     let indicator = if expanded { "▾" } else { "▸" };
     div()
         .w_full()
@@ -646,18 +880,18 @@ fn render_reasoning_row(
                 .aria_label("Reasoning")
                 .aria_expanded(expanded)
                 .cursor_pointer()
-                .rounded(px(tokens::FOLD_ROW_RADIUS))
+                .rounded(px(tokens::RADIUS_MD))
                 .px(px(tokens::FOLD_ROW_PAD_X))
                 .py(px(tokens::FOLD_ROW_PAD_Y))
-                .bg(rgba(palette.control_fill))
-                .hover(|s| s.bg(rgba(palette.hover)))
+                .bg(rgba(palette.bg_secondary))
+                .hover(|s| s.bg(rgba(palette.bg_secondary_hover)))
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(tokens::FOLD_ROW_GAP))
-                .text_size(px(tokens::FONT_SIZE_SUB))
-                .line_height(px(tokens::LINE_HEIGHT_SUB))
-                .text_color(rgba(palette.ink_60))
+                .text_size(px(tokens::FONT_SIZE_SM))
+                .line_height(px(tokens::LINE_HEIGHT_SM))
+                .text_color(rgba(palette.text_secondary))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_reasoning(id, index, cx)))
                 .child(indicator)
                 .child("Reasoning"),
@@ -667,17 +901,17 @@ fn render_reasoning_row(
                 div()
                     .id("transcript-reasoning-body")
                     .test_support()
-                    .max_w(px(tokens::BUBBLE_MAX_WIDTH))
+                    .max_w(px(theme.max_w))
                     .ml(px(tokens::FOLD_DETAIL_INDENT))
-                    .rounded(px(tokens::FOLD_ROW_RADIUS))
+                    .rounded(px(tokens::RADIUS_MD))
                     .px(px(tokens::FOLD_ROW_PAD_X))
                     .py(px(tokens::FOLD_ROW_PAD_Y))
-                    .border(px(tokens::SUBTLE_BORDER))
-                    .border_color(rgba(palette.ink_10))
-                    .text_size(px(tokens::FONT_SIZE_SUB))
-                    .line_height(px(tokens::LINE_HEIGHT_SUB))
-                    .text_color(rgba(palette.ink_60))
-                    .child(markdown(text, appearance)),
+                    .border(px(tokens::BORDER_HAIRLINE))
+                    .border_color(rgba(palette.border_tertiary))
+                    .text_size(px(tokens::FONT_SIZE_SM))
+                    .line_height(px(tokens::LINE_HEIGHT_SM))
+                    .text_color(rgba(palette.text_secondary))
+                    .child(markdown(text, theme.appearance, theme.bot_color)),
             )
         })
 }
@@ -714,27 +948,31 @@ fn render_tools_row(
                 .aria_label(title.clone())
                 .aria_expanded(expanded)
                 .cursor_pointer()
-                .rounded(px(tokens::FOLD_ROW_RADIUS))
+                .rounded(px(tokens::RADIUS_MD))
                 .px(px(tokens::FOLD_ROW_PAD_X))
                 .py(px(tokens::FOLD_ROW_PAD_Y))
-                .bg(rgba(palette.control_fill))
-                .hover(|s| s.bg(rgba(palette.hover)))
+                .bg(rgba(palette.bg_secondary))
+                .hover(|s| s.bg(rgba(palette.bg_secondary_hover)))
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(tokens::FOLD_ROW_GAP))
-                .text_size(px(tokens::FONT_SIZE_SUB))
-                .line_height(px(tokens::LINE_HEIGHT_SUB))
+                .text_size(px(tokens::FONT_SIZE_SM))
+                .line_height(px(tokens::LINE_HEIGHT_SM))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_tools(id, index, cx)))
-                .child(div().text_color(rgba(palette.ink_40)).child(indicator))
+                .child(
+                    div()
+                        .text_color(rgba(palette.text_tertiary))
+                        .child(indicator),
+                )
                 .child(
                     div()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(palette.ink))
+                        .text_color(rgb(palette.text_primary))
                         .child(title),
                 )
                 .when(!summary.is_empty(), |d| {
-                    d.child(div().text_color(rgba(palette.ink_40)).child(summary))
+                    d.child(div().text_color(rgba(palette.text_tertiary)).child(summary))
                 }),
         )
         .when_some(expanded_calls, |d, items| {
@@ -753,10 +991,10 @@ fn render_tools_row(
 
 fn render_tool_call(call: &ToolCall, palette: Palette) -> impl IntoElement {
     let (dot_color, detail) = match call.outcome {
-        ToolOutcome::Running => (palette.brand, "running".to_owned()),
-        ToolOutcome::Succeeded { seconds } => (palette.success, format_seconds(seconds)),
+        ToolOutcome::Running => (palette.accent_primary, "running".to_owned()),
+        ToolOutcome::Succeeded { seconds } => (palette.success_primary, format_seconds(seconds)),
         ToolOutcome::Failed { seconds } => (
-            palette.danger,
+            palette.danger_primary,
             format!("failed · {}", format_seconds(seconds)),
         ),
     };
@@ -769,8 +1007,8 @@ fn render_tool_call(call: &ToolCall, palette: Palette) -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap(px(tokens::FOLD_ROW_GAP))
-        .text_size(px(tokens::FONT_SIZE_SUB))
-        .line_height(px(tokens::LINE_HEIGHT_SUB))
+        .text_size(px(tokens::FONT_SIZE_SM))
+        .line_height(px(tokens::LINE_HEIGHT_SM))
         .child(
             div()
                 .w(px(tokens::STATUS_DOT_SIZE))
@@ -782,17 +1020,17 @@ fn render_tool_call(call: &ToolCall, palette: Palette) -> impl IntoElement {
         .child(
             div()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(palette.ink))
+                .text_color(rgb(palette.text_primary))
                 .child(call.name.clone()),
         )
         .when(!call.context.is_empty(), |d| {
             d.child(
                 div()
-                    .text_color(rgba(palette.ink_60))
+                    .text_color(rgba(palette.text_secondary))
                     .child(call.context.clone()),
             )
         })
-        .child(div().text_color(rgba(palette.ink_40)).child(detail))
+        .child(div().text_color(rgba(palette.text_tertiary)).child(detail))
 }
 
 fn tools_title(calls: &[ToolCall]) -> String {
@@ -885,7 +1123,7 @@ fn render_working_row(label: &str, avatar_t: f32, palette: Palette) -> impl Into
             .w(px(tokens::WORKING_DOT_SIZE))
             .h(px(tokens::WORKING_DOT_SIZE))
             .rounded_full()
-            .bg(rgb(palette.primary))
+            .bg(rgba(palette.text_tertiary))
             .opacity(opacity)
     });
 
@@ -896,7 +1134,7 @@ fn render_working_row(label: &str, avatar_t: f32, palette: Palette) -> impl Into
             .role(Role::Status)
             .aria_label(label.to_owned())
             .rounded_full()
-            .bg(rgba(palette.working_pill_bg))
+            .bg(rgba(palette.fill_bubble_agent))
             .px(px(tokens::WORKING_PILL_PAD_X))
             .py(px(tokens::WORKING_PILL_PAD_Y))
             .child(
@@ -911,24 +1149,25 @@ fn render_working_row(label: &str, avatar_t: f32, palette: Palette) -> impl Into
     )
 }
 
-fn markdown(text: &str, appearance: Appearance) -> TextView {
-    TextView::markdown("markdown", text.to_owned()).style(text_view_style(appearance))
+fn markdown(text: &str, appearance: Appearance, bot_color: Color) -> TextView {
+    TextView::markdown("markdown", text.to_owned()).style(text_view_style(appearance, bot_color))
 }
 
-fn text_view_style(appearance: Appearance) -> TextViewStyle {
+fn text_view_style(appearance: Appearance, bot_color: Color) -> TextViewStyle {
     let palette = tokens::palette(appearance);
+    let accent = tokens::bot_accent(bot_color, appearance);
     let mut table = StyleRefinement::default().bg(transparent_black());
     table.overflow.x = Some(Overflow::Scroll);
     TextViewStyle::default()
-        .with_foreground(rgb(palette.ink).into())
-        .with_muted_foreground(rgba(palette.ink_60).into())
-        .with_link(rgb(palette.brand).into())
-        .with_selection(rgba(palette.selection_bg).into())
-        .with_code_background(rgba(palette.control_fill).into())
+        .with_foreground(rgb(palette.text_primary).into())
+        .with_muted_foreground(rgba(palette.text_secondary).into())
+        .with_link(rgb(accent.link_text).into())
+        .with_selection(rgba(palette.accent_selection).into())
+        .with_code_background(rgba(palette.bg_secondary).into())
         .with_inline_code(HighlightStyle::default())
         .with_table(table)
         .with_dark(appearance == Appearance::Dark)
-        .with_border(rgba(palette.ink_15).into())
+        .with_border(rgba(palette.border_secondary).into())
         .with_paragraph_gap(rems(tokens::MARKDOWN_PARAGRAPH_GAP_REMS))
         .with_heading(|level| {
             let smallest = tokens::MARKDOWN_HEADINGS.len();
@@ -939,4 +1178,104 @@ fn text_view_style(appearance: Appearance) -> TextViewStyle {
                 .line_height(px(line_height))
                 .font_weight(FontWeight::SEMIBOLD)
         })
+}
+
+pub(crate) fn is_single_emoji(text: &str) -> bool {
+    let chars: Vec<char> = text.trim().chars().collect();
+    if chars.is_empty() {
+        return false;
+    }
+    consume_emoji(&chars, 0) == Some(chars.len())
+}
+
+fn consume_emoji(chars: &[char], start: usize) -> Option<usize> {
+    let mut index = consume_emoji_atom(chars, start)?;
+    while index < chars.len() && chars[index] == '\u{200D}' {
+        index = consume_emoji_atom(chars, index + 1)?;
+    }
+    Some(index)
+}
+
+fn consume_emoji_atom(chars: &[char], start: usize) -> Option<usize> {
+    let &first = chars.get(start)?;
+    if matches!(first, '\u{1F1E6}'..='\u{1F1FF}') {
+        let &second = chars.get(start + 1)?;
+        return matches!(second, '\u{1F1E6}'..='\u{1F1FF}').then_some(start + 2);
+    }
+    if matches!(first, '0'..='9' | '#' | '*') {
+        let mut index = start + 1;
+        if chars.get(index) == Some(&'\u{FE0F}') {
+            index += 1;
+        }
+        return (chars.get(index) == Some(&'\u{20E3}')).then_some(index + 1);
+    }
+    if !is_emoji_base(first) {
+        return None;
+    }
+    let mut index = start + 1;
+    while let Some(&ch) = chars.get(index) {
+        if matches!(
+            ch,
+            '\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0020}'..='\u{E007F}'
+        ) {
+            index += 1;
+        } else {
+            break;
+        }
+    }
+    Some(index)
+}
+
+fn is_emoji_base(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{1F300}'..='\u{1FAFF}'
+            | '\u{2600}'..='\u{27BF}'
+            | '\u{231A}'..='\u{231B}'
+            | '\u{23E9}'..='\u{23F3}'
+            | '\u{23F8}'..='\u{23FA}'
+            | '\u{25AA}'..='\u{25AB}'
+            | '\u{25B6}'
+            | '\u{25C0}'
+            | '\u{25FB}'..='\u{25FE}'
+            | '\u{2934}'..='\u{2935}'
+            | '\u{2B05}'..='\u{2B07}'
+            | '\u{2B1B}'..='\u{2B1C}'
+            | '\u{2B50}'
+            | '\u{2B55}'
+            | '\u{3030}'
+            | '\u{303D}'
+            | '\u{3297}'
+            | '\u{3299}'
+            | '\u{00A9}'
+            | '\u{00AE}'
+            | '\u{203C}'
+            | '\u{2049}'
+            | '\u{2122}'
+            | '\u{2139}'
+            | '\u{2194}'..='\u{2199}'
+            | '\u{21A9}'..='\u{21AA}'
+            | '\u{2328}'
+            | '\u{23CF}'
+            | '\u{24C2}'
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_single_emoji;
+
+    #[test]
+    fn recognizes_single_emoji_only() {
+        assert!(is_single_emoji("🎉"));
+        assert!(is_single_emoji(" 👍🏽 "));
+        assert!(is_single_emoji("👨‍👩‍👧‍👦"));
+        assert!(is_single_emoji("🇺🇸"));
+        assert!(is_single_emoji("1️⃣"));
+        assert!(!is_single_emoji(""));
+        assert!(!is_single_emoji("a"));
+        assert!(!is_single_emoji("1"));
+        assert!(!is_single_emoji("hi 🎉"));
+        assert!(!is_single_emoji("🎉🎉"));
+    }
 }

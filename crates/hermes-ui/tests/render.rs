@@ -4,6 +4,7 @@ use std::future::Future as _;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::{
     test::{TestQueryExt as _, TestWindowExt as _},
@@ -12,7 +13,9 @@ use gpui_kit::{
 use hermes_avatar::{Color, Identity, Shape, State, pose, still};
 use hermes_core::{Activity, Attention, BotSummary, Creation, Link, Plugin, Routine, Row, Session};
 use hermes_proto::{Envelope, Event, Inbound, Json, MessageComplete, MessageDelta, decode};
-use hermes_ui::{Appearance, Avatar, BotWindow, ConnectView, Shell, WindowState};
+use hermes_ui::{
+    Appearance, Avatar, BotWindow, ConnectView, Shell, WindowPrefs, WindowState, tokens,
+};
 
 const BG_HEX: u32 = 0xf9f8f7;
 const BG_RGBA: [u8; 4] = [0xf9, 0xf8, 0xf7, 0xff];
@@ -31,9 +34,6 @@ const FILL_INSET: f32 = 8.0;
 const PRIMARY_CONTRAST: u8 = 0x60;
 const NEWEST_REPLY: &str =
     "Reply 17: each queue is bounded and applies pressure upstream before memory grows.";
-const REFERENCE_WINDOW_WIDTH: f32 = 1024.0;
-const REFERENCE_PANE_WIDTH: f32 = 424.0;
-const REFERENCE_BUBBLE_MAX_WIDTH: f32 = 300.0;
 
 const TOOL_RECORDING: &str = include_str!("../../../fixtures/tool.jsonl");
 const APPROVAL_RECORDING: &str = include_str!("../../../fixtures/approval.jsonl");
@@ -120,6 +120,72 @@ fn open_window_sync<V: Render + 'static>(
     opened.unwrap()
 }
 
+fn advance(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, ms: u64) {
+    cx.advance_clock(Duration::from_millis(ms));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+}
+
+fn resize_window(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, w: f32, h: f32) {
+    cx.update_window(handle, |_, window, cx| {
+        window.resize(size(px(w), px(h)));
+        window.bounds_changed(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn drive(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    act: impl FnOnce(&mut Window, &mut App),
+) {
+    cx.update_window(handle, |_, window, cx| act(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+}
+
+fn sample_pixel(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    pt: Point<Pixels>,
+) -> [u8; 4] {
+    let shot = cx.capture_screenshot(handle).unwrap();
+    let x = (f32::from(pt.x) * SCALE_2X).round() as u32;
+    let y = (f32::from(pt.y) * SCALE_2X).round() as u32;
+    shot.get_pixel(x, y).0
+}
+
+fn hex_rgb(hex: u32) -> [u8; 3] {
+    [
+        ((hex >> 16) & 0xff) as u8,
+        ((hex >> 8) & 0xff) as u8,
+        (hex & 0xff) as u8,
+    ]
+}
+
+fn hex_rgba_rgb(hex: u32) -> [u8; 3] {
+    [
+        ((hex >> 24) & 0xff) as u8,
+        ((hex >> 16) & 0xff) as u8,
+        ((hex >> 8) & 0xff) as u8,
+    ]
+}
+
+fn assert_rgb_close(actual: [u8; 4], expected: [u8; 3], label: &str) {
+    for channel in 0..3 {
+        assert!(
+            actual[channel].abs_diff(expected[channel]) <= 3,
+            "{label}: expected {expected:?}, got {:?}",
+            &actual[..3]
+        );
+    }
+}
+
 fn replay(recording: &str, stop_after: Option<&str>) -> Session {
     let mut session = Session::default();
     for line in recording.lines() {
@@ -140,98 +206,79 @@ fn replay(recording: &str, stop_after: Option<&str>) -> Session {
     session
 }
 
+fn make_bot(
+    profile: &str,
+    name: &str,
+    preview: &str,
+    pinned: bool,
+    is_default: bool,
+) -> BotSummary {
+    BotSummary {
+        profile: profile.to_owned(),
+        name: name.to_owned(),
+        preview: preview.to_owned(),
+        last_active_unix: Some(NOW_UNIX - 120),
+        activity: Activity::Idle,
+        attention: Attention::None,
+        pinned,
+        pin_order: None,
+        section: None,
+        description: String::new(),
+        model: String::new(),
+        is_default,
+        look_shape: String::new(),
+        look_color: String::new(),
+        hidden: false,
+    }
+}
+
 fn five_bots() -> Vec<BotSummary> {
-    vec![
-        BotSummary {
-            profile: "kenny".to_owned(),
-            name: "Kenny".to_owned(),
-            preview: "The command printed fixture.".to_owned(),
-            last_active_unix: Some(NOW_UNIX - 120),
-            activity: Activity::Idle,
-            attention: Attention::None,
-            pinned: true,
-            pin_order: None,
-            section: None,
-            description: String::new(),
-            model: String::new(),
-            is_default: false,
-            look_shape: String::new(),
-            look_color: String::new(),
-            hidden: false,
-        },
-        BotSummary {
-            profile: "ada".to_owned(),
-            name: "Ada".to_owned(),
-            preview: "Drafted the release checklist for Friday".to_owned(),
-            last_active_unix: Some(NOW_UNIX - 600),
-            activity: Activity::Working {
-                tool: "terminal".to_owned(),
-            },
-            attention: Attention::Unread,
-            pinned: false,
-            pin_order: None,
-            section: None,
-            description: String::new(),
-            model: String::new(),
-            is_default: false,
-            look_shape: String::new(),
-            look_color: String::new(),
-            hidden: false,
-        },
-        BotSummary {
-            profile: "tyler".to_owned(),
-            name: "Tyler".to_owned(),
-            preview: "Waiting on your approval to deploy".to_owned(),
-            last_active_unix: Some(NOW_UNIX - 3_600),
-            activity: Activity::Thinking {
-                status: "analyzing".to_owned(),
-            },
-            attention: Attention::NeedsAnswer,
-            pinned: false,
-            pin_order: None,
-            section: None,
-            description: String::new(),
-            model: String::new(),
-            is_default: false,
-            look_shape: String::new(),
-            look_color: String::new(),
-            hidden: false,
-        },
-        BotSummary {
-            profile: "jenny".to_owned(),
-            name: "Jenny".to_owned(),
-            preview: "Morning briefing is scheduled for 8 AM".to_owned(),
-            last_active_unix: Some(NOW_UNIX - 86_400),
-            activity: Activity::Streaming,
-            attention: Attention::None,
-            pinned: false,
-            pin_order: None,
-            section: None,
-            description: String::new(),
-            model: String::new(),
-            is_default: false,
-            look_shape: String::new(),
-            look_color: String::new(),
-            hidden: false,
-        },
-        BotSummary {
-            profile: "milo".to_owned(),
-            name: "Milo".to_owned(),
-            preview: "Cleaned up the staging bucket".to_owned(),
-            last_active_unix: Some(NOW_UNIX - 259_200),
-            activity: Activity::Idle,
-            attention: Attention::None,
-            pinned: false,
-            pin_order: None,
-            section: None,
-            description: String::new(),
-            model: String::new(),
-            is_default: false,
-            look_shape: String::new(),
-            look_color: String::new(),
-            hidden: false,
-        },
-    ]
+    let mut bots = vec![
+        make_bot("kenny", "Kenny", "The command printed fixture.", true, true),
+        make_bot(
+            "ada",
+            "Ada",
+            "Drafted the release checklist for Friday",
+            false,
+            false,
+        ),
+        make_bot(
+            "tyler",
+            "Tyler",
+            "Waiting on your approval to deploy",
+            false,
+            false,
+        ),
+        make_bot(
+            "jenny",
+            "Jenny",
+            "Morning briefing is scheduled for 8 AM",
+            false,
+            false,
+        ),
+        make_bot(
+            "milo",
+            "Milo",
+            "Cleaned up the staging bucket",
+            false,
+            false,
+        ),
+    ];
+    bots[0].model = "anthropic/claude-sonnet-4".to_owned();
+    bots[1].last_active_unix = Some(NOW_UNIX - 600);
+    bots[1].activity = Activity::Working {
+        tool: "terminal".to_owned(),
+    };
+    bots[1].attention = Attention::Unread;
+    bots[2].last_active_unix = Some(NOW_UNIX - 3_600);
+    bots[2].activity = Activity::Thinking {
+        status: "analyzing".to_owned(),
+    };
+    bots[2].attention = Attention::NeedsAnswer;
+    bots[3].last_active_unix = Some(NOW_UNIX - 86_400);
+    bots[3].activity = Activity::Streaming;
+    bots[4].last_active_unix = Some(NOW_UNIX - 259_200);
+    bots
 }
 
 fn streaming_overflow_session() -> Session {
@@ -337,37 +384,38 @@ fn render_avatars(cx: &mut HeadlessAppContext) {
     println!("{}", path.display());
 }
 
+fn assert_window_constants() {
+    assert_eq!(tokens::WINDOW_WIDTH, 1040.0);
+    assert_eq!(tokens::WINDOW_HEIGHT, 760.0);
+    assert_eq!(tokens::WINDOW_MIN_WIDTH, 512.0);
+    assert_eq!(tokens::WINDOW_MIN_HEIGHT, 520.0);
+    assert_eq!(tokens::TRAFFIC_LIGHT_X, 16.0);
+    assert_eq!(tokens::TRAFFIC_LIGHT_Y, 15.0);
+}
+
 fn assert_layout_and_roster(window: &mut Window, bots: &[BotSummary], selected: &str) {
-    let sidebar_bounds = window.find("sidebar").bounds();
-    assert_eq!(sidebar_bounds.size.width, px(280.0));
+    assert_window_constants();
+    assert_eq!(window.find("sidebar").bounds().size.width, px(280.0));
+    assert_eq!(window.find("sidebar-search").bounds().size.height, px(32.0));
 
-    let search_bounds = window.find("sidebar-search").bounds();
-    assert_eq!(search_bounds.size.height, px(32.0));
-
-    let mut row_bounds = Vec::new();
+    let mut unpinned_bounds = Vec::new();
     for bot in bots {
         let row_id = format!("roster-row-{}", bot.profile);
         let row = window.find(row_id.clone());
-        assert_eq!(row.bounds().size.height, px(54.0));
         assert_eq!(row.selected(), Some(bot.profile == selected));
-
-        let avatar = window.within(row_id.clone()).find("roster-avatar");
-        assert_eq!(avatar.bounds().size.width, px(36.0));
-        assert_eq!(avatar.bounds().size.height, px(36.0));
-        assert_eq!(avatar.bounds().origin.x - row.bounds().origin.x, px(8.0));
-        assert_eq!(avatar.bounds().origin.y - row.bounds().origin.y, px(9.0));
-
-        let unread = window.within(row_id).try_find("roster-unread");
-        match bot.attention {
-            Attention::None => assert!(unread.is_none()),
-            Attention::Unread | Attention::NeedsAnswer => assert!(unread.is_some()),
+        let avatar = window.within(row_id.clone()).find("roster-avatar").bounds();
+        let expected_av = if bot.pinned { 60.0 } else { 36.0 };
+        assert_eq!(avatar.size, size(px(expected_av), px(expected_av)));
+        if !bot.pinned {
+            assert_eq!(row.bounds().size.height, px(49.0));
+            unpinned_bounds.push(row.bounds());
         }
-        row_bounds.push(row.bounds());
+        let has_unread = window.within(row_id).try_find("roster-unread").is_some();
+        assert_eq!(has_unread, bot.attention != Attention::None);
     }
 
-    for pair in row_bounds.windows(2) {
-        let gap = pair[1].origin.y - (pair[0].origin.y + pair[0].size.height);
-        assert_eq!(gap, px(4.0));
+    for pair in unpinned_bounds.windows(2) {
+        assert_eq!(pair[1].origin.y - pair[0].bottom(), px(2.0));
     }
 }
 
@@ -427,25 +475,31 @@ fn render_window_and_assert(cx: &mut HeadlessAppContext) {
     let initial_bots = bots.clone();
     let initial_rows = session.rows().to_vec();
 
-    let (handle, view) = open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
-        cx.new(|cx| {
-            BotWindow::new(
-                WindowState {
-                    bots: initial_bots,
-                    selected: Some("kenny".to_owned()),
-                    rows: initial_rows,
-                    link: Link::Online,
-                    server: "hermes.example.com".to_owned(),
-                    now_unix: NOW_UNIX,
-                    utc_offset: 0,
-                    avatar_t: SAMPLE_T,
-                },
-                move |text, _, _| sent_capture.borrow_mut().push(text),
-                window,
-                cx,
-            )
-        })
-    });
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                BotWindow::new(
+                    WindowState {
+                        bots: initial_bots,
+                        selected: Some("kenny".to_owned()),
+                        rows: initial_rows,
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    move |text, _, _| sent_capture.borrow_mut().push(text),
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
 
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
@@ -453,6 +507,11 @@ fn render_window_and_assert(cx: &mut HeadlessAppContext) {
     let light_path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("window.png");
     light_shot.save(&light_path).unwrap();
     println!("{}", light_path.display());
+
+    let sidebar_px = sample_pixel(cx, handle, point(px(10.0), px(10.0)));
+    let pane_px = sample_pixel(cx, handle, point(px(300.0), px(10.0)));
+    assert_rgb_close(sidebar_px, hex_rgb(0xf5f5f5), "light sidebar");
+    assert_rgb_close(pane_px, hex_rgb(0xffffff), "light pane");
 
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, cx| this.set_appearance(Appearance::Dark, cx));
@@ -464,6 +523,11 @@ fn render_window_and_assert(cx: &mut HeadlessAppContext) {
     dark_shot.save(&dark_path).unwrap();
     println!("{}", dark_path.display());
 
+    let dark_sidebar_px = sample_pixel(cx, handle, point(px(10.0), px(10.0)));
+    let dark_pane_px = sample_pixel(cx, handle, point(px(300.0), px(10.0)));
+    assert_rgb_close(dark_sidebar_px, hex_rgb(0x0e0e0e), "dark sidebar");
+    assert_rgb_close(dark_pane_px, hex_rgb(0x161616), "dark pane");
+
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, cx| this.set_appearance(Appearance::Light, cx));
         window.render_frame(cx);
@@ -473,6 +537,790 @@ fn render_window_and_assert(cx: &mut HeadlessAppContext) {
     .unwrap();
 
     assert_composer_submit(cx, handle, &sent);
+}
+
+fn assert_sidebar_resize_rail_and_persistence(cx: &mut HeadlessAppContext) {
+    let saved_prefs: Rc<RefCell<Vec<WindowPrefs>>> = Rc::new(RefCell::new(Vec::new()));
+    let capture = saved_prefs.clone();
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                let mut view = BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows: replay(TOOL_RECORDING, None).rows().to_vec(),
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+                view.set_on_prefs_change(Rc::new(move |prefs, _, _| {
+                    capture.borrow_mut().push(prefs);
+                }));
+                view
+            })
+        },
+    );
+
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("sidebar").bounds().size.width, px(280.0));
+        let toggle = window.find("sidebar-toggle").bounds();
+        let new_bot = window.find("sidebar-new-bot").bounds();
+        assert_eq!(toggle.size, size(px(36.0), px(36.0)));
+        assert_eq!(new_bot.size, size(px(36.0), px(36.0)));
+        assert_eq!(new_bot.origin.x - toggle.right(), px(6.0));
+    });
+
+    drive(cx, handle, |window, cx| {
+        let resizer = window.find("sidebar-resizer").bounds().center();
+        window.drag(resizer, point(px(340.0), resizer.y), cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("sidebar").bounds().size.width, px(340.0));
+    });
+    assert_eq!(saved_prefs.borrow().last().unwrap().sidebar_width, 340.0);
+    assert!(!saved_prefs.borrow().last().unwrap().sidebar_compact);
+
+    drive(cx, handle, |window, cx| {
+        let resizer = window.find("sidebar-resizer").bounds().center();
+        window.drag(resizer, point(px(460.0), resizer.y), cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("sidebar").bounds().size.width, px(400.0));
+    });
+
+    drive(cx, handle, |window, cx| {
+        let resizer = window.find("sidebar-resizer").bounds().center();
+        window.drag(resizer, point(px(225.0), resizer.y), cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("sidebar").bounds().size.width, px(240.0));
+    });
+
+    drive(cx, handle, |window, cx| {
+        let resizer = window.find("sidebar-resizer").bounds().center();
+        window.drag(resizer, point(px(195.0), resizer.y), cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("sidebar").bounds().size.width, px(88.0));
+        assert!(window.try_find("sidebar-search").is_none());
+        let new_bot = window.find("sidebar-new-bot").bounds();
+        let plugins = window.find("sidebar-plugins").bounds();
+        let account = window.find("sidebar-account").bounds();
+        assert!(new_bot.bottom() < plugins.top());
+        assert!(plugins.bottom() < account.top());
+    });
+    assert!(saved_prefs.borrow().last().unwrap().sidebar_compact);
+
+    save(cx, handle, &view, BotWindow::set_appearance, "rail");
+
+    drive(cx, handle, |window, cx| {
+        window.hover("roster-row-kenny", cx);
+    });
+    advance(cx, handle, 150);
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("rail-tooltip").label(), Some("Kenny"));
+    });
+
+    drive(cx, handle, |window, cx| {
+        let resizer = window.find("sidebar-resizer").bounds().center();
+        window.drag(resizer, point(px(215.0), resizer.y), cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("sidebar").bounds().size.width, px(88.0));
+    });
+
+    drive(cx, handle, |window, cx| {
+        let resizer = window.find("sidebar-resizer").bounds().center();
+        window.drag(resizer, point(px(280.0), resizer.y), cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("sidebar").bounds().size.width, px(280.0));
+        assert!(window.try_find("sidebar-search").is_some());
+    });
+
+    drive(cx, handle, |window, cx| {
+        window.click("sidebar-toggle", cx);
+    });
+    advance(cx, handle, 80);
+    let mid_w: f32 = cx
+        .update_window(handle, |_, window, _| {
+            window.find("sidebar").bounds().size.width.into()
+        })
+        .unwrap();
+    assert!(
+        mid_w > 88.0 && mid_w < 280.0,
+        "sidebar collapse should animate over 200ms, got {mid_w}"
+    );
+    advance(cx, handle, 150);
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("sidebar").bounds().size.width, px(88.0));
+    });
+
+    drive(cx, handle, |window, cx| {
+        window.press("cmd-b", cx);
+    });
+    advance(cx, handle, 220);
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("sidebar").bounds().size.width, px(280.0));
+    });
+
+    resize_window(cx, handle, 760.0, 760.0);
+    advance(cx, handle, 220);
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("sidebar").bounds().size.width, px(280.0));
+    });
+    save(cx, handle, &view, BotWindow::set_appearance, "width-760");
+
+    resize_window(cx, handle, 512.0, 760.0);
+    advance(cx, handle, 220);
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("sidebar").bounds().size.width, px(88.0));
+        assert!(window.try_find("sidebar-search").is_none());
+    });
+    save(cx, handle, &view, BotWindow::set_appearance, "width-512");
+
+    let (reopened, _) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        |window, cx| {
+            cx.new(|cx| {
+                BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows: Vec::new(),
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs {
+                            sidebar_width: 340.0,
+                            sidebar_compact: true,
+                            details_width: 360.0,
+                        },
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
+    drive(cx, reopened, |window, cx| {
+        assert_eq!(window.find("sidebar").bounds().size.width, px(88.0));
+        window.click("sidebar-toggle", cx);
+    });
+    advance(cx, reopened, 220);
+    drive(cx, reopened, |window, _| {
+        assert_eq!(window.find("sidebar").bounds().size.width, px(340.0));
+    });
+}
+
+fn assert_pinned_tiles_and_star_badge(cx: &mut HeadlessAppContext) {
+    let bots = vec![
+        make_bot("p0", "Main", "Hello", true, true),
+        make_bot("p1", "Two", "Second", true, false),
+        make_bot("p2", "Three", "Third", true, false),
+        make_bot("p3", "Four", "Fourth", true, false),
+        make_bot("u0", "Regular", "Plain row", false, false),
+    ];
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                BotWindow::new(
+                    WindowState {
+                        bots,
+                        selected: Some("p0".to_owned()),
+                        rows: Vec::new(),
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
+
+    drive(cx, handle, |window, _| {
+        let pinned = window.find("sidebar-pinned").bounds();
+        let regular = window.find("roster-row-u0").bounds();
+        assert!(pinned.bottom() <= regular.top());
+
+        let t0 = window.find("roster-row-p0").bounds();
+        let t1 = window.find("roster-row-p1").bounds();
+        let t2 = window.find("roster-row-p2").bounds();
+        let t3 = window.find("roster-row-p3").bounds();
+        assert_eq!(t0.origin.y, t1.origin.y);
+        assert_eq!(t1.origin.y, t2.origin.y);
+        assert!(t3.origin.y > t0.bottom());
+
+        for id in [
+            "roster-row-p0",
+            "roster-row-p1",
+            "roster-row-p2",
+            "roster-row-p3",
+        ] {
+            let av = window.within(id).find("roster-avatar").bounds();
+            assert_eq!(av.size, size(px(60.0), px(60.0)));
+        }
+        assert!(
+            window
+                .within("roster-row-p0")
+                .try_find("roster-star-badge")
+                .is_some()
+        );
+        assert!(
+            window
+                .within("roster-row-p1")
+                .try_find("roster-star-badge")
+                .is_none()
+        );
+    });
+    save(cx, handle, &view, BotWindow::set_appearance, "pinned");
+}
+
+fn assert_header_and_details_responsive(cx: &mut HeadlessAppContext) {
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        |window, cx| {
+            cx.new(|cx| {
+                BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows: replay(TOOL_RECORDING, None).rows().to_vec(),
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
+
+    drive(cx, handle, |window, _| {
+        let pill = window.find("chat-header-identity").bounds();
+        let col = window.find("chat-column").bounds();
+        assert_eq!(pill.size.height, px(40.0));
+        let pill_cx: f32 = pill.center().x.into();
+        let col_cx: f32 = col.center().x.into();
+        assert!((pill_cx - col_cx).abs() <= 1.0);
+        assert_eq!(
+            window.find("chat-header-avatar").bounds().size,
+            size(px(24.0), px(24.0))
+        );
+        assert!(window.try_find("chat-header-chevron").is_none());
+        let details_btn = window.find("chat-header-inspector").bounds();
+        assert!(details_btn.size.width > px(36.0));
+        assert!(window.try_find("chat-header-inspector-label").is_some());
+    });
+
+    drive(cx, handle, |window, cx| {
+        window.hover("chat-header-identity", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("chat-header-chevron").is_some());
+        window.click("chat-header-identity", cx);
+    });
+    advance(cx, handle, 100);
+    let mid_details: f32 = cx
+        .update_window(handle, |_, window, _| {
+            window.find("inspector").bounds().size.width.into()
+        })
+        .unwrap();
+    assert!(
+        mid_details > 0.0 && mid_details < 320.0,
+        "details panel must slide over 300ms, got {mid_details}"
+    );
+    advance(cx, handle, 250);
+    drive(cx, handle, |window, _| {
+        let insp = window.find("inspector").bounds();
+        let col = window.find("chat-column").bounds();
+        assert_eq!(insp.size.width, px(320.0));
+        assert!(window.try_find("inspector-overlay").is_none());
+        assert!(col.right() <= insp.left() + px(0.5));
+        assert!(window.try_find("chat-header-inspector-label").is_none());
+        assert_eq!(
+            window.find("chat-header-inspector").bounds().size,
+            size(px(36.0), px(36.0))
+        );
+    });
+
+    drive(cx, handle, |window, cx| {
+        let handle_pt = window.find("inspector-resizer").bounds().center();
+        window.drag(handle_pt, point(handle_pt.x - px(16.0), handle_pt.y), cx);
+    });
+    drive(cx, handle, |window, cx| {
+        let width: f32 = window.find("inspector").bounds().size.width.into();
+        assert!(width > 320.0 && width <= 336.5, "got {width}");
+        let handle_pt = window.find("inspector-resizer").bounds().center();
+        window.drag(handle_pt, point(handle_pt.x + px(40.0), handle_pt.y), cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find("inspector").bounds().size.width, px(300.0));
+        window.double_click("inspector-resizer", cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("inspector").bounds().size.width, px(320.0));
+    });
+
+    resize_window(cx, handle, 760.0, 760.0);
+    advance(cx, handle, 350);
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("inspector-overlay").is_some());
+        let insp = window.find("inspector").bounds();
+        let pane = window.find("chat-pane").bounds();
+        let col = window.find("chat-column").bounds();
+        assert_eq!(insp.size.width, px(320.0));
+        assert_eq!(pane.right() - insp.right(), px(16.0));
+        assert_eq!(col.size.width, pane.size.width);
+        assert!(window.try_find("chat-header-inspector-label").is_none());
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "details-overlay-760",
+    );
+
+    resize_window(cx, handle, 512.0, 760.0);
+    advance(cx, handle, 350);
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("inspector-overlay").is_some());
+        let insp = window.find("inspector").bounds();
+        let pane = window.find("chat-pane").bounds();
+        assert_eq!(insp.size.width, px(320.0));
+        assert_eq!(pane.right() - insp.right(), px(16.0));
+        assert!(window.try_find("chat-header-inspector-label").is_none());
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "details-overlay-512",
+    );
+}
+
+fn assert_bubbles_tint_emoji_and_grouping(cx: &mut HeadlessAppContext) {
+    let rows: Vec<Row> = serde_json::from_value(serde_json::json!([
+        {"id": 1, "body": {"User": {"submission_id": "u1", "text": "First user line"}}},
+        {"id": 2, "body": {"User": {"submission_id": "u2", "text": "Second user line"}}},
+        {"id": 3, "body": {"Assistant": {"turn_id": "a1", "segment": 0, "text": "First bot reply with [a link](https://example.com)", "streaming": false}}},
+        {"id": 4, "body": {"Assistant": {"turn_id": "a1", "segment": 1, "text": "Second bot reply", "streaming": false}}},
+        {"id": 5, "body": {"User": {"submission_id": "u3", "text": "🎉"}}},
+        {"id": 6, "body": {"Assistant": {"turn_id": "a2", "segment": 0, "text": "👍🏽", "streaming": false}}},
+    ]))
+    .unwrap();
+    let bots = five_bots();
+    let bot_color = Identity::from_name("kenny").color;
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                BotWindow::new(
+                    WindowState {
+                        bots,
+                        selected: Some("kenny".to_owned()),
+                        rows,
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
+
+    drive(cx, handle, |window, _| {
+        let pane = window.find("transcript").bounds();
+        let users = window.find_all("transcript-user");
+        let bots_rows = window.find_all("transcript-assistant");
+        assert_eq!(users.len(), 3);
+        assert_eq!(bots_rows.len(), 3);
+
+        let u0 = users[0].bounds();
+        let u1 = users[1].bounds();
+        let b0 = bots_rows[0].bounds();
+        let b1 = bots_rows[1].bounds();
+        let emoji_u = users[2].bounds();
+        let emoji_b = bots_rows[2].bounds();
+
+        assert_eq!(u0.size.height, px(36.0));
+        assert_eq!(u1.size.height, px(36.0));
+        assert_eq!(b1.size.height, px(36.0));
+
+        assert_eq!(u1.top() - u0.bottom(), px(4.0));
+        assert_eq!(b0.top() - u1.bottom(), px(16.0));
+        assert_eq!(b1.top() - b0.bottom(), px(4.0));
+
+        assert!(u0.right() > pane.center().x);
+        assert!(b0.left() < pane.center().x);
+
+        assert_eq!(emoji_u.size.height, px(38.0));
+        assert_eq!(emoji_b.size.height, px(38.0));
+    });
+
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        drive(cx, handle, |_, cx| {
+            view.update(cx, |this, cx| this.set_appearance(appearance, cx));
+        });
+        let (u0, emoji_u) = cx
+            .update_window(handle, |_, window, _| {
+                let users = window.find_all("transcript-user");
+                (users[0].bounds(), users[2].bounds())
+            })
+            .unwrap();
+        let bubble_px = sample_pixel(cx, handle, point(u0.origin.x + px(4.0), u0.center().y));
+        let accent = tokens::bot_accent(bot_color, appearance);
+        assert_rgb_close(
+            bubble_px,
+            hex_rgba_rgb(accent.bubble_user),
+            &format!("{appearance:?} user bubble tint"),
+        );
+
+        let emoji_bg = sample_pixel(
+            cx,
+            handle,
+            point(emoji_u.origin.x + px(1.0), emoji_u.origin.y + px(1.0)),
+        );
+        let palette = tokens::palette(appearance);
+        assert_rgb_close(
+            emoji_bg,
+            hex_rgb(palette.bg_pane),
+            &format!("{appearance:?} standalone emoji has no bubble"),
+        );
+    }
+    save(cx, handle, &view, BotWindow::set_appearance, "bubbles");
+}
+
+fn assert_composer_shape_model_and_keys(cx: &mut HeadlessAppContext) {
+    let sent: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let sent_capture = sent.clone();
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows: Vec::new(),
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    move |text, _, _| sent_capture.borrow_mut().push(text),
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
+
+    drive(cx, handle, |window, _| {
+        let comp = window.find("composer").bounds();
+        assert_eq!(comp.size.width, px(640.0));
+        assert_eq!(comp.size.height, px(44.0));
+        assert!(window.try_find("composer-controls-row").is_none());
+        assert_eq!(
+            window.find("composer-attach").bounds().size,
+            size(px(28.0), px(28.0))
+        );
+        let send = window.find("composer-send").bounds();
+        assert_eq!(send.size, size(px(28.0), px(28.0)));
+        let model = window.find("composer-model");
+        assert_eq!(model.label(), Some("claude-sonnet-4"));
+        assert!(model.bounds().right() < send.left());
+    });
+
+    resize_window(cx, handle, 760.0, 760.0);
+    advance(cx, handle, 250);
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("composer").bounds().size.width, px(448.0));
+    });
+
+    resize_window(cx, handle, 512.0, 760.0);
+    advance(cx, handle, 250);
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("composer").bounds().size.width, px(392.0));
+    });
+
+    resize_window(cx, handle, 1040.0, 760.0);
+    advance(cx, handle, 250);
+
+    drive(cx, handle, |window, cx| {
+        window.click("composer-input", cx);
+        window.input("Hello", cx);
+    });
+    advance(cx, handle, 80);
+    let mid_h: f32 = cx
+        .update_window(handle, |_, window, _| {
+            window.find("composer").bounds().size.height.into()
+        })
+        .unwrap();
+    assert!(
+        mid_h > 44.0 && mid_h < 76.0,
+        "composer should animate height over 300ms, got {mid_h}"
+    );
+    advance(cx, handle, 260);
+    drive(cx, handle, |window, _| {
+        let input_row = window.find("composer-input-row").bounds();
+        let controls_row = window.find("composer-controls-row").bounds();
+        assert!(input_row.bottom() <= controls_row.top() + px(0.5));
+        assert!(window.find("composer").bounds().size.height >= px(76.0));
+    });
+    save(
+        cx,
+        handle,
+        &view,
+        BotWindow::set_appearance,
+        "composer-expanded",
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.press("shift-enter", cx);
+        window.input("line 2", cx);
+    });
+    assert!(sent.borrow().is_empty());
+    advance(cx, handle, 350);
+    let two_line_h: f32 = cx
+        .update_window(handle, |_, window, _| {
+            window.find("composer").bounds().size.height.into()
+        })
+        .unwrap();
+    assert!(
+        two_line_h >= 95.0,
+        "shift-enter should grow composer: {two_line_h}"
+    );
+
+    for line in 3..=8 {
+        drive(cx, handle, |window, cx| {
+            window.press("shift-enter", cx);
+            window.input(&format!("line {line}"), cx);
+        });
+    }
+    advance(cx, handle, 350);
+    let capped_h: f32 = cx
+        .update_window(handle, |_, window, _| {
+            window.find("composer").bounds().size.height.into()
+        })
+        .unwrap();
+    assert!(
+        capped_h <= 180.0,
+        "composer must cap at 6 lines then scroll, got {capped_h}"
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.press("enter", cx);
+    });
+    assert_eq!(sent.borrow().len(), 1);
+    assert!(sent.borrow()[0].contains('\n'));
+    advance(cx, handle, 350);
+    drive(cx, handle, |window, _| {
+        assert_eq!(window.find("composer").bounds().size.height, px(44.0));
+    });
+}
+
+fn assert_scroll_to_bottom_and_motion(cx: &mut HeadlessAppContext) {
+    let streaming = streaming_overflow_session();
+    let mut rows = streaming.rows().to_vec();
+    let initial_rows = rows.clone();
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows: initial_rows,
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
+
+    drive(cx, handle, |window, cx| {
+        window.render_frame(cx);
+        assert!(newest_reply_is_in_view(window));
+        assert!(window.try_find("scroll-to-bottom").is_none());
+    });
+
+    drive(cx, handle, |_, cx| {
+        let transcript = view.read(cx).transcript().read(cx);
+        transcript.list_state().scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.0),
+        });
+        view.update(cx, |_, cx| cx.notify());
+    });
+    advance(cx, handle, 40);
+    let mid_y: f32 = cx
+        .update_window(handle, |_, window, _| {
+            window.find("scroll-to-bottom").bounds().origin.y.into()
+        })
+        .unwrap();
+    advance(cx, handle, 150);
+    drive(cx, handle, |window, _| {
+        let btn = window.find("scroll-to-bottom").bounds();
+        let pane = window.find("transcript").bounds();
+        assert_eq!(btn.size, size(px(32.0), px(32.0)));
+        let btn_cx: f32 = btn.center().x.into();
+        let pane_cx: f32 = pane.center().x.into();
+        assert!((btn_cx - pane_cx).abs() <= 1.0);
+        let settled_y: f32 = btn.origin.y.into();
+        assert!(
+            settled_y < mid_y,
+            "scroll-to-bottom should rise 6px during fade: mid={mid_y}, settled={settled_y}"
+        );
+    });
+    save(cx, handle, &view, BotWindow::set_appearance, "scroll-btn");
+
+    drive(cx, handle, |window, cx| {
+        window.click("scroll-to-bottom", cx);
+    });
+    advance(cx, handle, 200);
+    drive(cx, handle, |window, _| {
+        assert!(newest_reply_is_in_view(window));
+        assert!(window.try_find("scroll-to-bottom").is_none());
+    });
+
+    let new_row: Row = serde_json::from_value(serde_json::json!({
+        "id": 999,
+        "body": {"User": {"submission_id": "anim-1", "text": "Fresh animated row"}}
+    }))
+    .unwrap();
+    rows.push(new_row);
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_rows(&rows, cx));
+    });
+    let start_y: f32 = cx
+        .update_window(handle, |_, window, _| {
+            window
+                .find_by_label("Fresh animated row")
+                .bounds()
+                .origin
+                .y
+                .into()
+        })
+        .unwrap();
+    advance(cx, handle, 260);
+    let end_y: f32 = cx
+        .update_window(handle, |_, window, _| {
+            window
+                .find_by_label("Fresh animated row")
+                .bounds()
+                .origin
+                .y
+                .into()
+        })
+        .unwrap();
+    let rise = start_y - end_y;
+    assert!(
+        (rise - 12.0).abs() <= 1.0,
+        "new row should slide up 12px over 240ms, got delta {rise}"
+    );
+
+    let btn_center = cx
+        .update_window(handle, |_, window, _| {
+            assert_eq!(
+                window.find("sidebar-new-bot-surface").bounds().size,
+                size(px(36.0), px(36.0))
+            );
+            window.find("sidebar-new-bot").bounds().center()
+        })
+        .unwrap();
+    drive(cx, handle, |window, cx| {
+        window.dispatch_event(
+            MouseDownEvent {
+                position: btn_center,
+                button: MouseButton::Left,
+                click_count: 1,
+                modifiers: Modifiers::none(),
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
+    drive(cx, handle, |window, cx| {
+        let pressed_w: f32 = window
+            .find("sidebar-new-bot-surface")
+            .bounds()
+            .size
+            .width
+            .into();
+        assert!(
+            pressed_w < 36.0 && (pressed_w - 36.0 * 0.98).abs() <= 0.5,
+            "pressed button should scale to 0.98, got {pressed_w}"
+        );
+        window.dispatch_event(
+            MouseUpEvent {
+                position: btn_center,
+                button: MouseButton::Left,
+                click_count: 1,
+                modifiers: Modifiers::none(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
 }
 
 fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
@@ -532,25 +1380,31 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
     let streaming = streaming_overflow_session();
     let rows = streaming.rows().to_vec();
 
-    let (handle, view) = open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
-        cx.new(|cx| {
-            BotWindow::new(
-                WindowState {
-                    bots,
-                    selected: Some("pin-bot".to_owned()),
-                    rows,
-                    link: Link::Online,
-                    server: "hermes.example.com".to_owned(),
-                    now_unix: NOW_UNIX,
-                    utc_offset: 0,
-                    avatar_t: SAMPLE_T,
-                },
-                |_, _, _| {},
-                window,
-                cx,
-            )
-        })
-    });
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                BotWindow::new(
+                    WindowState {
+                        bots,
+                        selected: Some("pin-bot".to_owned()),
+                        rows,
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -605,34 +1459,40 @@ fn assert_approval_card_answers(cx: &mut HeadlessAppContext) {
     let answers: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
     let capture = answers.clone();
 
-    let (handle, view) = open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
-        cx.new(|cx| {
-            let mut view = BotWindow::new(
-                WindowState {
-                    bots: five_bots(),
-                    selected: Some("kenny".to_owned()),
-                    rows,
-                    link: Link::Online,
-                    server: "hermes.example.com".to_owned(),
-                    now_unix: NOW_UNIX,
-                    utc_offset: 0,
-                    avatar_t: SAMPLE_T,
-                },
-                |_, _, _| {},
-                window,
-                cx,
-            );
-            view.set_on_answer(
-                Rc::new(move |prompt_id, choice, _, _| {
-                    capture
-                        .borrow_mut()
-                        .push((prompt_id.to_owned(), choice.to_owned()));
-                }),
-                cx,
-            );
-            view
-        })
-    });
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                let mut view = BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows,
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                );
+                view.set_on_answer(
+                    Rc::new(move |prompt_id, choice, _, _| {
+                        capture
+                            .borrow_mut()
+                            .push((prompt_id.to_owned(), choice.to_owned()));
+                    }),
+                    cx,
+                );
+                view
+            })
+        },
+    );
 
     save(cx, handle, &view, BotWindow::set_appearance, "approval");
 
@@ -686,30 +1546,36 @@ fn assert_stop_button_and_working_indicator(cx: &mut HeadlessAppContext) {
     let interrupt_capture = interrupts.clone();
     let initial_bots = bots.clone();
 
-    let (handle, view) = open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
-        cx.new(|cx| {
-            let mut view = BotWindow::new(
-                WindowState {
-                    bots: initial_bots,
-                    selected: Some("kenny".to_owned()),
-                    rows,
-                    link: Link::Online,
-                    server: "hermes.example.com".to_owned(),
-                    now_unix: NOW_UNIX,
-                    utc_offset: 0,
-                    avatar_t: 0.25,
-                },
-                move |text, _, _| sent_capture.borrow_mut().push(text),
-                window,
-                cx,
-            );
-            view.set_on_interrupt(
-                Rc::new(move |_, _| *interrupt_capture.borrow_mut() += 1),
-                cx,
-            );
-            view
-        })
-    });
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                let mut view = BotWindow::new(
+                    WindowState {
+                        bots: initial_bots,
+                        selected: Some("kenny".to_owned()),
+                        rows,
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: 0.25,
+                        prefs: WindowPrefs::default(),
+                    },
+                    move |text, _, _| sent_capture.borrow_mut().push(text),
+                    window,
+                    cx,
+                );
+                view.set_on_interrupt(
+                    Rc::new(move |_, _| *interrupt_capture.borrow_mut() += 1),
+                    cx,
+                );
+                view
+            })
+        },
+    );
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -722,6 +1588,20 @@ fn assert_stop_button_and_working_indicator(cx: &mut HeadlessAppContext) {
         assert!(window.try_find("composer-send").is_none());
     })
     .unwrap();
+    let stop_bounds = cx
+        .update_window(handle, |_, window, _| window.find("composer-stop").bounds())
+        .unwrap();
+    let stop_px = sample_pixel(
+        cx,
+        handle,
+        point(stop_bounds.origin.x + px(4.0), stop_bounds.center().y),
+    );
+    assert_rgb_close(
+        stop_px,
+        hex_rgb(tokens::LIGHT.danger_primary),
+        "stop button is red",
+    );
+
     let shot_a = cx.capture_screenshot(handle).unwrap();
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("working.png");
     shot_a.save(&path).unwrap();
@@ -801,25 +1681,31 @@ fn assert_stop_button_and_working_indicator(cx: &mut HeadlessAppContext) {
 
 fn assert_empty_chat(cx: &mut HeadlessAppContext) {
     let bots = five_bots();
-    let (handle, view) = open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
-        cx.new(|cx| {
-            BotWindow::new(
-                WindowState {
-                    bots,
-                    selected: Some("kenny".to_owned()),
-                    rows: Vec::new(),
-                    link: Link::Online,
-                    server: "hermes.example.com".to_owned(),
-                    now_unix: NOW_UNIX,
-                    utc_offset: 0,
-                    avatar_t: SAMPLE_T,
-                },
-                |_, _, _| {},
-                window,
-                cx,
-            )
-        })
-    });
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                BotWindow::new(
+                    WindowState {
+                        bots,
+                        selected: Some("kenny".to_owned()),
+                        rows: Vec::new(),
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -853,6 +1739,7 @@ fn assert_empty_chat(cx: &mut HeadlessAppContext) {
 
 fn open_markdown_window(
     cx: &mut HeadlessAppContext,
+    width: f32,
     height: f32,
 ) -> (AnyWindowHandle, Entity<BotWindow>) {
     let rows: Vec<Row> = serde_json::from_value(serde_json::json!([
@@ -873,7 +1760,7 @@ fn open_markdown_window(
     ]))
     .unwrap();
     let bots = five_bots();
-    open_window_sync(cx, REFERENCE_WINDOW_WIDTH, height, move |window, cx| {
+    open_window_sync(cx, width, height, move |window, cx| {
         cx.new(|cx| {
             BotWindow::new(
                 WindowState {
@@ -885,6 +1772,7 @@ fn open_markdown_window(
                     now_unix: NOW_UNIX,
                     utc_offset: 0,
                     avatar_t: SAMPLE_T,
+                    prefs: WindowPrefs::default(),
                 },
                 |_, _, _| {},
                 window,
@@ -895,7 +1783,7 @@ fn open_markdown_window(
 }
 
 fn render_markdown(cx: &mut HeadlessAppContext) {
-    let (handle, view) = open_markdown_window(cx, 1700.0);
+    let (handle, view) = open_markdown_window(cx, tokens::WINDOW_WIDTH, 1700.0);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("transcript-routine").is_some());
@@ -919,27 +1807,65 @@ fn render_markdown(cx: &mut HeadlessAppContext) {
     save(cx, handle, &view, BotWindow::set_appearance, "markdown");
 }
 
-fn assert_bubbles_and_banners_fit_the_reference_pane(cx: &mut HeadlessAppContext) {
-    let (handle, view) = open_markdown_window(cx, 2600.0);
+fn assert_bubbles_and_banners_fit_at_all_widths(cx: &mut HeadlessAppContext) {
+    let (handle, view) = open_markdown_window(cx, tokens::WINDOW_WIDTH, 2600.0);
+    for (win_w, expected_max) in [(1040.0, 560.0), (760.0, 358.4), (512.0, 310.0)] {
+        resize_window(cx, handle, win_w, 2600.0);
+        advance(cx, handle, 250);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let pane = window.find("transcript").bounds();
+            let bubbles = ["transcript-user", "transcript-assistant"]
+                .into_iter()
+                .flat_map(|id| window.find_all(id))
+                .map(|bubble| bubble.bounds())
+                .collect::<Vec<_>>();
+            assert_eq!(bubbles.len(), 4);
+            for bubble in bubbles {
+                assert!(
+                    bubble.size.width <= px(expected_max + 0.5) && bubble.right() < pane.right(),
+                    "at {win_w}px a bubble exceeded {expected_max}px: {bubble:?}"
+                );
+            }
+        })
+        .unwrap();
+        for link in [Link::Connecting, Link::Offline, Link::Refused] {
+            drive(cx, handle, |window, cx| {
+                view.update(cx, |view, cx| view.set_link(link, window, cx));
+            });
+            cx.update_window(handle, |_, window, _| {
+                let banner = window.find("link-banner").bounds();
+                let label = window.find("link-banner-label").bounds();
+                assert!(
+                    label.right() < banner.right(),
+                    "at {win_w}px the {link:?} banner does not fit"
+                );
+            })
+            .unwrap();
+        }
+        drive(cx, handle, |window, cx| {
+            view.update(cx, |view, cx| view.set_link(Link::Online, window, cx));
+        });
+    }
+
+    resize_window(cx, handle, 1040.0, 2600.0);
+    advance(cx, handle, 250);
     drive(cx, handle, |window, cx| {
-        window.click("chat-header-inspector", cx)
+        window.click("chat-header-inspector", cx);
     });
+    advance(cx, handle, 350);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         let pane = window.find("transcript").bounds();
-        assert_eq!(pane.size.width, px(REFERENCE_PANE_WIDTH));
-        let bubbles = ["transcript-user", "transcript-assistant"]
-            .into_iter()
-            .flat_map(|id| window.find_all(id))
-            .map(|bubble| bubble.bounds())
-            .collect::<Vec<_>>();
-        assert_eq!(bubbles.len(), 4);
-        for bubble in bubbles {
-            assert!(
-                bubble.size.width <= px(REFERENCE_BUBBLE_MAX_WIDTH + 0.5)
-                    && bubble.right() < pane.right(),
-                "a bubble is wider than the reference allows in its pane: {bubble:?}"
-            );
+        assert_eq!(pane.size.width, px(440.0));
+        for id in ["transcript-user", "transcript-assistant"] {
+            for bubble in window.find_all(id) {
+                let b = bubble.bounds();
+                assert!(
+                    b.size.width <= px(326.5) && b.right() < pane.right(),
+                    "docked 440px pane bubble exceeded 326px: {b:?}"
+                );
+            }
         }
     })
     .unwrap();
@@ -950,20 +1876,6 @@ fn assert_bubbles_and_banners_fit_the_reference_pane(cx: &mut HeadlessAppContext
         BotWindow::set_appearance,
         "markdown-narrow",
     );
-    for link in [Link::Connecting, Link::Offline, Link::Refused] {
-        drive(cx, handle, |window, cx| {
-            view.update(cx, |view, cx| view.set_link(link, window, cx));
-        });
-        cx.update_window(handle, |_, window, _| {
-            let banner = window.find("link-banner").bounds();
-            let label = window.find("link-banner-label").bounds();
-            assert!(
-                label.right() < banner.right(),
-                "the {link:?} banner does not fit the reference pane"
-            );
-        })
-        .unwrap();
-    }
 }
 
 fn has_light_block(rgba: &[u8], width: usize) -> bool {
@@ -992,22 +1904,27 @@ fn assert_connect_view(cx: &mut HeadlessAppContext) {
     let submitted: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
     let capture = submitted.clone();
 
-    let (handle, view) = open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
-        cx.new(|cx| {
-            ConnectView::new(
-                move |url, token, _, _| {
-                    let mut seen = capture.borrow_mut();
-                    seen.push((url.to_owned(), token.to_owned()));
-                    if seen.len() == 1 {
-                        return Err(REFUSAL.to_owned());
-                    }
-                    Ok(())
-                },
-                window,
-                cx,
-            )
-        })
-    });
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                ConnectView::new(
+                    move |url, token, _, _| {
+                        let mut seen = capture.borrow_mut();
+                        seen.push((url.to_owned(), token.to_owned()));
+                        if seen.len() == 1 {
+                            return Err(REFUSAL.to_owned());
+                        }
+                        Ok(())
+                    },
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
 
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1065,18 +1982,6 @@ fn assert_connect_view(cx: &mut HeadlessAppContext) {
     assert_eq!(submitted.borrow().len(), 2);
 }
 
-fn drive(
-    cx: &mut HeadlessAppContext,
-    handle: AnyWindowHandle,
-    act: impl FnOnce(&mut Window, &mut App),
-) {
-    cx.update_window(handle, |_, window, cx| act(window, cx))
-        .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-        .unwrap();
-}
-
 fn save<V: 'static>(
     cx: &mut HeadlessAppContext,
     handle: AnyWindowHandle,
@@ -1121,57 +2026,67 @@ fn open_details_window(
     bots[0].model = "fake-model".to_owned();
     let created = created.clone();
     let asked = asked.clone();
-    open_window_sync(cx, 1024.0, 768.0, move |window, cx| {
-        cx.new(|cx| {
-            let mut view = BotWindow::new(
-                WindowState {
-                    bots,
-                    selected: Some("kenny".to_owned()),
-                    rows: replay(TOOL_RECORDING, None).rows().to_vec(),
-                    link: Link::Online,
-                    server: "hermes.example.com".to_owned(),
-                    now_unix: NOW_UNIX,
-                    utc_offset: 0,
-                    avatar_t: SAMPLE_T,
-                },
-                |_, _, _| {},
-                window,
-                cx,
-            );
-            view.set_on_create(Rc::new(move |name, description, _, _| {
-                created
-                    .borrow_mut()
-                    .push((name.to_owned(), description.to_owned()));
-            }));
-            for (wire, name) in [
-                (
-                    BotWindow::set_on_inspect as fn(&mut BotWindow, _),
-                    "inspect",
-                ),
-                (BotWindow::set_on_plugins, "plugins"),
-                (BotWindow::set_on_sign_out, "sign out"),
-            ] {
-                let asked = asked.clone();
-                wire(
-                    &mut view,
-                    Rc::new(move |_, _| asked.borrow_mut().push(name)),
+    open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                let mut view = BotWindow::new(
+                    WindowState {
+                        bots,
+                        selected: Some("kenny".to_owned()),
+                        rows: replay(TOOL_RECORDING, None).rows().to_vec(),
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
                 );
-            }
-            view
-        })
-    })
+                view.set_on_create(Rc::new(move |name, description, _, _| {
+                    created
+                        .borrow_mut()
+                        .push((name.to_owned(), description.to_owned()));
+                }));
+                for (wire, name) in [
+                    (
+                        BotWindow::set_on_inspect as fn(&mut BotWindow, _),
+                        "inspect",
+                    ),
+                    (BotWindow::set_on_plugins, "plugins"),
+                    (BotWindow::set_on_sign_out, "sign out"),
+                ] {
+                    let asked = asked.clone();
+                    wire(
+                        &mut view,
+                        Rc::new(move |_, _| asked.borrow_mut().push(name)),
+                    );
+                }
+                view
+            })
+        },
+    )
 }
 
 fn assert_chrome_and_search(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
     drive(cx, handle, |window, cx| {
-        for button in [
-            "sidebar-new-bot",
-            "chat-header-inspector",
-            "composer-attach",
-        ] {
-            assert_eq!(window.find(button).bounds().size, size(px(28.0), px(28.0)));
-        }
-        assert_eq!(window.find("chat-header").bounds().size.height, px(44.0));
+        assert_eq!(
+            window.find("sidebar-new-bot").bounds().size,
+            size(px(36.0), px(36.0))
+        );
+        assert_eq!(
+            window.find("composer-attach").bounds().size,
+            size(px(28.0), px(28.0))
+        );
+        assert_eq!(
+            window.find("chat-header-identity").bounds().size.height,
+            px(40.0)
+        );
         for row in ["sidebar-plugins", "sidebar-account"] {
             assert_eq!(window.find(row).bounds().size.height, px(40.0), "{row}");
         }
@@ -1218,8 +2133,19 @@ fn assert_new_bot_dialog(
         assert!(window.try_find("new-bot").is_none());
         window.click("sidebar-new-bot", cx);
     });
+    let enter_start_w: f32 = cx
+        .update_window(handle, |_, window, _| {
+            window.find("new-bot-card").bounds().size.width.into()
+        })
+        .unwrap();
+    assert!(
+        (enter_start_w - 360.0 * 0.97).abs() <= 1.0,
+        "dialog should start at scale 0.97, got width {enter_start_w}"
+    );
+    advance(cx, handle, 220);
     drive(cx, handle, |window, cx| {
         assert_eq!(window.find("new-bot").role(), Some(Role::Dialog));
+        assert_eq!(window.find("new-bot-card").bounds().size.width, px(360.0));
         window.click("new-bot-create", cx);
         window.input("scout", cx);
         window.click("new-bot-description", cx);
@@ -1273,6 +2199,7 @@ fn assert_new_bot_dialog(
     assert_eq!(created.borrow()[1].0, "scout2");
     settle(cx, pending("scout2"));
     settle(cx, Creation::Idle);
+    advance(cx, handle, 200);
     drive(cx, handle, |window, _| {
         assert!(window.try_find("new-bot").is_none());
     });
@@ -1284,10 +2211,22 @@ fn assert_new_bot_dialog(
     ];
     for dismiss in dismissals {
         drive(cx, handle, |window, cx| window.click("sidebar-new-bot", cx));
+        advance(cx, handle, 220);
         drive(cx, handle, |window, cx| {
             assert!(window.try_find("new-bot").is_some());
             dismiss(window, cx);
         });
+        advance(cx, handle, 80);
+        let exiting_w: f32 = cx
+            .update_window(handle, |_, window, _| {
+                window.find("new-bot-card").bounds().size.width.into()
+            })
+            .unwrap();
+        assert!(
+            exiting_w < 360.0,
+            "dialog should scale down during 160ms exit, got {exiting_w}"
+        );
+        advance(cx, handle, 120);
         drive(cx, handle, |window, _| {
             assert!(window.try_find("new-bot").is_none());
         });
@@ -1319,7 +2258,7 @@ fn assert_details_panel(
             schedule: "Every Friday at 5:00 PM".to_owned(),
             enabled: false,
             next_run: None,
-            state: "paused".to_owned(),
+            state: "scheduled".to_owned(),
             last_run: None,
             last_status: None,
             prompt_preview: String::new(),
@@ -1330,9 +2269,9 @@ fn assert_details_panel(
         window.click("chat-header-inspector", cx);
     });
     assert_eq!(asked.borrow().as_slice(), ["inspect"]);
+    advance(cx, handle, 350);
     drive(cx, handle, |window, cx| {
         assert_eq!(window.find("inspector").bounds().size.width, px(320.0));
-        assert!(window.try_find("chat-header-inspector").is_none());
         assert_eq!(
             window.find("inspector-description").label(),
             Some("Keeps the release on track")
@@ -1366,6 +2305,7 @@ fn assert_details_panel(
         assert!(window.try_find("inspector-description").is_none());
         window.click("inspector-close", cx);
     });
+    advance(cx, handle, 350);
     drive(cx, handle, |window, _| {
         assert!(window.try_find("inspector").is_none());
         assert!(window.try_find("chat-header-inspector").is_some());
@@ -1462,12 +2402,18 @@ fn main() {
     render_shell(&mut cx);
     render_avatars(&mut cx);
     render_window_and_assert(&mut cx);
+    assert_sidebar_resize_rail_and_persistence(&mut cx);
+    assert_pinned_tiles_and_star_badge(&mut cx);
+    assert_header_and_details_responsive(&mut cx);
+    assert_bubbles_tint_emoji_and_grouping(&mut cx);
+    assert_composer_shape_model_and_keys(&mut cx);
+    assert_scroll_to_bottom_and_motion(&mut cx);
     assert_roster_ordering_and_streaming_tail(&mut cx);
     assert_approval_card_answers(&mut cx);
     assert_stop_button_and_working_indicator(&mut cx);
     assert_empty_chat(&mut cx);
     render_markdown(&mut cx);
-    assert_bubbles_and_banners_fit_the_reference_pane(&mut cx);
+    assert_bubbles_and_banners_fit_at_all_widths(&mut cx);
     assert_connect_view(&mut cx);
     assert_dialog_details_and_pages(&mut cx);
 }

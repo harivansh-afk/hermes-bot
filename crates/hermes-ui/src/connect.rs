@@ -8,8 +8,8 @@ use gpui_kit::{
 use hermes_avatar::{Identity, still};
 
 use crate::form::{
-    ButtonKind, card, card_button, card_error, card_header, field_editor_style, labeled_field,
-    text_field,
+    ButtonKind, CardButton, card, card_button, card_error, card_header, field_editor_style,
+    labeled_field, text_field,
 };
 use crate::tokens::{self, Appearance};
 
@@ -118,6 +118,19 @@ impl Render for ConnectView {
         let submit = Rc::new(move |window: &mut Window, cx: &mut App| {
             entity.update(cx, |this, cx| this.submit(window, cx));
         });
+        let can_submit = self.can_submit(cx);
+        let connect_btn = card_button(
+            CardButton {
+                id: "connect-submit",
+                label: "Connect",
+                kind: ButtonKind::Primary,
+                enabled: can_submit,
+                palette,
+                on_click: submit,
+            },
+            window,
+            cx,
+        );
 
         div()
             .id("connect-view")
@@ -126,8 +139,8 @@ impl Render for ConnectView {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(palette.panel))
-            .text_color(rgb(palette.ink))
+            .bg(rgb(palette.bg_pane))
+            .text_color(rgb(palette.text_primary))
             .child(
                 card(palette)
                     .child(card_header(
@@ -155,14 +168,7 @@ impl Render for ConnectView {
                     .when_some(self.error.clone(), |d, message| {
                         d.child(card_error("connect-error", message, palette))
                     })
-                    .child(div().flex().child(card_button(
-                        "connect-submit",
-                        "Connect",
-                        ButtonKind::Primary,
-                        self.can_submit(cx),
-                        palette,
-                        submit,
-                    ))),
+                    .child(div().flex().child(connect_btn)),
             )
     }
 }
