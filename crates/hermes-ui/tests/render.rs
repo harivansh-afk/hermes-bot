@@ -5640,7 +5640,12 @@ fn assert_row_hover_menus_and_jitter_clicks(cx: &mut HeadlessAppContext) {
             window,
             menu,
             &[
-                &["ctx-bot-pin", "ctx-bot-move-section", "ctx-bot-unread"],
+                &[
+                    "ctx-bot-new-chat",
+                    "ctx-bot-pin",
+                    "ctx-bot-move-section",
+                    "ctx-bot-unread",
+                ],
                 &["ctx-bot-rename"],
                 &["ctx-bot-hide", "ctx-bot-delete"],
             ],
@@ -5666,7 +5671,11 @@ fn assert_row_hover_menus_and_jitter_clicks(cx: &mut HeadlessAppContext) {
         );
         assert!(window.try_find("ctx-bot-rename").is_none());
         assert!(window.try_find("ctx-bot-delete").is_none());
-        assert_menu_stack(window, menu, &[&["ctx-bot-unread"], &["ctx-bot-hide"]]);
+        assert_menu_stack(
+            window,
+            menu,
+            &[&["ctx-bot-new-chat", "ctx-bot-unread"], &["ctx-bot-hide"]],
+        );
         window.press("escape", cx);
     });
 
@@ -7685,6 +7694,63 @@ fn crop_bounds(
 }
 
 fn assert_first_launch_rows_and_subrows(cx: &mut HeadlessAppContext) {
+    let first = Rc::new(RefCell::new(SidebarLog::default()));
+    let (launch, launch_view) =
+        open_sidebar_v2_window(cx, five_bots(), "kenny", Vec::new(), None, &first);
+    let elevated = hex_rgb(tokens::palette(Appearance::Light).bg_elevated);
+    let tile = cx
+        .update_window(launch, |_, window, _| {
+            let tile = window.find("roster-row-kenny").bounds();
+            assert_eq!(
+                tile,
+                bounds(point(px(72.0), px(70.0)), size(px(95.0), px(92.0))),
+                "first launch tile"
+            );
+            assert_eq!(
+                row_fill(window, "ada").origin,
+                point(px(12.0), px(180.0)),
+                "first launch row"
+            );
+            assert!(
+                window.try_find("sidebar-chats-reveal-kenny").is_none(),
+                "only the Bot Chat shows no sub-rows"
+            );
+            tile
+        })
+        .unwrap();
+    assert_eq!(
+        sample_pixel(cx, launch, point(tile.left() + px(4.0), tile.center().y))[..3],
+        elevated,
+        "selected tile fill"
+    );
+    let set_chats = |cx: &mut HeadlessAppContext, chats: Vec<ChatSummary>| {
+        drive(cx, launch, |_, cx| {
+            launch_view.update(cx, |win, cx| win.set_chats(&chats, cx));
+        });
+        advance(cx, launch, 200);
+    };
+    set_chats(cx, sample_sidebar_v2_chats());
+    drive(cx, launch, |window, _| {
+        assert!(
+            window.try_find("chat-row-sid-run").is_some(),
+            "a side chat opens the list"
+        );
+    });
+    set_chats(cx, sample_sidebar_v2_chats()[..1].to_vec());
+    drive(cx, launch, |window, _| {
+        assert!(
+            window.try_find("sidebar-chats-reveal-kenny").is_none(),
+            "the last side chat gone collapses the list"
+        );
+    });
+    drive(cx, launch, |window, cx| {
+        mac_right_click(window, cx, tile.center())
+    });
+    drive(cx, launch, |window, cx| {
+        window.click("ctx-bot-new-chat", cx)
+    });
+    assert_eq!(first.borrow().created_chats, ["kenny"]);
+
     let log = Rc::new(RefCell::new(SidebarLog::default()));
     let mut bots = five_bots();
     bots[3].preview = String::new();

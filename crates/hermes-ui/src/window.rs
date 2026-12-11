@@ -2027,6 +2027,15 @@ impl BotWindow {
                 });
             }
         });
+        let on_new_chat: ClickHandler = Rc::new({
+            let actions = actions.clone();
+            let profile = profile.clone();
+            move |window, cx| {
+                if let Some(h) = actions.on_create_chat.clone() {
+                    h(&profile, window, cx);
+                }
+            }
+        });
         let on_unread_toggle: ClickHandler = Rc::new({
             let actions = actions.clone();
             let profile = profile.clone();
@@ -2115,6 +2124,7 @@ impl BotWindow {
             &sections,
             position,
             BotMenuCallbacks {
+                on_new_chat,
                 on_pin_toggle,
                 on_move_to_section,
                 on_new_section,
