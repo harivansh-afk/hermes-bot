@@ -47,6 +47,7 @@ pub(crate) struct BotChat {
     pub(crate) running: bool,
     pub(crate) is_bot_chat: bool,
     pub(crate) model: String,
+    pub(crate) source: String,
     pub(crate) provider: String,
     pub(crate) pending_model: Option<String>,
     pub(crate) revision: u64,
@@ -75,6 +76,7 @@ impl BotChat {
             running: false,
             is_bot_chat,
             model,
+            source: String::new(),
             provider: String::new(),
             pending_model: None,
             revision: 0,
@@ -109,6 +111,7 @@ impl BotChat {
             running: snapshot.running,
             is_bot_chat,
             model: snapshot.info.model.clone().unwrap_or_default(),
+            source: String::new(),
             provider: snapshot.info.provider.clone().unwrap_or_default(),
             pending_model: None,
             revision: snapshot.revision,
@@ -167,6 +170,7 @@ impl BotChat {
             running,
             is_bot_chat: self.is_bot_chat,
             model: self.model.clone(),
+            source: self.source.clone(),
         }
     }
 
@@ -193,6 +197,9 @@ impl BotChat {
         }
         if let Some(model) = row.model.as_ref().filter(|m| !m.is_empty()) {
             self.model.clone_from(model);
+        }
+        if let Some(source) = row.source.as_ref().filter(|s| !s.is_empty()) {
+            self.source.clone_from(source);
         }
         if let Some(pinned) = row.pinned {
             self.pinned = pinned;

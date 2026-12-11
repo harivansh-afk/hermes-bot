@@ -68,6 +68,17 @@ pub struct ChatSummary {
     pub running: bool,
     pub is_bot_chat: bool,
     pub model: String,
+    pub source: String,
+}
+
+impl ChatSummary {
+    pub fn is_chat(&self) -> bool {
+        self.is_bot_chat
+            || !matches!(
+                self.source.as_str(),
+                "cron" | "kanban" | "worker" | "subagent"
+            )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

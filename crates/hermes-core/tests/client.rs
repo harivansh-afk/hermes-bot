@@ -1468,3 +1468,70 @@ fn attachments_stage_submit_and_appear_on_user_row() {
             .any(|a| a.name == "notes.txt" && a.mime == "text/plain")
     );
 }
+
+#[test]
+fn cron_sessions_carry_source_and_are_excluded_from_chats() {
+    let rec = Recording::new(CHATS);
+    let (mut client, side_sid) = open_side_chat(&rec);
+    let lists = rec.calls("session.list");
+    let live_after_restart: SessionListReply = typed(&lists[2].1);
+    let stored_after_restart: SessionListReply = typed(&lists[3].1);
+
+    let list_calls = client.step(Input::ListChats("default".to_owned()), NOW);
+    assert_eq!(list_calls.len(), 2);
+    ok(
+        &mut client,
+        &list_calls[0],
+        Reply::SessionList(live_after_restart),
+    );
+    ok(
+        &mut client,
+        &list_calls[1],
+        Reply::SessionList(stored_after_restart),
+    );
+
+    let all = client.chats("default");
+    let bot_chat = all.iter().find(|c| c.is_bot_chat).expect("bot chat");
+    let side_chat = all.iter().find(|c| c.id == side_sid).expect("side chat");
+    let cron_run = all
+        .iter()
+        .find(|c| c.source == "cron")
+        .expect("recorded cron run");
+
+    assert!(bot_chat.is_chat());
+    assert!(side_chat.is_chat());
+    assert!(!cron_run.is_chat());
+    let chats_only: Vec<_> = all.iter().filter(|c| c.is_chat()).collect();
+    assert_eq!(chats_only.len(), 2);
+
+    let refresh = one(client.step(Input::RefreshProfiles, NOW));
+    assert_eq!(refresh.call.method(), "profiles.list");
+
+    client.step(
+        Input::MarkBotUnread {
+            profile: "default".to_owned(),
+            unread: true,
+        },
+        NOW,
+    );
+    assert_eq!(client.bots()[0].attention, Attention::Unread);
+    client.step(
+        Input::MarkBotUnread {
+            profile: "default".to_owned(),
+            unread: false,
+        },
+        NOW,
+    );
+    assert_eq!(client.bots()[0].attention, Attention::None);
+
+    let open_unlisted = one(client.step(
+        Input::SelectChat {
+            profile: "default".to_owned(),
+            session_id: "search-hit-sid".to_owned(),
+        },
+        NOW,
+    ));
+    assert_eq!(open_unlisted.call.method(), "session.resume");
+    assert_eq!(open_unlisted.call.params()["session_id"], json!("search-hit-sid"));
+    assert_eq!(client.selected_chat(), Some("search-hit-sid"));
+}
