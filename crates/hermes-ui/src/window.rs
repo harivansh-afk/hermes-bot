@@ -1756,17 +1756,29 @@ impl BotWindow {
             )
             .child(body)
             .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(tokens::TRANSCRIPT_TOP_FADE))
-                    .bg(linear_gradient(
-                        180.0,
-                        linear_color_stop(rgb(palette.bg_pane), 0.0),
-                        linear_color_stop(rgba(palette.bg_pane << 8), 1.0),
-                    )),
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let rows = f32::from(bounds.size.height).ceil();
+                        let pane: Hsla = rgb(palette.bg_pane).into();
+                        for row in 0..rows as usize {
+                            let top = bounds.top() + gpui_kit::px(row as f32);
+                            let strip = Bounds::new(
+                                point(bounds.left(), top),
+                                size(bounds.size.width, gpui_kit::px(1.0)),
+                            );
+                            window.paint_quad(fill(
+                                strip,
+                                pane.opacity(1.0 - (row as f32 + 0.5) / rows),
+                            ));
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(tokens::TRANSCRIPT_TOP_FADE)),
             )
             .when(active_bot.is_some(), |d| {
                 d.child(
