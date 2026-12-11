@@ -6443,6 +6443,7 @@ fn main() {
     assert_header_and_details_responsive(&mut cx);
     assert_titlebar_buttons_and_pressed_state(&mut cx);
     assert_header_and_menu_centring(&mut cx);
+    assert_details_divider_and_resting_scrollbar(&mut cx);
     assert_bubbles_tint_emoji_and_grouping(&mut cx);
     assert_composer_shape_model_and_keys(&mut cx);
     assert_scroll_to_bottom_and_motion(&mut cx);
@@ -8080,4 +8081,74 @@ fn assert_first_launch_rows_and_subrows(cx: &mut HeadlessAppContext) {
             top += px(34.0);
         }
     });
+}
+
+fn assert_details_divider_and_resting_scrollbar(cx: &mut HeadlessAppContext) {
+    let rows: Vec<Row> = (0..60)
+        .map(|i| {
+            serde_json::from_value::<Row>(serde_json::json!({
+                "id": i,
+                "body": {"User": {"submission_id": format!("s{i}"), "text": format!("Line {i}")}}
+            }))
+            .unwrap()
+        })
+        .collect();
+    let (handle, view) = open_window_sync(
+        cx,
+        tokens::WINDOW_WIDTH,
+        tokens::WINDOW_HEIGHT,
+        move |window, cx| {
+            cx.new(|cx| {
+                BotWindow::new(
+                    WindowState {
+                        bots: five_bots(),
+                        selected: Some("kenny".to_owned()),
+                        rows,
+                        link: Link::Online,
+                        server: "hermes.example.com".to_owned(),
+                        now_unix: NOW_UNIX,
+                        utc_offset: 0,
+                        avatar_t: SAMPLE_T,
+                        prefs: WindowPrefs::default(),
+                    },
+                    |_, _, _| {},
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_appearance(Appearance::Dark, cx));
+    });
+    drive(cx, handle, |window, cx| window.press("cmd-shift-i", cx));
+    advance(cx, handle, 400);
+    let edge = cx
+        .update_window(handle, |_, window, _| {
+            window.find("inspector").bounds().left()
+        })
+        .unwrap();
+    assert_eq!(edge, px(720.0));
+    let thumb = point(edge - px(7.0), px(400.0));
+    assert_rgb_close(
+        sample_pixel(cx, handle, thumb),
+        hex_rgb(0x1f1f1f),
+        "transcript thumb while scrolling",
+    );
+    advance(cx, handle, 3000);
+    assert_rgb_close(
+        sample_pixel(cx, handle, thumb),
+        hex_rgb(tokens::DARK.bg_pane),
+        "transcript thumb at rest",
+    );
+    assert_rgb_close(
+        sample_pixel(cx, handle, point(edge, px(400.0))),
+        hex_rgb(0x1f1f1f),
+        "details divider",
+    );
+    assert_rgb_close(
+        sample_pixel(cx, handle, point(edge + px(1.0), px(400.0))),
+        hex_rgb(tokens::DARK.bg_pane),
+        "details pane beside the divider",
+    );
 }

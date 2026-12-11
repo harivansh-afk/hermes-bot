@@ -170,6 +170,15 @@ pub(crate) fn inspector(props: DetailsPanel<'_>, window: &mut Window, cx: &mut A
                     .child(header)
                     .child(body),
             )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(px(tokens::BORDER_CONTROL))
+                    .bg(rgba(palette.border_tertiary)),
+            )
             .child(resizer)
             .into_any_element();
     }
