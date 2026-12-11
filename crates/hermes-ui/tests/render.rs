@@ -6907,12 +6907,23 @@ fn assert_settings_modal_tabs_and_theme(cx: &mut HeadlessAppContext) {
         assert_eq!(close.size, size(px(32.0), px(32.0)));
         let heading = window.find("settings-heading").bounds();
         assert_eq!(heading.origin, point(px(319.0), px(80.0)));
-        assert_eq!(heading.size.height, px(28.0));
+        assert_eq!(heading.size.height, px(26.0));
         let theme = window.find("settings-theme").bounds();
         let accent = window.find("settings-accent").bounds();
         assert_eq!(theme.size.height, px(32.0));
         assert_eq!(theme.right(), px(922.0));
         assert_eq!(accent.top() - theme.top(), px(60.0));
+        let send = window.find("settings-send").bounds();
+        assert_eq!(send.size, size(px(40.0), px(24.0)));
+        assert_eq!(send.right(), px(922.0));
+        let busy = window.find("settings-busy").bounds();
+        assert_eq!(busy.size.height, px(32.0));
+        assert_eq!(busy.right(), px(922.0));
+        let cmd = window.find("settings-send-key-cmd").bounds();
+        let enter = window.find("settings-send-key-enter").bounds();
+        assert_eq!(cmd.size, size(px(20.0), px(20.0)));
+        assert_eq!(enter.left() - cmd.right(), px(4.0));
+        assert_eq!(cmd.center().y, send.center().y);
         assert!(window.try_find("settings-panel-general").is_some());
     });
     assert_icon_centred(cx, handle, "settings-close");
@@ -6924,11 +6935,26 @@ fn assert_settings_modal_tabs_and_theme(cx: &mut HeadlessAppContext) {
         "settings-general",
     );
 
+    drive(cx, handle, |window, cx| window.click("settings-theme", cx));
     drive(cx, handle, |window, cx| {
+        let theme = window.find("settings-theme").bounds();
+        let first = window.find("settings-theme-system").bounds();
+        let next = window.find("settings-theme-light").bounds();
+        assert_eq!(first.size.height, px(32.0));
+        assert_eq!(next.top() - first.top(), px(34.0));
+        let menu = window.find("context-menu").bounds();
+        assert_eq!(menu.right(), theme.right());
+        assert_eq!(menu.top() - theme.bottom(), px(4.0));
         window.click("settings-theme-dark", cx);
-        window.click("settings-accent-fixed", cx);
-        window.click("settings-send-cmd-enter", cx);
     });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("context-menu").is_none());
+        window.click("settings-accent", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        window.click("settings-accent-fixed", cx)
+    });
+    drive(cx, handle, |window, cx| window.click("settings-send", cx));
     cx.update(|cx| {
         let prefs = view.read(cx).user_prefs();
         assert_eq!(prefs.theme, ThemeMode::Dark);
@@ -6946,8 +6972,15 @@ fn assert_settings_modal_tabs_and_theme(cx: &mut HeadlessAppContext) {
         hex_rgb(tokens::DARK.bg_pane),
         "settings dark surface",
     );
+    drive(cx, handle, |window, cx| window.click("settings-theme", cx));
+    drive(cx, handle, |window, cx| window.press("escape", cx));
     drive(cx, handle, |window, cx| {
-        window.click("settings-theme-light", cx);
+        assert!(window.try_find("context-menu").is_none());
+        assert!(window.try_find("settings-card").is_some());
+        window.click("settings-theme", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        window.click("settings-theme-light", cx)
     });
     assert_rgb_close(
         sample_pixel(cx, handle, dark_sample),

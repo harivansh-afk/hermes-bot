@@ -612,6 +612,9 @@ impl BotWindow {
         let Some(modal) = &self.settings_modal else {
             return;
         };
+        if modal.update(cx, |modal, cx| modal.dismiss_menu(cx)) {
+            return;
+        }
         if cx.reduce_motion() {
             self.finish_close_settings_modal(window, cx);
             return;
