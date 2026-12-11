@@ -1,6 +1,6 @@
 use crate::types::Vec2;
 
-pub const SPRING_OMEGA: f32 = 16.0;
+pub const SPRING_OMEGA: f32 = 24.0;
 pub const GAZE_EASE_SECS: f32 = 0.5;
 
 const SETTLE_POS_EPS: f32 = 1e-4;

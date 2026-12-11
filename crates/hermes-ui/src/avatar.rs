@@ -81,7 +81,6 @@ struct AnimatedAvatar {
     rig: Rc<RefCell<AvatarRig>>,
     size: Pixels,
     appearance: Appearance,
-    paint_count: Rc<Cell<usize>>,
     wake_at: Rc<Cell<Option<Instant>>>,
     ticker: Option<Task<()>>,
 }
@@ -92,7 +91,6 @@ impl AnimatedAvatar {
             rig,
             size,
             appearance,
-            paint_count: Rc::new(Cell::new(0)),
             wake_at: Rc::new(Cell::new(None)),
             ticker: None,
         }
@@ -119,19 +117,9 @@ impl AnimatedAvatar {
 
 impl Render for AnimatedAvatar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.paint_count.set(self.paint_count.get() + 1);
         self.ensure_ticker(cx);
         let pose = self.rig.borrow().pose();
-        let rig = self.rig.clone();
-        div()
-            .id("animated-avatar")
-            .w(self.size)
-            .h(self.size)
-            .on_hover(cx.listener(move |_, &hovered, _, cx| {
-                rig.borrow_mut().set_attending(hovered);
-                cx.notify();
-            }))
-            .child(pose_canvas(pose, self.appearance).size_full())
+        pose_canvas(pose, self.appearance).w(self.size).h(self.size)
     }
 }
 
@@ -852,8 +840,30 @@ mod tests {
         );
     }
 
+    fn assert_fills_most_of_its_box(shot: &Shot, size: f32, gap: f32, bg: u32) {
+        let span = (size + gap) * SCALE_2X;
+        let y0 = ((SHEET_PAD - gap * 0.5) * SCALE_2X) as usize;
+        for (col, shape) in Shape::PICKER.iter().enumerate() {
+            let x0 = ((SHEET_PAD - gap * 0.5) * SCALE_2X + col as f32 * span) as usize;
+            let (mut lo, mut hi) = ([usize::MAX; 2], [0; 2]);
+            for y in y0..y0 + span as usize {
+                for x in x0..x0 + span as usize {
+                    if !near(shot.pixels[y * shot.width + x], hex_rgb(bg), 40) {
+                        lo = [lo[0].min(x), lo[1].min(y)];
+                        hi = [hi[0].max(x), hi[1].max(y)];
+                    }
+                }
+            }
+            let long = (hi[0] - lo[0]).max(hi[1] - lo[1]) as f32 / (size * SCALE_2X);
+            assert!(
+                (0.85..=1.12).contains(&long),
+                "{shape:?} spans {long} of its box"
+            );
+        }
+    }
+
     #[core::prelude::v1::test]
-    fn picker_sheets_paint_flat_sampled_fills() {
+    fn picker_sheets_paint_flat_sampled_fills_across_most_of_the_box() {
         let mut cx = headless_ctx();
         for (size, gap, appearance, bg, name) in [
             (
@@ -881,6 +891,7 @@ mod tests {
         ] {
             let shot = render_sheet(&mut cx, picker_rows(size, appearance), gap, bg, name);
             assert_flat_fill(&shot, size, gap, appearance, bg);
+            assert_fills_most_of_its_box(&shot, size, gap, bg);
         }
     }
 
@@ -961,7 +972,7 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn idle_animated_avatar_between_blinks_does_not_repaint() {
+    fn idle_animated_avatar_sleeps_until_its_next_blink_and_wakes_on_attend() {
         let mut cx = headless_ctx();
         let idle_id = Identity {
             shape: Shape::Blob,
@@ -973,17 +984,27 @@ mod tests {
             rig.borrow_mut().advance(0.30);
         }
         let rig_for_view = rig.clone();
-        let (anim_handle, anim_view) = open_headless(&mut cx, 64.0, 64.0, move |_, cx| {
+        let (handle, view) = open_headless(&mut cx, 64.0, 64.0, move |_, cx| {
             cx.new(|_| AnimatedAvatar::new(rig_for_view, px(64.0), Appearance::Light))
         });
-        cx.update_window(anim_handle, |_, window, cx| window.render_frame(cx))
-            .unwrap();
-        let paints_before = anim_view.read_with(&cx, |view, _| view.paint_count.get());
-        cx.run_until_parked();
-        let paints_after = anim_view.read_with(&cx, |view, _| view.paint_count.get());
-        assert_eq!(
-            paints_before, paints_after,
-            "idle avatar between blinks must not repaint"
+        let sleep = |cx: &mut HeadlessAppContext| {
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+            let wake = view.read_with(cx, |view, _| view.wake_at.get()).unwrap();
+            wake.saturating_duration_since(Instant::now())
+        };
+        let quiet = rig.borrow().next_wakeup_secs().unwrap();
+        let idle = sleep(&mut cx);
+        assert!(
+            idle > Duration::from_millis(200) && idle.as_secs_f32() <= quiet + 0.05,
+            "idle avatar sleeps {idle:?} before its next blink in {quiet} s"
+        );
+        rig.borrow_mut().set_attending(true);
+        let attending = sleep(&mut cx);
+        assert!(
+            attending <= Avatar::MIN_FRAME_INTERVAL,
+            "attending wakes the avatar, next frame in {attending:?}"
         );
     }
 }

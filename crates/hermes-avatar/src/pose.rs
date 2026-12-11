@@ -17,6 +17,7 @@ const REST_YAW_DEG: f32 = 16.0;
 const REST_PITCH_DEG: f32 = 10.0;
 const FACING_EYE_RX: f32 = 1.16;
 const FACING_EYE_RY: f32 = 1.08;
+const ATTEND_EYE_RY: f32 = 1.2;
 const EYE_RX: f32 = 0.0545;
 const EYE_RY: f32 = 0.134;
 const EYE_HALF_GAP: f32 = 0.135;
@@ -266,8 +267,7 @@ impl AvatarRig {
             gaze_y: frame.gaze_y * ATTEND_GAZE_KEEP,
             yaw_deg: frame.yaw_deg * ATTEND_GAZE_KEEP,
             pitch_deg: frame.pitch_deg * ATTEND_GAZE_KEEP,
-            eye_rx_scale: frame.eye_rx_scale * FACING_EYE_RX,
-            eye_ry_scale: frame.eye_ry_scale * FACING_EYE_RY,
+            eye_ry_scale: frame.eye_ry_scale * ATTEND_EYE_RY,
             ..frame
         }
     }
@@ -698,33 +698,53 @@ mod tests {
         }
     }
 
+    fn eye_height(eye: &Eye) -> f32 {
+        (eye.ry - eye.rx) * eye.tilt.cos().abs() + eye.rx
+    }
+
     #[test]
-    fn attending_turns_upright_on_a_spring_without_overshoot() {
+    fn attending_turns_upright_within_150_ms_with_centred_taller_eyes() {
         let id = Identity {
-            shape: Shape::Square,
-            color: Color::Blue,
+            shape: Shape::Clover,
+            color: Color::Magenta,
             seed: 5,
         };
         let mut rig = AvatarRig::new(id);
-        let rest_tilt = rig.pose().eyes[0].tilt;
+        let rest = rig.pose();
+        let rest_tilt = rest.eyes[0].tilt;
         assert!(
             rest_tilt < -0.2,
             "rest pose leans counter-clockwise: {rest_tilt}"
         );
         rig.set_attending(true);
         let mut prev = rest_tilt;
-        for _ in 0..48 {
+        for step in 1..=36 {
             rig.advance(1.0 / 120.0);
             let tilt = rig.pose().eyes[0].tilt;
             assert!(tilt >= prev - 1e-4 && tilt <= 1e-3, "{prev} -> {tilt}");
+            if step == 18 {
+                assert!(tilt > 0.2 * rest_tilt, "turn at 150 ms only reached {tilt}");
+            }
             prev = tilt;
         }
-        assert!(prev.abs() < 0.03, "upright after 0.4 s, got {prev}");
+        assert!(prev.abs() < 0.03, "upright after 0.3 s, got {prev}");
+        let attended = rig.pose();
+        let look = face(&attended);
+        assert!(
+            look.line_deg.abs() < 1.0 && look.offset.x.abs() < 0.03,
+            "eyes centred: {:?}",
+            look.offset
+        );
+        let grown = eye_height(&attended.eyes[0]) / eye_height(&rest.eyes[0]);
+        assert!(
+            (1.2..=1.45).contains(&grown),
+            "attending eyes grow {grown} times taller"
+        );
         rig.set_attending(false);
-        for _ in 0..120 {
+        for _ in 0..36 {
             rig.advance(1.0 / 120.0);
         }
-        assert!((rig.pose().eyes[0].tilt - rest_tilt).abs() < 1e-3);
+        assert!((rig.pose().eyes[0].tilt - rest_tilt).abs() < 0.03 * rest_tilt.abs());
     }
 
     #[test]
