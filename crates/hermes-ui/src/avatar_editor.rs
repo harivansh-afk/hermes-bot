@@ -462,9 +462,9 @@ impl AvatarEditor {
         on_close: ClickHandler,
         cx: &mut Context<Self>,
     ) -> Self {
-        let rig = Rc::new(RefCell::new(AvatarRig::new(
-            initial.into_identity(&profile),
-        )));
+        let mut rig = AvatarRig::new(initial.into_identity(&profile));
+        rig.set_attending(true);
+        let rig = Rc::new(RefCell::new(rig));
         let preview =
             Avatar::animated(rig.clone(), px(tokens::DIALOG_PREVIEW_SIZE), appearance, cx);
         Self {
@@ -519,6 +519,10 @@ impl AvatarEditor {
         }
         self.rebuild_preview(cx);
         cx.notify();
+    }
+
+    pub(crate) fn preview_attending(&self) -> bool {
+        self.rig.borrow().attending()
     }
 
     fn rebuild_preview(&mut self, cx: &mut Context<Self>) {

@@ -81,9 +81,9 @@ impl NewBot {
         let motion = TransitionState::default();
         let _ = motion.sample(0.0, Transition::new(std::time::Duration::ZERO), window, cx);
         let look = random_look();
-        let rig = Rc::new(RefCell::new(AvatarRig::new(
-            look.into_identity(PREVIEW_SEED),
-        )));
+        let mut rig = AvatarRig::new(look.into_identity(PREVIEW_SEED));
+        rig.set_attending(true);
+        let rig = Rc::new(RefCell::new(rig));
         let preview =
             Avatar::animated(rig.clone(), px(tokens::DIALOG_PREVIEW_SIZE), appearance, cx);
         Self {
@@ -173,6 +173,10 @@ impl NewBot {
         }
         self.rebuild_preview(cx);
         cx.notify();
+    }
+
+    pub(crate) fn preview_attending(&self) -> bool {
+        self.rig.borrow().attending()
     }
 
     fn rebuild_preview(&mut self, cx: &mut Context<Self>) {

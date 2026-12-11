@@ -3610,6 +3610,11 @@ fn assert_new_bot_dialog(
             shape.as_str()
         );
     }
+    assert_eq!(
+        view.read_with(cx, |win, cx| win.dialog_preview_attending(cx)),
+        Some(true),
+        "the New Bot preview attends while the dialog is open"
+    );
     drive(cx, handle, |window, cx| {
         window.click("new-bot-create", cx);
         window.input("scout", cx);
@@ -6210,6 +6215,11 @@ fn assert_sidebar_v2_context_menus_and_dialogs(cx: &mut HeadlessAppContext) {
         window.click("avatar-editor-shape-heart", cx);
         window.click("avatar-editor-color-violet", cx);
     });
+    assert_eq!(
+        view.read_with(cx, |win, cx| win.dialog_preview_attending(cx)),
+        Some(true),
+        "the avatar editor preview attends while the dialog is open"
+    );
     save(
         cx,
         handle,
