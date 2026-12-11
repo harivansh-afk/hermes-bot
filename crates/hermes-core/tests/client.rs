@@ -720,6 +720,45 @@ fn all_events(recording: &Recording) -> Vec<Envelope> {
         .collect()
 }
 
+fn title_of(client: &Client, session_id: &str) -> String {
+    client
+        .chats("default")
+        .iter()
+        .find(|chat| chat.id == session_id)
+        .map(|chat| chat.title.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn an_automatic_title_never_replaces_one_the_user_set() {
+    let rec = Recording::new(CHATS);
+    let (mut client, side_sid) = open_side_chat(&rec);
+    let auto_title = Envelope {
+        session_id: Some(side_sid.clone()),
+        seq: None,
+        replay_epoch: None,
+        execution_generation: None,
+        admission_id: None,
+        event: Event::SessionTitle(SessionTitle {
+            session_id: side_sid.clone(),
+            title: "Auto Titled".to_owned(),
+        }),
+    };
+    client.step(Input::Event(Box::new(auto_title.clone())), NOW);
+    assert_eq!(title_of(&client, &side_sid), "Auto Titled");
+
+    client.step(
+        Input::RenameChat {
+            profile: "default".to_owned(),
+            session_id: side_sid.clone(),
+            title: "Project Notes".to_owned(),
+        },
+        NOW,
+    );
+    client.step(Input::Event(Box::new(auto_title)), NOW);
+    assert_eq!(title_of(&client, &side_sid), "Project Notes");
+}
+
 #[test]
 fn chats_per_bot_merge_live_and_stored_crud_and_protect_bot_chat() {
     let rec = Recording::new(CHATS);
@@ -776,14 +815,7 @@ fn chats_per_bot_merge_live_and_stored_crud_and_protect_bot_chat() {
         &rename_call,
         Reply::SessionMutate(rename_reply),
     );
-    assert_eq!(
-        client
-            .chats("default")
-            .iter()
-            .find(|c| c.id == side_sid)
-            .map(|c| c.title.as_str()),
-        Some("Project Notes")
-    );
+    assert_eq!(title_of(&client, &side_sid), "Project Notes");
 
     let pin_call = one(client.step(
         Input::PinChat {
@@ -815,27 +847,6 @@ fn chats_per_bot_merge_live_and_stored_crud_and_protect_bot_chat() {
             .iter()
             .any(|e| e.call.method() == "session.mutate"
                 && e.call.params()["payload"]["unread"] == json!(false))
-    );
-
-    let title_env = Envelope {
-        session_id: Some(side_sid.clone()),
-        seq: None,
-        replay_epoch: None,
-        execution_generation: None,
-        admission_id: None,
-        event: Event::SessionTitle(SessionTitle {
-            session_id: side_sid.clone(),
-            title: "Auto Titled".to_owned(),
-        }),
-    };
-    client.step(Input::Event(Box::new(title_env)), NOW);
-    assert_eq!(
-        client
-            .chats("default")
-            .iter()
-            .find(|c| c.id == side_sid)
-            .map(|c| c.title.as_str()),
-        Some("Auto Titled")
     );
 
     let changed = all_events(&rec)
