@@ -4,7 +4,7 @@ use std::rc::Rc;
 use gpui_kit::{
     base::{
         RoleOverride,
-        input::{InputBase, InputEvent, InputState},
+        input::{InputAccessibility, InputBase, InputEvent, InputState},
         motion::{MotionStatus, Transition, TransitionState},
     },
     prelude::FluentBuilder as _,
@@ -17,9 +17,7 @@ use crate::avatar::Avatar;
 use crate::avatar_editor::{
     PickColorHandler, PickShapeHandler, color_picker_grid, shape_picker_grid,
 };
-use crate::form::{
-    ButtonKind, CardButton, card_button, card_error, field_editor_style, text_field,
-};
+use crate::form::{ButtonKind, CardButton, card_button, card_error, field_editor_style};
 use crate::icon::{Icon, icon};
 use crate::sidebar::{BotLook, ClickHandler};
 use crate::tokens::px;
@@ -29,7 +27,6 @@ pub type CreateBotHandler = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
 pub type CreateBotWithLookHandler = Rc<dyn Fn(&str, &str, BotLook, &mut Window, &mut App)>;
 
 const NAME_PLACEHOLDER: &str = "Name your Bot";
-const DESCRIPTION_PLACEHOLDER: &str = "What this Bot does";
 const DEFAULT_SEED_NAME: &str = "new-bot";
 
 struct Refusal {
@@ -39,7 +36,6 @@ struct Refusal {
 
 pub(crate) struct NewBot {
     name: Entity<InputState>,
-    description: Entity<InputState>,
     look: Look,
     custom_shape: bool,
     custom_color: bool,
@@ -54,7 +50,7 @@ pub(crate) struct NewBot {
     on_create_with_look: Option<CreateBotWithLookHandler>,
     on_close: ClickHandler,
     on_exited: ClickHandler,
-    _subscriptions: [Subscription; 2],
+    _subscription: Subscription,
 }
 
 pub(crate) struct NewBotConfig {
@@ -76,16 +72,18 @@ impl NewBot {
             on_close,
             on_exited,
         } = config;
-        let name = text_field("Name", NAME_PLACEHOLDER, appearance, window, cx);
-        let description = text_field(
-            "Description",
-            DESCRIPTION_PLACEHOLDER,
-            appearance,
-            window,
-            cx,
-        );
+        let name = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_editor_style(field_editor_style(appearance));
+            state.set_accessibility(
+                InputAccessibility::new(Some(Role::TextInput))
+                    .with_label(Some("Name".into()))
+                    .with_placeholder(Some(NAME_PLACEHOLDER.into()))
+                    .with_value_exposed(true),
+            );
+            state
+        });
         let name_events = cx.subscribe_in(&name, window, Self::on_input_event);
-        let description_events = cx.subscribe_in(&description, window, Self::on_input_event);
         let focus = name.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         let motion = TransitionState::default();
@@ -102,7 +100,6 @@ impl NewBot {
         );
         Self {
             name,
-            description,
             look,
             custom_shape: false,
             custom_color: false,
@@ -117,7 +114,7 @@ impl NewBot {
             on_create_with_look,
             on_close,
             on_exited,
-            _subscriptions: [name_events, description_events],
+            _subscription: name_events,
         }
     }
 
@@ -142,12 +139,10 @@ impl NewBot {
 
     pub(crate) fn set_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         self.appearance = appearance;
-        for field in [&self.name, &self.description] {
-            field.update(cx, |state, cx| {
-                state.set_editor_style(field_editor_style(appearance));
-                cx.notify();
-            });
-        }
+        self.name.update(cx, |state, cx| {
+            state.set_editor_style(field_editor_style(appearance));
+            cx.notify();
+        });
         self.rebuild_preview(cx);
         cx.notify();
     }
@@ -246,11 +241,10 @@ impl NewBot {
         if name.is_empty() || self.pending || !self.open {
             return;
         }
-        let description = self.description.read(cx).value().trim().to_owned();
         if let Some(handler) = self.on_create_with_look.clone() {
-            handler(&name, &description, self.look.into(), window, cx);
+            handler(&name, "", self.look.into(), window, cx);
         } else if let Some(handler) = self.on_create.clone() {
-            handler(&name, &description, window, cx);
+            handler(&name, "", window, cx);
         }
     }
 }
@@ -333,18 +327,17 @@ impl Render for NewBot {
 
         let header = div()
             .h(px(tokens::DIALOG_HEADER_HEIGHT))
-            .px(px(tokens::DIALOG_PAD_X))
+            .pl(px(tokens::DIALOG_PAD_X))
+            .pr(px(tokens::NEW_BOT_CLOSE_INSET))
             .flex_shrink_0()
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .border_b(px(tokens::BORDER_HAIRLINE))
-            .border_color(rgba(palette.border_tertiary))
             .child(
                 div()
-                    .text_size(px(tokens::FONT_SIZE_BASE))
-                    .line_height(px(tokens::LINE_HEIGHT_BASE))
+                    .text_size(px(tokens::FONT_SIZE_LG))
+                    .line_height(px(tokens::LINE_HEIGHT_LG))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(palette.text_primary))
                     .child("Create new Bot"),
@@ -355,8 +348,7 @@ impl Render for NewBot {
                     .test_support()
                     .role(Role::Button)
                     .aria_label("Close")
-                    .w(px(tokens::DIALOG_CLOSE_SIZE))
-                    .h(px(tokens::DIALOG_CLOSE_SIZE))
+                    .size(px(tokens::DIALOG_CLOSE_SIZE))
                     .rounded_full()
                     .flex()
                     .items_center()
@@ -372,6 +364,111 @@ impl Render for NewBot {
                     )),
             );
 
+        let body = div()
+            .id("new-bot-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .border_t(px(tokens::BORDER_CONTROL))
+            .border_b(px(tokens::BORDER_CONTROL))
+            .border_color(rgba(palette.border_tertiary))
+            .pt(px(tokens::NEW_BOT_BODY_PAD_TOP))
+            .pb(px(tokens::NEW_BOT_BODY_PAD_BOTTOM))
+            .px(px(tokens::DIALOG_PAD_X))
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(
+                div()
+                    .id("new-bot-preview")
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label("Bot avatar preview")
+                    .size(px(tokens::NEW_BOT_PREVIEW_SIZE))
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .on_click(on_poke)
+                    .child(self.preview.clone()),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .mt(px(tokens::NEW_BOT_FIELD_GAP))
+                    .child(dialog_input(
+                        "new-bot-name",
+                        &self.name,
+                        palette,
+                        window,
+                        cx,
+                    ))
+                    .when(name.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(tokens::FONT_SIZE_BASE))
+                                .line_height(px(tokens::LINE_HEIGHT_BASE))
+                                .text_color(rgba(palette.text_tertiary))
+                                .child(NAME_PLACEHOLDER),
+                        )
+                    }),
+            )
+            .child(shape_picker_grid(
+                "new-bot",
+                self.look,
+                self.appearance,
+                palette,
+                on_shape,
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .mt(px(tokens::NEW_BOT_COLORS_GAP))
+                    .child(color_picker_grid(
+                        "new-bot",
+                        self.look.color,
+                        self.appearance,
+                        palette,
+                        on_color,
+                    )),
+            )
+            .when_some(refusal, |d, message| {
+                d.child(
+                    div()
+                        .w_full()
+                        .mt(px(tokens::NEW_BOT_ERROR_GAP))
+                        .child(card_error("new-bot-error", message, palette)),
+                )
+            });
+
+        let footer = div()
+            .h(px(tokens::NEW_BOT_FOOTER_HEIGHT))
+            .px(px(tokens::NEW_BOT_FOOTER_PAD_X))
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap(px(tokens::DIALOG_BUTTON_GAP))
+            .child(
+                div()
+                    .w(px(tokens::NEW_BOT_CANCEL_WIDTH))
+                    .flex()
+                    .child(cancel_btn),
+            )
+            .child(
+                div()
+                    .w(px(tokens::NEW_BOT_CREATE_WIDTH))
+                    .flex()
+                    .child(create_btn),
+            );
+
+        let max_h: f32 =
+            tokens::unzoom(window.viewport_size().height) - 2.0 * tokens::NEW_BOT_MARGIN;
         div()
             .id("new-bot")
             .test_support()
@@ -395,81 +492,18 @@ impl Render for NewBot {
                 div()
                     .id("new-bot-card")
                     .test_support()
-                    .w(px(tokens::CONNECT_CARD_WIDTH * scale))
-                    .rounded(px(tokens::RADIUS_OVERLAY))
+                    .w(px(tokens::NEW_BOT_WIDTH * scale))
+                    .max_h(px(max_h))
+                    .rounded(px(tokens::NEW_BOT_RADIUS))
                     .bg(rgb(palette.bg_elevated))
-                    .border(px(tokens::BORDER_HAIRLINE))
-                    .border_color(rgba(palette.border_secondary))
                     .shadow(tokens::modal_shadows(palette))
                     .flex()
                     .flex_col()
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(header)
-                    .child(
-                        div()
-                            .px(px(tokens::DIALOG_PAD_X))
-                            .py(px(tokens::DIALOG_PAD_Y))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .id("new-bot-preview")
-                                    .test_support()
-                                    .role(Role::Button)
-                                    .aria_label("Bot avatar preview")
-                                    .w(px(tokens::NEW_BOT_PREVIEW_SIZE))
-                                    .h(px(tokens::NEW_BOT_PREVIEW_SIZE))
-                                    .cursor_pointer()
-                                    .on_click(on_poke)
-                                    .child(self.preview.clone()),
-                            )
-                            .child(dialog_input(
-                                "new-bot-name",
-                                &self.name,
-                                palette,
-                                window,
-                                cx,
-                            ))
-                            .child(dialog_input(
-                                "new-bot-description",
-                                &self.description,
-                                palette,
-                                window,
-                                cx,
-                            ))
-                            .child(shape_picker_grid(
-                                "new-bot",
-                                self.look,
-                                self.appearance,
-                                palette,
-                                on_shape,
-                            ))
-                            .child(color_picker_grid(
-                                "new-bot",
-                                self.look.color,
-                                self.appearance,
-                                palette,
-                                on_color,
-                            ))
-                            .when_some(refusal, |d, message| {
-                                d.child(card_error("new-bot-error", message, palette))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .px(px(tokens::DIALOG_PAD_X))
-                            .py(px(tokens::DIALOG_PAD_Y))
-                            .border_t(px(tokens::BORDER_HAIRLINE))
-                            .border_color(rgba(palette.border_tertiary))
-                            .flex()
-                            .flex_row()
-                            .gap(px(tokens::DIALOG_BUTTON_GAP))
-                            .child(cancel_btn)
-                            .child(create_btn),
-                    ),
+                    .child(body)
+                    .child(footer),
             )
             .into_any_element()
     }

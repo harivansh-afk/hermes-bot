@@ -85,7 +85,7 @@ Hermes sends raw events. The rules that turn them into rows live in `hermes-core
 The layout follows the Grok Bot desktop app and xAI's design post at `https://grok.com/news/designing-grok-bot`.
 
 - The sidebar is the bot roster. A row shows the avatar, name, local time and one line of preview. Pinned bots and named sections come from the profile's `ui_meta`.
-- The search field filters the roster by name and preview. The `+` button opens the Create New Bot dialog, which takes a name and a description.
+- The search field filters the roster by name and preview. The `+` button opens the Create New Bot dialog, a 440 px dialog with a 112 px preview, one name field, 13 shapes and 12 colours. It has no description field, so a new bot is created with an empty description.
 - The sidebar footer holds two rows. Plugins lists what `plugins.list` returns. The account row shows the server host and opens Settings, which shows the connection status and Sign out.
 - Sign out deletes the Keychain item, the saved server address and the cache, and returns to the connect window.
 - The chat header is a 40 px pill centred in the chat pane with the bot's avatar and name. Hovering it shows a chevron, and clicking it opens the details panel. The right side of the header is empty.

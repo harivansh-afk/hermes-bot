@@ -665,6 +665,11 @@ fn render_row(
             ))
             .into_any_element(),
     };
+    let leading = div()
+        .id(SharedString::from(format!("{}-leading", entry.id)))
+        .test_support()
+        .flex_shrink_0()
+        .child(leading);
     let highlighted = emphasised_label(&entry.label, &entry.ranges, palette);
     let choice = entry.choice;
     let aria = entry.label.clone();

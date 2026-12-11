@@ -192,6 +192,50 @@ fn assert_rgb_close(actual: [u8; 4], expected: [u8; 3], label: &str) {
     }
 }
 
+fn assert_icon_centred(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    id: impl Into<ElementId>,
+) {
+    let id = id.into();
+    let bounds = cx
+        .update_window(handle, |_, window, _| window.find(id.clone()).bounds())
+        .unwrap();
+    let shot = cx.capture_screenshot(handle).unwrap();
+    let side = f32::from(bounds.size.width.min(bounds.size.height)) * 0.6 * SCALE_2X;
+    let cx_phys = f32::from(bounds.center().x) * SCALE_2X;
+    let cy_phys = f32::from(bounds.center().y) * SCALE_2X;
+    let x0 = (cx_phys - side / 2.0).round() as u32;
+    let y0 = (cy_phys - side / 2.0).round() as u32;
+    let n = side.round() as u32;
+    let bg = shot.get_pixel(x0, y0).0;
+    let ink = |x: u32, y: u32| {
+        let p = shot.get_pixel(x, y).0;
+        (0..3).any(|c| p[c].abs_diff(bg[c]) > 48)
+    };
+    let (mut left, mut right, mut top, mut bottom) = (u32::MAX, 0, u32::MAX, 0);
+    for y in y0..y0 + n {
+        for x in x0..x0 + n {
+            if ink(x, y) {
+                left = left.min(x);
+                right = right.max(x);
+                top = top.min(y);
+                bottom = bottom.max(y);
+            }
+        }
+    }
+    assert!(left <= right, "no icon ink inside {bounds:?}");
+    let ink_cx = (left + right + 1) as f32 / 2.0;
+    let ink_cy = (top + bottom + 1) as f32 / 2.0;
+    let dx = (ink_cx - cx_phys) / SCALE_2X;
+    let dy = (ink_cy - cy_phys) / SCALE_2X;
+    println!("icon {id:?} ink offset dx {dx:.2} dy {dy:.2}");
+    assert!(
+        dx.abs() <= 0.5 && dy.abs() <= 0.5,
+        "icon {id:?} ink is off centre by ({dx}, {dy})"
+    );
+}
+
 fn replay(recording: &str, stop_after: Option<&str>) -> Session {
     let mut session = Session::default();
     for line in recording.lines() {
@@ -907,6 +951,8 @@ fn assert_header_and_details_responsive(cx: &mut HeadlessAppContext) {
         assert_eq!(bot_card.left() - insp.left(), px(16.0));
         assert_eq!(bot_card.size.width, px(288.0));
     });
+    assert_icon_centred(cx, handle, "inspector-manage");
+    assert_icon_centred(cx, handle, "inspector-close");
     drive(cx, handle, |window, cx| {
         let handle_pt = window.find("inspector-resizer").bounds().center();
         window.drag(handle_pt, point(handle_pt.x - px(16.0), handle_pt.y), cx);
@@ -2266,6 +2312,66 @@ fn assert_chrome_and_search(cx: &mut HeadlessAppContext, handle: AnyWindowHandle
     });
 }
 
+fn assert_new_bot_geometry(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
+    drive(cx, handle, |window, _| {
+        let card = window.find("new-bot-card").bounds();
+        let close = window.find("new-bot-close").bounds();
+        assert_eq!(close.size, size(px(32.0), px(32.0)));
+        assert_eq!(card.right() - close.right(), px(10.0));
+        assert_eq!(close.center().y - card.top(), px(25.0));
+        let preview = window.find("new-bot-preview").bounds();
+        assert_eq!(preview.size, size(px(112.0), px(112.0)));
+        assert_eq!(preview.top() - card.top(), px(59.0));
+        assert_eq!(preview.center().x, card.center().x);
+        let field = window.find("new-bot-name").bounds();
+        assert_eq!(field.size, size(px(408.0), px(36.0)));
+        assert_eq!(field.top() - preview.bottom(), px(7.0));
+        assert_eq!(field.center().x, card.center().x);
+    });
+    drive(cx, handle, |window, _| {
+        let cell = |shape: Shape| {
+            window
+                .find(SharedString::from(format!(
+                    "new-bot-shape-{}",
+                    shape.as_str()
+                )))
+                .bounds()
+        };
+        let first = cell(Shape::PICKER[0]);
+        assert_eq!(first.size, size(px(48.0), px(48.0)));
+        assert_eq!(cell(Shape::PICKER[1]).left() - first.left(), px(56.0));
+        assert_eq!(cell(Shape::PICKER[5]).top() - first.top(), px(56.0));
+        assert_eq!(cell(Shape::PICKER[10]).top() - first.top(), px(112.0));
+        assert_eq!(
+            cell(Shape::PICKER[12]).center().x,
+            cell(Shape::PICKER[7]).center().x + px(56.0)
+        );
+    });
+    drive(cx, handle, |window, _| {
+        let swatch = |color: Color| {
+            window
+                .find(SharedString::from(format!(
+                    "new-bot-color-{}",
+                    color.as_str()
+                )))
+                .bounds()
+        };
+        let first = swatch(Color::ALL[0]);
+        assert_eq!(first.size, size(px(32.0), px(32.0)));
+        assert_eq!(swatch(Color::ALL[1]).left() - first.left(), px(40.0));
+        assert_eq!(swatch(Color::ALL[6]).top() - first.top(), px(40.0));
+        let card = window.find("new-bot-card").bounds();
+        let cancel = window.find("new-bot-cancel").bounds();
+        let create = window.find("new-bot-create").bounds();
+        assert_eq!(cancel.size, size(px(71.0), px(32.0)));
+        assert_eq!(create.size, size(px(68.0), px(32.0)));
+        assert_eq!(card.right() - create.right(), px(12.0));
+        assert_eq!(create.left() - cancel.right(), px(8.0));
+        assert_eq!(card.bottom() - create.bottom(), px(12.0));
+    });
+    assert_icon_centred(cx, handle, "new-bot-close");
+}
+
 fn assert_new_bot_dialog(
     cx: &mut HeadlessAppContext,
     handle: AnyWindowHandle,
@@ -2292,22 +2398,24 @@ fn assert_new_bot_dialog(
         })
         .unwrap();
     assert!(
-        (enter_start_w - 360.0 * 0.97).abs() <= 1.0,
+        (enter_start_w - 440.0 * 0.97).abs() <= 1.0,
         "dialog should start at scale 0.97, got width {enter_start_w}"
     );
     advance(cx, handle, 220);
-    drive(cx, handle, |window, cx| {
+    drive(cx, handle, |window, _| {
         assert_eq!(window.find("new-bot").role(), Some(Role::Dialog));
-        assert_eq!(window.find("new-bot-card").bounds().size.width, px(360.0));
+        assert_eq!(window.find("new-bot-card").bounds().size.width, px(440.0));
+        assert!(window.try_find("new-bot-description").is_none());
+    });
+    assert_new_bot_geometry(cx, handle);
+    drive(cx, handle, |window, cx| {
         window.click("new-bot-create", cx);
         window.input("scout", cx);
-        window.click("new-bot-description", cx);
-        window.input("Finds things", cx);
         window.press("enter", cx);
     });
     assert_eq!(
         created.borrow().as_slice(),
-        [("scout".to_owned(), "Finds things".to_owned())]
+        [("scout".to_owned(), String::new())]
     );
 
     settle(cx, pending("scout"));
@@ -2376,7 +2484,7 @@ fn assert_new_bot_dialog(
             })
             .unwrap();
         assert!(
-            exiting_w < 360.0,
+            exiting_w < 440.0,
             "dialog should scale down during 160ms exit, got {exiting_w}"
         );
         advance(cx, handle, 120);
@@ -4916,6 +5024,20 @@ fn assert_command_palette(cx: &mut HeadlessAppContext) {
             );
         }
     });
+    drive(cx, handle, |window, _| {
+        assert_eq!(
+            window.find("palette-item-bot-kenny-leading").bounds().size,
+            size(px(36.0), px(36.0))
+        );
+        assert_eq!(
+            window
+                .find("palette-item-action-new-bot-leading")
+                .bounds()
+                .size,
+            size(px(36.0), px(36.0))
+        );
+    });
+    assert_icon_centred(cx, handle, "palette-item-action-new-bot-leading");
     save(cx, handle, &view, BotWindow::set_appearance, "palette");
 
     drive(cx, handle, |window, cx| window.input("rel", cx));
@@ -5218,6 +5340,7 @@ fn assert_settings_modal_tabs_and_theme(cx: &mut HeadlessAppContext) {
         assert_eq!(accent.top() - theme.top(), px(60.0));
         assert!(window.try_find("settings-panel-general").is_some());
     });
+    assert_icon_centred(cx, handle, "settings-close");
     save(
         cx,
         handle,
