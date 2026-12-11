@@ -1254,11 +1254,13 @@ fn assert_header_and_menu_centring(cx: &mut HeadlessAppContext) {
         window.click("inspector-manage", cx)
     });
     drive(cx, handle, |window, _| {
-        let first = window.find("ctx-bot-pin").bounds();
+        let first = window.find("ctx-bot-unread").bounds();
         assert_eq!(first.size.height, px(32.0));
     });
     let row = cx
-        .update_window(handle, |_, window, _| window.find("ctx-bot-pin").bounds())
+        .update_window(handle, |_, window, _| {
+            window.find("ctx-bot-unread").bounds()
+        })
         .unwrap();
     let slot = Bounds::centered_at(
         point(
@@ -1267,7 +1269,7 @@ fn assert_header_and_menu_centring(cx: &mut HeadlessAppContext) {
         ),
         size(px(tokens::MENU_ICON_SIZE + 6.0), row.size.height - px(6.0)),
     );
-    assert_ink_centred(cx, handle, "ctx-bot-pin icon", slot);
+    assert_ink_centred(cx, handle, "ctx-bot-unread icon", slot);
 }
 
 fn assert_titlebar_buttons_and_pressed_state(cx: &mut HeadlessAppContext) {
