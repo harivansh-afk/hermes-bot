@@ -934,8 +934,6 @@ pub(crate) fn render_mermaid_modal(
                 .relative()
                 .rounded(px(tokens::RADIUS_OVERLAY))
                 .bg(rgb(palette.bg_elevated))
-                .border(px(tokens::BORDER_HAIRLINE))
-                .border_color(rgba(palette.border_secondary))
                 .shadow(tokens::modal_shadows(palette))
                 .p(px(20.0))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
