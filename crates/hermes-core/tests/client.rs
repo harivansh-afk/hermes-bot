@@ -2153,7 +2153,10 @@ fn streamed_interim_is_finalized_once_before_the_tool_runs() {
     for event in recording.events() {
         session.apply(&event);
         if matches!(event.event, Event::ToolGenerating(_)) {
-            assert_eq!(session.activity_line().unwrap().label, "Running a command");
+            assert_eq!(
+                session.activity_line().unwrap().label,
+                "Preparing a command"
+            );
         }
         if matches!(event.event, Event::MessageInterim(_)) {
             assert_eq!(session.apply(&event), hermes_core::Applied::Duplicate);

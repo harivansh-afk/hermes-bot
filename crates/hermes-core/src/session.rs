@@ -647,9 +647,14 @@ impl Session {
             Step::Tool(call) if call.outcome == ToolOutcome::Running => Some(call.name.as_str()),
             _ => None,
         });
-        running_tool
-            .or(self.generating.as_deref())
-            .map_or_else(|| THINKING_PHRASE.to_owned(), working_phrase)
+        if let Some(tool) = running_tool {
+            return working_phrase(tool);
+        }
+        match self.generating.as_deref() {
+            Some("terminal") => "Preparing a command".into(),
+            Some(tool) => format!("Preparing {}", tool.replace(['_', '-'], " ")),
+            None => THINKING_PHRASE.to_owned(),
+        }
     }
 
     fn order(&mut self, envelope: &Envelope) -> Option<Applied> {
