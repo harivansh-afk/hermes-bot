@@ -502,6 +502,7 @@ impl Shell {
                 view.set_bots(&bots, cx);
                 view.set_selected(selected, window, cx);
                 view.set_chats(&chats, cx);
+                view.sync_preview(|profile| self.client.chats(profile), cx);
                 view.set_selected_chat(selected_chat, window, cx);
                 view.set_rows(&rows, cx);
                 view.set_link(link, window, cx);

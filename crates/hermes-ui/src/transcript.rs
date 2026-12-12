@@ -1441,6 +1441,7 @@ impl Transcript {
             .when(align_end, |d| d.justify_end())
             .gap(px(2.0))
             .children(buttons)
+            .popover_enter("reactions-enter")
             .into_any_element()
     }
 
@@ -1472,12 +1473,10 @@ impl Transcript {
                     .h(px(tokens::REACTION_CHIP_HEIGHT))
                     .rounded_full()
                     .px(px(tokens::REACTION_CHIP_PAD_X))
-                    .bg(rgb(palette.bg_elevated))
-                    .border(px(tokens::BORDER_HAIRLINE))
-                    .border_color(rgba(if mine {
-                        palette.border_primary
+                    .bg(rgb(if mine {
+                        palette.bg_elevated_hover
                     } else {
-                        palette.border_secondary
+                        palette.bg_elevated
                     }))
                     .hover(|s| s.bg(rgb(palette.bg_elevated_hover)))
                     .flex()
@@ -1568,7 +1567,8 @@ impl Transcript {
                             this.context_menu = None;
                             cx.notify();
                         }),
-                    )),
+                    ))
+                    .popover_enter("message-menu-enter"),
             )
             .into_any_element()
     }
@@ -1619,7 +1619,6 @@ impl Render for Transcript {
                     size: tokens::SCROLL_BTN_SIZE,
                     bg: rgb(palette.bg_elevated).into(),
                     hover_bg: rgb(palette.bg_elevated_hover).into(),
-                    border: Some(rgba(palette.border_tertiary).into()),
                     shadows: tokens::inline_shadows(palette),
                     enabled: true,
                 },
@@ -2269,8 +2268,6 @@ fn render_system_pill(
                 .rounded_full()
                 .px(px(tokens::SYSTEM_PILL_PAD_X))
                 .bg(rgba(palette.bg_secondary))
-                .border(px(tokens::BORDER_HAIRLINE))
-                .border_color(rgba(palette.border_tertiary))
                 .hover(|s| s.bg(rgba(palette.bg_secondary_hover)))
                 .flex()
                 .flex_row()

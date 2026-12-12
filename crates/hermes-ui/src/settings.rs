@@ -452,7 +452,6 @@ pub(crate) fn settings_layout(
                 size: tokens::SETTINGS_CLOSE_SIZE,
                 bg: transparent_black(),
                 hover_bg: rgba(palette.bg_hover).into(),
-                border: None,
                 shadows: Vec::new(),
                 enabled: true,
             },
@@ -673,8 +672,7 @@ pub(crate) fn dropdown_button(
         .pl(px(tokens::SETTINGS_DROPDOWN_PAD_LEFT))
         .pr(px(tokens::SETTINGS_DROPDOWN_PAD_RIGHT))
         .rounded(px(tokens::RADIUS_CONTROL))
-        .border(px(tokens::BORDER_CONTROL))
-        .border_color(rgba(palette.border_secondary))
+        .bg(rgba(palette.bg_secondary))
         .flex()
         .flex_row()
         .items_center()
@@ -1183,8 +1181,6 @@ fn connection_panel(
                 .rounded_full()
                 .bg(rgba(palette.bg_secondary))
                 .hover(|s| s.bg(rgba(palette.bg_secondary_hover)))
-                .border(px(tokens::BORDER_HAIRLINE))
-                .border_color(rgba(palette.border_secondary))
                 .cursor_pointer()
                 .flex()
                 .items_center()

@@ -696,7 +696,6 @@ impl Render for Composer {
                 size: tokens::COMPOSER_BUTTON_SIZE,
                 bg: rgba(palette.bg_secondary).into(),
                 hover_bg: rgba(palette.bg_secondary_hover).into(),
-                border: Some(rgba(palette.border_tertiary).into()),
                 shadows: Vec::new(),
                 enabled: true,
             },
@@ -921,8 +920,6 @@ fn action_button(
             size: tokens::COMPOSER_BUTTON_SIZE,
             bg,
             hover_bg,
-            border: (spec.ready_alpha < 0.5 && spec.stop_alpha < 0.5)
-                .then(|| rgba(spec.palette.border_tertiary).into()),
             shadows: Vec::new(),
             enabled,
         },
@@ -977,6 +974,7 @@ fn attach_menu(can_attach: bool, palette: Palette, entity: Entity<Composer>) -> 
                 image_entity.update(cx, |this, cx| this.pick_image(window, cx));
             },
         ))
+        .popover_enter("attach-enter")
         .into_any_element()
 }
 
@@ -1267,6 +1265,7 @@ fn slash_menu(
                         .child(cmd.description.clone()),
                 )
         }))
+        .popover_enter("slash-enter")
         .into_any_element()
 }
 
