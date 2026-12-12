@@ -25,6 +25,8 @@ trap cleanup EXIT
 ditto "$out/Applications/Hermes.app" "$stage/Hermes.app"
 chmod -R u+w "$stage/Hermes.app"
 validate "$stage/Hermes.app"
+codesign --force --sign - "$stage/Hermes.app"
+codesign --verify --strict "$stage/Hermes.app"
 if [[ -e $app || -L $app ]]; then
   validate "$app"
   mv "$app" "$stage/previous"
