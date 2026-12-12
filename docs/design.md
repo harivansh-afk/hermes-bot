@@ -66,7 +66,9 @@ After a reconnect the core calls `session.events.since` for each attached sessio
 
 A prompt carries a client-made `submission_id`. Prompts typed while offline wait in the outbox and are submitted after resume. The gateway deduplicates by `submission_id`, so a retry cannot send a prompt twice. A turn has ended only when `session.info` reports `running: false`.
 
-The wire types are written by hand for about 20 calls and 25 events. The published OpenRPC file omits six events that the gateway sends, including `approval.request` and `clarify.request`, so the types are checked against recorded frames as well as the contract.
+The connection waits for a successful handshake before reporting `Ready`. Each connection negotiates batch clarification support independently. A reconnect clears the previous connection's capabilities.
+
+The published OpenRPC contract omits events the gateway sends. `ci/compatibility.py` compares the contracts consumed by the app at the pinned release and upstream main. Tests decode recorded frames from `fixtures/` and run against an isolated gateway.
 
 ## Presentation rules
 
@@ -83,6 +85,12 @@ Hermes sends raw events. The rules that turn them into rows live in `hermes-core
 - A routine's schedule is shown in words, such as `Every day at 9:00 AM`, with the phrases Hermes Desktop uses. A schedule without a reading is shown as Hermes wrote it.
 
 ## Interface
+
+The sidebar shows activity across a bot's chats. The header, transcript and composer follow the selected chat. A notification opens the chat that produced it. Selecting another chat while a create request is pending keeps the new chat in the list without moving focus.
+
+An empty composer shows Stop during a turn. Typing or attaching a file replaces Stop with Send. Send waits for uploads to finish and uses the queue or interrupts the turn according to Settings. If the connection drops before Hermes confirms delivery, the client checks the receipt before offering a retry.
+
+Cmd-F searches loaded messages in the current chat. Cmd-K searches server history. Hermes returns snippets, so two identical passages can lead to the same match.
 
 The layout follows the Grok Bot desktop app and xAI's design post at `https://grok.com/news/designing-grok-bot`.
 
@@ -137,11 +145,15 @@ The app stores the look under its own `ui_meta` key, `hermes-bot`, as `shape`, `
 
 ## Cards in v1
 
+In a stepped clarification, Skip and Escape clear the current answer and advance one question. Back lets the user revise an earlier answer. Skipping the last question submits the answers with `null` for skipped questions. Only Skip all cancels the batch.
+
 Cards backed by events Hermes already sends: approval, question, secret prompt, plan checklist from `todo.updated`, subagent chip from `::task`, image, file, page preview from `::preview`, and `plugin.card` with its text as fallback.
 
 Cards that a skill teaches the bots to emit as directives: link, product with a carousel, and choice. The skill lives in `harivansh-afk/nix` under `dots/skills`.
 
 ## Cache
+
+Preferences and drafts live in `~/Library/Application Support/hermes-bot`. The app migrates them before clearing an old cache schema. Sign out removes both files.
 
 The cache directory is `~/Library/Caches/hermes-bot`. It holds `schema_version`, `roster.json` and one `bots/<hex of the profile name>.json` per bot. The file name is hex because the profile name comes from the server. Each bot file holds the last 200 settled rows of its chat. Older history comes from Hermes.
 
@@ -155,7 +167,6 @@ The outbox and media blobs are not cached yet. A prompt typed while offline is l
 
 - The bot's computer: screen preview, takeover and wallpapers. Hermes has no per-bot computer.
 - Group chats and threads.
-- Attachments. The composer's `+` button is drawn and does nothing.
 - Creating or editing a routine, and turning a plugin on or off.
 - The draft email card, which needs a send-mail tool.
 - An embedded web view. Pages open in the browser.
