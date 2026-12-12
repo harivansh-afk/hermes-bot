@@ -11,18 +11,15 @@ for scale in [1, 2] {
     context.translateBy(x: 260, y: -204)
     context.setFillColor(CGColor(srgbRed: 0.98, green: 0.98, blue: 0.976, alpha: 1))
     context.fill(CGRect(x: -260, y: -116, width: 520, height: 320))
-    context.setFillColor(CGColor(gray: 0.07, alpha: 1))
-    for column in 0..<15 {
-        let radius = 0.45 + CGFloat(column) * 0.12
-        for row in -1...1 {
-            let x = CGFloat(column * 4 - 36)
-            let y = CGFloat(row * 4)
-            context.fillEllipse(in: CGRect(x: x - radius, y: y - radius,
-                                           width: 2 * radius, height: 2 * radius))
-        }
+    context.setLineWidth(2.5)
+    context.setLineCap(.round)
+    context.setLineJoin(.round)
+    for (index, opacity) in [0.14, 0.3, 0.52].enumerated() {
+        let x = CGFloat(index * 13 - 16)
+        context.setStrokeColor(CGColor(gray: 0, alpha: opacity))
+        context.addLines(between: [CGPoint(x: x, y: -6), CGPoint(x: x + 6, y: 0), CGPoint(x: x, y: 6)])
+        context.strokePath()
     }
-    context.addLines(between: [CGPoint(x: 22, y: -12), CGPoint(x: 38, y: 0), CGPoint(x: 22, y: 12)])
-    context.fillPath()
     let name = scale == 1 ? "background.png" : "background@2x.png"
     try bitmap.representation(using: .png, properties: [:])!.write(to: directory.appendingPathComponent(name))
 }
