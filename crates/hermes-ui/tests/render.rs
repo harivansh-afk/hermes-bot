@@ -4156,6 +4156,53 @@ fn assert_chrome_blocks_both_themes(cx: &mut HeadlessAppContext) {
     );
 }
 
+fn assert_working_band_sweeps(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    view: &Entity<BotWindow>,
+) {
+    let brightest_column = |cx: &mut HeadlessAppContext, t: f32| {
+        drive(cx, handle, |_, cx| {
+            view.update(cx, |this, cx| this.set_clock(NOW_UNIX, 0, t, cx));
+        });
+        let (label, scale) = cx
+            .update_window(handle, |_, window, _| {
+                (
+                    window.find("transcript-working-label").bounds(),
+                    window.scale_factor(),
+                )
+            })
+            .unwrap();
+        let shot = Shot::take(cx, handle);
+        let rows =
+            (f32::from(label.top()) * scale) as usize..(f32::from(label.bottom()) * scale) as usize;
+        let columns =
+            (f32::from(label.left()) * scale) as usize..(f32::from(label.right()) * scale) as usize;
+        let start = columns.start;
+        let ground = shot.pixel(start, rows.start)[0];
+        let peak = |x: usize| {
+            rows.clone()
+                .map(|y| (shot.pixel(x, y)[0] - ground).abs())
+                .max()
+                .unwrap_or(0)
+        };
+        let top = columns.clone().map(peak).max().unwrap_or(0);
+        let at = columns.clone().find(|x| peak(*x) == top).unwrap_or(start);
+        (top, (at - start) as f32 / columns.len() as f32)
+    };
+    let (resting, _) = brightest_column(cx, tokens::WORKING_BAND_PERIOD_S - 0.01);
+    let (early, early_at) = brightest_column(cx, tokens::WORKING_BAND_TRAVEL_S * 0.35);
+    let (late, late_at) = brightest_column(cx, tokens::WORKING_BAND_TRAVEL_S * 0.65);
+    assert!(
+        early > resting + 40 && late > resting + 40,
+        "a bright band crosses the working label: resting {resting}, early {early}, late {late}"
+    );
+    assert!(
+        early_at < late_at,
+        "the band moves left to right: {early_at} then {late_at}"
+    );
+}
+
 fn assert_working_row_geometry(window: &Window, row: Bounds<Pixels>) {
     let avatar = window.find("transcript-working-avatar").bounds();
     let label = window.find("transcript-working-label").bounds();
@@ -4239,6 +4286,8 @@ fn assert_chrome_activity_and_step_list(cx: &mut HeadlessAppContext) {
             })
         },
     );
+
+    assert_working_band_sweeps(cx, handle, &view);
 
     drive(cx, handle, |window, cx| {
         let activity = window.find("transcript-working");

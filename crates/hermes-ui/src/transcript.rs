@@ -842,8 +842,8 @@ impl Transcript {
                 StyledText::new(label.clone()).with_highlights(band_highlights(
                     &label,
                     band,
-                    rgba(palette.text_secondary).into(),
-                    rgb(palette.text_primary).into(),
+                    rgba(palette.text_secondary),
+                    rgb(palette.bg_pane),
                 )),
             );
         let elapsed = self.turn_elapsed().map(|elapsed| {
@@ -2153,8 +2153,8 @@ fn working_band_center(t: f32) -> Option<f32> {
 fn band_highlights(
     label: &str,
     center: Option<f32>,
-    base: Hsla,
-    bright: Hsla,
+    base: Rgba,
+    ground: Rgba,
 ) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
     let Some(center) = center else {
         return Vec::new();
@@ -2168,11 +2168,18 @@ fn band_highlights(
             let distance = (pos - center).abs() / tokens::WORKING_BAND_HALF_WIDTH;
             (distance < 1.0).then(|| {
                 let weight = 0.5 * (1.0 + (std::f32::consts::PI * distance).cos());
+                let ink = Rgba {
+                    a: base.a + (1.0 - base.a) * weight,
+                    ..base
+                };
                 let style = HighlightStyle {
-                    color: Some(Hsla {
-                        a: base.a + (bright.a - base.a) * weight,
-                        ..bright
-                    }),
+                    color: Some(
+                        Rgba {
+                            a: 1.0,
+                            ..ground.blend(ink)
+                        }
+                        .into(),
+                    ),
                     ..HighlightStyle::default()
                 };
                 (start..start + ch.len_utf8(), style)
