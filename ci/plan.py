@@ -52,7 +52,10 @@ def plan(paths):
             sources[owners[directory]].append(str(path))
         elif directory in tests:
             name, package_tests = tests[directory]
-            targets[name].update(package_tests.get(path, set().union(*package_tests.values())))
+            target = package_tests.get(path)
+            if target is None and len(path.parts) > 4:
+                target = package_tests.get(directory / f"{path.parts[3]}.rs")
+            targets[name].update(target or set().union(*package_tests.values()))
         else:
             return [["--workspace"]]
     return commands(sources, targets, consumers)
