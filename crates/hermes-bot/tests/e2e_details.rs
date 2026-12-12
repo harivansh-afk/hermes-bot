@@ -167,34 +167,19 @@ fn verify_details_routines_skills_and_tools(cx: &mut HeadlessAppContext, handle:
         window.try_find("routine-dialog").is_some()
     });
     click(cx, handle, "routine-dialog-run");
-    let deadline = std::time::Instant::now() + support::STEP_TIMEOUT;
-    loop {
-        click(cx, handle, "routine-dialog-close");
-        wait_until(cx, handle, "routine dialog closed", |window| {
-            window.try_find("routine-dialog").is_none()
-        });
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        click(cx, handle, ("inspector-routine", 0usize));
-        wait_until(cx, handle, "routine dialog reopened", |window| {
-            window.try_find("routine-dialog").is_some()
-                && window.try_find("routine-dialog-runs-loading").is_none()
-        });
-        let has_run = cx
-            .update_window(handle, |_, window, _| {
-                window
+    wait_until(
+        cx,
+        handle,
+        "routine run and automatic history refresh",
+        |window| {
+            window
+                .try_find("routine-dialog-result")
+                .is_some_and(|result| result.label() == Some("Routine run finished."))
+                && window
                     .try_find(("routine-run-row", 0usize))
-                    .and_then(|el| el.label().map(str::to_owned))
-                    .is_some_and(|label| !label.contains("Running"))
-            })
-            .expect("window is open");
-        if has_run {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for routine run row"
-        );
-    }
+                    .is_some_and(|el| el.label().is_some_and(|label| !label.contains("Running")))
+        },
+    );
     click(cx, handle, "routine-dialog-close");
     click(cx, handle, "inspector-close");
 }
