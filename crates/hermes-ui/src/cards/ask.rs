@@ -57,7 +57,10 @@ impl RenderOnce for ApprovalCard {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = tokens::palette(self.appearance);
         let state = window.use_keyed_state(
-            SharedString::from(format!("card-approval-{:?}", self.row_id)),
+            SharedString::from(format!(
+                "card-approval-{:?}-{}",
+                self.row_id, self.prompt_id
+            )),
             cx,
             |_, _| ApprovalState::default(),
         );
@@ -154,6 +157,9 @@ fn submit_approval(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if state.read(cx).chosen.is_some() {
+        return;
+    }
     state.update(cx, |s, cx| {
         s.chosen = Some(choice.to_owned());
         cx.notify();
@@ -264,21 +270,8 @@ impl ClarifyState {
         });
     }
 
-    fn toggle_choice(&mut self, choice: &str) {
-        if let Some(pos) = self.selected.iter().position(|item| item == choice) {
-            self.selected.remove(pos);
-        } else {
-            self.selected.push(choice.to_owned());
-        }
-    }
-
-    fn composed_answer(&self, cx: &App) -> String {
-        let typed = self.input.read(cx).value().trim().to_owned();
-        let mut parts = self.selected.clone();
-        if !typed.is_empty() && !parts.iter().any(|p| p == &typed) {
-            parts.push(typed);
-        }
-        parts.join(", ")
+    fn parts(&self, cx: &App) -> Vec<String> {
+        super::draft::parts(&self.selected, &self.input.read(cx).value(), true)
     }
 }
 
@@ -287,7 +280,7 @@ impl RenderOnce for ClarifyCard {
         let palette = tokens::palette(self.appearance);
         let appearance = self.appearance;
         let state = window.use_keyed_state(
-            SharedString::from(format!("card-clarify-{:?}", self.row_id)),
+            SharedString::from(format!("card-clarify-{:?}-{}", self.row_id, self.prompt_id)),
             cx,
             |window, cx| ClarifyState::new(appearance, window, cx),
         );
@@ -303,6 +296,12 @@ impl RenderOnce for ClarifyCard {
                 .or_else(|| state.read(cx).chosen.as_deref())
                 .filter(|text| !text.trim().is_empty());
             let status = match chosen {
+                Some(ans) if self.multi_select => {
+                    format!(
+                        "Answered · {}",
+                        hermes_core::decode_multi_answer(ans).join(", ")
+                    )
+                }
                 Some(ans) => format!("Answered · {ans}"),
                 None => "Answered".to_owned(),
             };
@@ -323,12 +322,13 @@ impl RenderOnce for ClarifyCard {
                 s.selected.clone(),
                 s.choice_handles.clone(),
                 s.submit_handle.clone(),
-                s.composed_answer(cx),
+                s.parts(cx),
             )
         };
         let buttons = render_clarify_choices(&self, &selected, &choice_handles, &state, window, cx);
 
-        let submit_action = make_clarify_submit(&self.prompt_id, &self.on_answer, &state);
+        let submit_action =
+            make_clarify_submit(&self.prompt_id, &self.on_answer, &state, self.multi_select);
         let submit_btn = pill_button(
             PillSpec {
                 id: "card-clarify-submit".into(),
@@ -401,15 +401,22 @@ fn make_clarify_submit(
     prompt_id: &str,
     on_answer: &Option<AnswerHandler>,
     state: &Entity<ClarifyState>,
+    multi: bool,
 ) -> PillAction {
     let prompt_id = prompt_id.to_owned();
     let state = state.clone();
     let on_answer = on_answer.clone();
     Rc::new(move |window, cx| {
-        let value = state.read(cx).composed_answer(cx);
-        if value.is_empty() {
+        let s = state.read(cx);
+        let parts = s.parts(cx);
+        if parts.is_empty() || s.chosen.is_some() {
             return;
         }
+        let value = if multi {
+            hermes_core::encode_multi_answer(&parts)
+        } else {
+            parts.join("")
+        };
         state.update(cx, |s, cx| {
             s.chosen = Some(value.clone());
             cx.notify();
@@ -447,9 +454,12 @@ fn render_clarify_choices(
             let state = state.clone();
             let on_answer = card.on_answer.clone();
             let action: PillAction = Rc::new(move |window, cx| {
+                if state.read(cx).chosen.is_some() {
+                    return;
+                }
                 if multi {
                     state.update(cx, |s, cx| {
-                        s.toggle_choice(&value);
+                        super::draft::pick(&mut s.selected, &value, true);
                         cx.notify();
                     });
                     return;
