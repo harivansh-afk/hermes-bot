@@ -22,7 +22,7 @@ const LOADING_MODELS: &str = "Loading models...";
 const NO_MATCHING_MODELS: &str = "No matching models";
 
 pub(crate) struct ModelMenu {
-    pub(crate) anchor: Bounds<Pixels>,
+    anchor: Bounds<Pixels>,
     filter: Entity<InputState>,
     query: String,
     groups: Vec<ProviderGroup>,
@@ -37,6 +37,23 @@ pub(crate) struct ModelMenu {
 }
 
 impl ModelMenu {
+    pub(crate) fn placement(&self, window: &Window) -> Anchored {
+        let below = window.viewport_size().height - self.anchor.bottom();
+        let gap = px(tokens::MENU_ANCHOR_GAP);
+        let above = below < self.anchor.top()
+            && below < px(tokens::MODEL_MENU_MAX_HEIGHT + tokens::MENU_VIEWPORT_MARGIN) + gap;
+        let (target, origin, offset) = if above {
+            (Anchor::TopRight, Anchor::BottomRight, -gap)
+        } else {
+            (Anchor::BottomRight, Anchor::TopRight, gap)
+        };
+        anchored()
+            .attach(self.anchor, target)
+            .anchor(origin)
+            .offset(point(px(0.0), offset))
+            .snap_to_window_with_margin(px(tokens::MENU_VIEWPORT_MARGIN))
+    }
+
     pub(crate) fn new(
         state: &ModelState,
         anchor: Bounds<Pixels>,

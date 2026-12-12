@@ -1197,7 +1197,7 @@ impl BotWindow {
         if self.on_create.is_none() {
             return;
         }
-        let pending = matches!(self.creation, Creation::Pending { .. });
+        let creation = self.creation.clone();
         let on_create = self.on_create.clone();
         let on_close = Self::handler(cx, |this, window, cx| this.close_new_bot(window, cx));
         let on_exited = Self::handler(cx, |this, window, cx| this.finish_close_new_bot(window, cx));
@@ -1205,7 +1205,7 @@ impl BotWindow {
         self.new_bot = Some(cx.new(|cx| {
             NewBot::new(
                 NewBotConfig {
-                    pending,
+                    creation,
                     appearance,
                     on_create,
                     on_close,
@@ -2202,7 +2202,8 @@ impl BotWindow {
         let details_w = self
             .prefs
             .details_width
-            .clamp(tokens::DETAILS_MIN_WIDTH, max_w);
+            .clamp(tokens::DETAILS_MIN_WIDTH, max_w)
+            .min((window_width - 2.0 * tokens::DETAILS_OVERLAY_INSET).max(0.0));
         let docked_take = if details_visible && details_docked {
             details_w * details_progress
         } else {
@@ -3214,7 +3215,7 @@ impl Render for BotWindow {
         );
 
         let model_menu_el = self.model.menu.clone().map(|menu| {
-            let anchor = menu.read(cx).anchor;
+            let placement = menu.read(cx).placement(window);
             let dismiss = Self::handler(cx, |this, window, cx| {
                 this.model.menu = None;
                 this.restore_focus(window, cx);
@@ -3226,14 +3227,7 @@ impl Render for BotWindow {
                 .inset_0()
                 .occlude()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| dismiss(window, cx))
-                .child(
-                    anchored()
-                        .attach(anchor, Anchor::BottomRight)
-                        .anchor(Anchor::TopRight)
-                        .offset(point(px(0.0), px(tokens::MENU_ANCHOR_GAP)))
-                        .snap_to_window_with_margin(px(tokens::MENU_VIEWPORT_MARGIN))
-                        .child(menu),
-                )
+                .child(placement.child(menu))
         });
         let menu_el = self.context_menu.as_ref().map(|menu| {
             let dismiss = Self::handler(cx, Self::close_menu);

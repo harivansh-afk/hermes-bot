@@ -27,19 +27,13 @@ pub type CreateBotHandler = Rc<dyn Fn(&str, BotLook, &mut Window, &mut App)>;
 const NAME_PLACEHOLDER: &str = "Name your Bot";
 const PREVIEW_SEED: &str = "new-bot";
 
-struct Refusal {
-    name: String,
-    message: String,
-}
-
 pub(crate) struct NewBot {
     name: Entity<InputState>,
     look: Look,
     rig: Rc<RefCell<AvatarRig>>,
     preview: AnyView,
     preview_zoom: f32,
-    refusal: Option<Refusal>,
-    pending: bool,
+    creation: Creation,
     open: bool,
     motion: TransitionState<f32>,
     appearance: Appearance,
@@ -50,7 +44,7 @@ pub(crate) struct NewBot {
 }
 
 pub(crate) struct NewBotConfig {
-    pub pending: bool,
+    pub creation: Creation,
     pub appearance: Appearance,
     pub on_create: Option<CreateBotHandler>,
     pub on_close: ClickHandler,
@@ -68,7 +62,7 @@ fn random_look() -> Look {
 impl NewBot {
     pub(crate) fn new(config: NewBotConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let NewBotConfig {
-            pending,
+            creation,
             appearance,
             on_create,
             on_close,
@@ -92,8 +86,7 @@ impl NewBot {
             rig,
             preview,
             preview_zoom: tokens::zoom(),
-            refusal: None,
-            pending,
+            creation,
             open: true,
             motion,
             appearance,
@@ -113,13 +106,7 @@ impl NewBot {
     }
 
     pub(crate) fn set_creation(&mut self, creation: &Creation, cx: &mut Context<Self>) {
-        self.pending = matches!(creation, Creation::Pending { .. });
-        if let Creation::Failed { name, message } = creation {
-            self.refusal = Some(Refusal {
-                name: name.clone(),
-                message: message.clone(),
-            });
-        }
+        self.creation.clone_from(creation);
         cx.notify();
     }
 
@@ -201,7 +188,7 @@ impl NewBot {
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.typed_name(cx);
-        if name.is_empty() || self.pending || !self.open {
+        if name.is_empty() || matches!(self.creation, Creation::Pending { .. }) || !self.open {
             return;
         }
         if let Some(handler) = self.on_create.clone() {
@@ -235,13 +222,16 @@ impl Render for NewBot {
         };
         let palette = tokens::palette(self.appearance);
         let name = self.typed_name(cx);
-        let error = self
-            .refusal
-            .as_ref()
-            .filter(|refusal| refusal.name == name)
-            .map(|refusal| {
-                card_error("new-bot-error", refusal.message.clone(), palette).into_any_element()
-            });
+        let pending = matches!(self.creation, Creation::Pending { .. });
+        let error = match &self.creation {
+            Creation::Failed {
+                name: failed,
+                message,
+            } if failed == &name => {
+                Some(card_error("new-bot-error", message.clone(), palette).into_any_element())
+            }
+            _ => None,
+        };
 
         let entity = cx.entity();
         let submit: ClickHandler = Rc::new({
@@ -264,39 +254,42 @@ impl Render for NewBot {
             entity.update(cx, |this, cx| this.sync_preview(Poke::Spin, cx));
         });
 
-        look_dialog(LookDialog {
-            id: "new-bot",
-            title: "Create new Bot",
-            look: self.look,
-            appearance: self.appearance,
-            preview: self.preview.clone(),
-            field: Some(name_field(&self.name, palette, window, cx).into_any_element()),
-            error,
-            on_poke,
-            on_reset: None,
-            on_shape,
-            on_color,
-            on_extras,
-            on_close: self.on_close.clone(),
-            buttons: [
-                DialogButton {
-                    id: "new-bot-cancel",
-                    label: "Cancel",
-                    primary: false,
-                    enabled: true,
-                    on_click: self.on_close.clone(),
-                },
-                DialogButton {
-                    id: "new-bot-create",
-                    label: if self.pending { "Creating" } else { "Create" },
-                    primary: true,
-                    enabled: !name.is_empty() && !self.pending,
-                    on_click: submit,
-                },
-            ],
-            scale,
-            opacity: progress,
-        })
+        look_dialog(
+            LookDialog {
+                id: "new-bot",
+                title: "Create new Bot",
+                look: self.look,
+                appearance: self.appearance,
+                preview: self.preview.clone(),
+                field: Some(name_field(&self.name, palette, window, cx).into_any_element()),
+                error,
+                on_poke,
+                on_reset: None,
+                on_shape,
+                on_color,
+                on_extras,
+                on_close: self.on_close.clone(),
+                buttons: [
+                    DialogButton {
+                        id: "new-bot-cancel",
+                        label: "Cancel",
+                        primary: false,
+                        enabled: true,
+                        on_click: self.on_close.clone(),
+                    },
+                    DialogButton {
+                        id: "new-bot-create",
+                        label: if pending { "Creating" } else { "Create" },
+                        primary: true,
+                        enabled: !name.is_empty() && !pending,
+                        on_click: submit,
+                    },
+                ],
+                scale,
+                opacity: progress,
+            },
+            window,
+        )
         .into_any_element()
     }
 }

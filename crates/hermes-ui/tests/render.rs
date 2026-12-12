@@ -1193,6 +1193,14 @@ fn assert_header_and_details_responsive(cx: &mut HeadlessAppContext) {
         BotWindow::set_appearance,
         "details-overlay-512",
     );
+    resize_window(cx, handle, 620.0, 560.0);
+    set_zoom(cx, handle, &view, 2.0);
+    drive(cx, handle, |window, _| {
+        let panel = window.find("inspector").bounds();
+        assert_eq!(panel.left(), px(32.0));
+        assert_eq!(panel.right(), px(588.0));
+    });
+    set_zoom(cx, handle, &view, 1.0);
 }
 
 fn open_plain_bot_window(cx: &mut HeadlessAppContext) -> AnyWindowHandle {
@@ -3745,6 +3753,35 @@ fn assert_new_bot_geometry(cx: &mut HeadlessAppContext, handle: AnyWindowHandle)
     assert_icon_centred(cx, handle, "new-bot-close");
 }
 
+fn assert_zoomed_bot_dialog(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    view: &Entity<BotWindow>,
+) {
+    resize_window(cx, handle, 620.0, 560.0);
+    for zoom in [1.5, 2.0] {
+        set_zoom(cx, handle, view, zoom);
+        drive(cx, handle, |window, _| {
+            let card = window.find("new-bot-card").bounds();
+            assert!(
+                card.top() >= px(0.) && card.bottom() <= px(560.),
+                "{card:?}"
+            );
+            assert!(
+                card.left() >= px(0.) && card.right() <= px(620.),
+                "{card:?}"
+            );
+            assert!(window.find("new-bot-create").bounds().bottom() < card.bottom());
+            assert!(
+                window.find("new-bot-name").bounds().bottom()
+                    < window.find("new-bot-footer").bounds().top()
+            );
+        });
+    }
+    set_zoom(cx, handle, view, 1.0);
+    resize_window(cx, handle, tokens::WINDOW_WIDTH, tokens::WINDOW_HEIGHT);
+}
+
 fn assert_new_bot_dialog(
     cx: &mut HeadlessAppContext,
     handle: AnyWindowHandle,
@@ -3789,26 +3826,7 @@ fn assert_new_bot_dialog(
         looks.insert(picked_look(window));
     });
     assert_new_bot_geometry(cx, handle);
-    resize_window(cx, handle, 620.0, 560.0);
-    set_zoom(cx, handle, view, 1.5);
-    drive(cx, handle, |window, _| {
-        let card = window.find("new-bot-card").bounds();
-        assert!(
-            card.top() >= px(0.) && card.bottom() <= px(560.),
-            "{card:?}"
-        );
-        assert!(
-            card.left() >= px(0.) && card.right() <= px(620.),
-            "{card:?}"
-        );
-        assert!(window.find("new-bot-create").bounds().bottom() < card.bottom());
-        assert!(
-            window.find("new-bot-name").bounds().bottom()
-                < window.find("new-bot-footer").bounds().top()
-        );
-    });
-    set_zoom(cx, handle, view, 1.0);
-    resize_window(cx, handle, tokens::WINDOW_WIDTH, tokens::WINDOW_HEIGHT);
+    assert_zoomed_bot_dialog(cx, handle, view);
     drive(cx, handle, |window, cx| {
         window.click("new-bot-color-violet", cx)
     });
@@ -3870,6 +3888,17 @@ fn assert_new_bot_dialog(
         );
     }
     save(cx, handle, view, BotWindow::set_appearance, "dialog");
+    settle(cx, pending("scout"));
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("new-bot-error").is_none());
+    });
+    settle(
+        cx,
+        Creation::Failed {
+            name: "scout".into(),
+            message: TAKEN.into(),
+        },
+    );
 
     drive(cx, handle, |window, cx| {
         window.click("new-bot-name", cx);

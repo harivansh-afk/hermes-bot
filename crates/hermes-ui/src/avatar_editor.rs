@@ -439,7 +439,7 @@ fn avatar_card(
         ))
 }
 
-pub(crate) fn look_dialog(spec: LookDialog) -> impl IntoElement {
+pub(crate) fn look_dialog(spec: LookDialog, window: &Window) -> impl IntoElement {
     let LookDialog {
         id,
         title,
@@ -462,6 +462,18 @@ pub(crate) fn look_dialog(spec: LookDialog) -> impl IntoElement {
     let dismiss = on_close.clone();
     let escape = on_close.clone();
     let [cancel, confirm] = buttons;
+    let mut name = field.map(|field| {
+        div()
+            .flex()
+            .flex_col()
+            .child(field_label("Name", palette))
+            .child(div().mt(px(tokens::DIALOG_LABEL_GAP)).child(field))
+            .child(div().h(px(tokens::DIALOG_FIELD_GAP)))
+            .when_some(error, |d, error| {
+                d.child(div().mb(px(tokens::DIALOG_FIELD_GAP)).child(error))
+            })
+    });
+    let compact = window.viewport_size().height < px(336.0);
 
     div()
         .id(id)
@@ -512,6 +524,7 @@ pub(crate) fn look_dialog(spec: LookDialog) -> impl IntoElement {
                             div()
                                 .flex()
                                 .flex_col()
+                                .when(compact, |d| d.children(name.take()))
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("{id}-preview")))
@@ -526,14 +539,7 @@ pub(crate) fn look_dialog(spec: LookDialog) -> impl IntoElement {
                                         .on_click(move |_, window, cx| on_poke(window, cx))
                                         .child(preview),
                                 )
-                                .when_some(field, |d, field| {
-                                    d.child(field_label("Name", palette))
-                                        .child(div().mt(px(tokens::DIALOG_LABEL_GAP)).child(field))
-                                        .child(div().h(px(tokens::DIALOG_FIELD_GAP)))
-                                })
-                                .when_some(error, |d, error| {
-                                    d.child(div().mb(px(tokens::DIALOG_FIELD_GAP)).child(error))
-                                })
+                                .children(name)
                                 .child(field_label("Avatar", palette))
                                 .child(
                                     div().mt(px(tokens::DIALOG_AVATAR_LABEL_GAP)).child(
@@ -670,7 +676,7 @@ impl AvatarEditor {
 }
 
 impl Render for AvatarEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         let act = |f: fn(&mut Self, &mut Window, &mut Context<Self>)| -> ClickHandler {
             let entity = entity.clone();
@@ -689,38 +695,41 @@ impl Render for AvatarEditor {
             move |extras, _, cx| entity.update(cx, |this, cx| this.pick_extras(extras, cx))
         });
 
-        look_dialog(LookDialog {
-            id: "avatar-editor",
-            title: "Edit avatar",
-            look: self.selected,
-            appearance: self.appearance,
-            preview: self.preview.clone(),
-            field: None,
-            error: None,
-            on_poke: act(|this, _, cx| this.poke(cx)),
-            on_reset: Some(act(|this, _, cx| this.reset_look(cx))),
-            on_shape,
-            on_color,
-            on_extras,
-            on_close: self.on_close.clone(),
-            buttons: [
-                DialogButton {
-                    id: "avatar-editor-cancel",
-                    label: "Cancel",
-                    primary: false,
-                    enabled: true,
-                    on_click: self.on_close.clone(),
-                },
-                DialogButton {
-                    id: "avatar-editor-save",
-                    label: "Save",
-                    primary: true,
-                    enabled: true,
-                    on_click: act(Self::save),
-                },
-            ],
-            scale: 1.0,
-            opacity: 1.0,
-        })
+        look_dialog(
+            LookDialog {
+                id: "avatar-editor",
+                title: "Edit avatar",
+                look: self.selected,
+                appearance: self.appearance,
+                preview: self.preview.clone(),
+                field: None,
+                error: None,
+                on_poke: act(|this, _, cx| this.poke(cx)),
+                on_reset: Some(act(|this, _, cx| this.reset_look(cx))),
+                on_shape,
+                on_color,
+                on_extras,
+                on_close: self.on_close.clone(),
+                buttons: [
+                    DialogButton {
+                        id: "avatar-editor-cancel",
+                        label: "Cancel",
+                        primary: false,
+                        enabled: true,
+                        on_click: self.on_close.clone(),
+                    },
+                    DialogButton {
+                        id: "avatar-editor-save",
+                        label: "Save",
+                        primary: true,
+                        enabled: true,
+                        on_click: act(Self::save),
+                    },
+                ],
+                scale: 1.0,
+                opacity: 1.0,
+            },
+            window,
+        )
     }
 }
