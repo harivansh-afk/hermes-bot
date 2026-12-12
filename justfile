@@ -15,3 +15,11 @@ render *args:
 
 test-changed:
     {{lock}}nix develop -c bash -c 'eval "$preCheck" && ci/test-changed.sh'
+
+app:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out=$(nix build .#hermes-bot --no-link --print-out-paths)
+    rm -rf /Applications/Hermes.app
+    cp -R "$out/Applications/Hermes.app" /Applications/
+    chmod -R u+w /Applications/Hermes.app

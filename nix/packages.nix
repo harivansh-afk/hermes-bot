@@ -82,7 +82,7 @@ in
       export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
     '';
     postInstall = lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
-      app="$out/Applications/Hermes Bot.app/Contents"
+      app="$out/Applications/Hermes.app/Contents"
       mkdir -p "$app/MacOS" "$app/Resources"
       mv "$out/bin/hermes-bot" "$app/MacOS/hermes-bot"
       ln -s "$app/MacOS/hermes-bot" "$out/bin/hermes-bot"
