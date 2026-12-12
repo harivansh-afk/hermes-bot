@@ -6640,6 +6640,7 @@ fn assert_sidebar_v2_rail_popover_and_drag_indicator(cx: &mut HeadlessAppContext
         window.press("cmd-b", cx);
     });
     advance(cx, handle, 240);
+    advance(cx, handle, 240);
 
     let (from, to) = cx
         .update_window(handle, |_, window, _| {
