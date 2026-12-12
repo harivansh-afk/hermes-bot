@@ -2349,13 +2349,36 @@ fn attachment_failure_blocks_submit_until_removed() {
 }
 
 #[test]
+fn a_removed_paste_cannot_be_implicitly_attached_to_a_text_only_submit() {
+    let rec = Recording::new(ATTACHMENTS);
+    let (mut client, _) = open_side_chat(&rec);
+    begin_upload(&mut client, "dot.png");
+    let prepare = read_upload(&mut client, "dot.png", "image/png", "YQ==");
+    assert_eq!(prepare.call, Call::RuntimeDescribe);
+    let described = Reply::RuntimeDescribe(typed(&rec.calls("runtime.describe")[0].1));
+    let upload = one(ok(&mut client, &prepare, described));
+    let reply = Reply::ImageAttachBytes(typed(&rec.calls("image.attach_bytes")[0].1));
+    ok(&mut client, &upload, reply);
+    let path = client.draft_attachments().remove(0).path;
+    assert!(
+        client
+            .step(Input::DetachAttachment { path }, NOW)
+            .is_empty()
+    );
+    let submit = one(client.step(Input::Send("only text".into()), NOW));
+    assert!(submit.call.params().get("attachments").is_none());
+}
+
+#[test]
 fn attachment_read_keeps_original_chat_after_switch() {
     let rec = Recording::new(ATTACHMENTS);
     let (mut client, sid) = open_side_chat(&rec);
     begin_upload(&mut client, "dot.png");
     client.step(Input::Select("default".into()), NOW);
     assert_ne!(client.selected_chat(), Some(sid.as_str()));
-    let call = read_upload(&mut client, "dot.png", "image/png", "YQ==");
+    let prepare = read_upload(&mut client, "dot.png", "image/png", "YQ==");
+    let described = Reply::RuntimeDescribe(typed(&rec.calls("runtime.describe")[0].1));
+    let call = one(ok(&mut client, &prepare, described));
     assert_eq!(call.call.params()["session_id"], sid);
     let reply: ImageAttachReply = typed(&rec.calls("image.attach_bytes")[0].1);
     ok(&mut client, &call, Reply::ImageAttachBytes(reply));
@@ -2377,7 +2400,9 @@ fn attachments_stage_submit_and_appear_on_user_row() {
 
     begin_upload(&mut client, "dot.png");
     let image = img_calls[0].0["content_base64"].as_str().unwrap();
-    let img_call = read_upload(&mut client, "dot.png", "image/png", image);
+    let prepare = read_upload(&mut client, "dot.png", "image/png", image);
+    let described = Reply::RuntimeDescribe(typed(&rec.calls("runtime.describe")[0].1));
+    let img_call = one(ok(&mut client, &prepare, described));
     assert_eq!(img_call.call.params(), *img_calls[0].0);
     let img_reply: ImageAttachReply = typed(&img_calls[0].1);
     ok(&mut client, &img_call, Reply::ImageAttachBytes(img_reply));

@@ -299,6 +299,7 @@ enum Purpose {
         role: Option<&'static str>,
     },
     Upload(String),
+    PrepareImages,
     McpServers {
         profile: String,
     },
@@ -342,6 +343,7 @@ struct Upload {
 #[derive(Debug)]
 enum UploadState {
     Reading,
+    Preparing(String, String),
     Sending(String),
     Failed(String),
 }
@@ -370,6 +372,7 @@ pub struct Client {
     model_aliases: BTreeMap<String, (String, String)>,
     commands: Vec<SlashCommand>,
     clarify_batch: bool,
+    explicit_attachments: bool,
     server_version: Option<String>,
 }
 
@@ -398,6 +401,7 @@ impl Client {
             model_aliases: BTreeMap::new(),
             commands: Vec::new(),
             clarify_batch: false,
+            explicit_attachments: false,
             server_version: None,
         }
     }
@@ -553,7 +557,7 @@ impl Client {
             .map(|(id, upload)| {
                 let status = match &upload.state {
                     UploadState::Reading => "Reading",
-                    UploadState::Sending(_) => "Uploading",
+                    UploadState::Preparing(..) | UploadState::Sending(_) => "Uploading",
                     UploadState::Failed(message) => message,
                 };
                 Attachment {
@@ -876,6 +880,7 @@ impl Client {
     }
 
     fn conn(&mut self, state: ConnState) {
+        self.explicit_attachments = false;
         self.link = match (state, self.link) {
             (ConnState::Ready, _) => Link::Online,
             (ConnState::Refused, _) | (_, Link::Refused) => Link::Refused,
@@ -917,6 +922,9 @@ impl Client {
         let Some(purpose) = self.calls.remove(&tag) else {
             return;
         };
+        if matches!(reply, Ok(Reply::RuntimeDescribe(_))) {
+            self.explicit_attachments = true;
+        }
         match (purpose, reply) {
             (
                 Purpose::Answer {
@@ -1085,6 +1093,7 @@ impl Client {
                 }
             }
             (Purpose::Upload(id), reply) => self.finish_upload(id, reply),
+            (Purpose::PrepareImages, _) => self.prepare_images(),
             _ => {}
         }
     }
@@ -2569,6 +2578,17 @@ impl Client {
                 return;
             }
         };
+        if mime.starts_with("image/") && !self.explicit_attachments {
+            upload.state = UploadState::Preparing(mime, payload);
+            if !self
+                .calls
+                .values()
+                .any(|p| matches!(p, Purpose::PrepareImages))
+            {
+                self.call(Purpose::PrepareImages, Call::RuntimeDescribe);
+            }
+            return;
+        }
         let (profile, session_id) = upload.owner.clone();
         let call = if mime.starts_with("image/") {
             Call::ImageAttachBytes(ImageAttachBytesParams {
@@ -2588,6 +2608,23 @@ impl Client {
         };
         upload.state = UploadState::Sending(mime);
         self.call(Purpose::Upload(id), call);
+    }
+
+    fn prepare_images(&mut self) {
+        let mut ready = Vec::new();
+        for (id, upload) in &mut self.uploads {
+            if let UploadState::Preparing(mime, payload) = &mut upload.state {
+                if self.explicit_attachments {
+                    ready.push((id.clone(), (std::mem::take(mime), std::mem::take(payload))));
+                    upload.state = UploadState::Reading;
+                } else {
+                    upload.state = UploadState::Failed("Image uploads unavailable".into());
+                }
+            }
+        }
+        for (id, image) in ready {
+            self.upload_read(id, Ok(image));
+        }
     }
 
     fn finish_upload(&mut self, id: String, reply: Result<Reply, RpcError>) {
