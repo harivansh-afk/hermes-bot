@@ -41,10 +41,15 @@ if [[ ${2:-} == --idle ]]; then
   trap 'kill "$pid"; rm -rf "$report" "$home"' EXIT
   top -pid "$pid" -l 22 -s 1 -stats pid,cpu,mem,time >"$report" &
   sampler=$!
-  for _ in {1..20}; do
-    ioreg -r -c AGXAccelerator -d 1 | grep -oE '"Device Utilization %"=[0-9]+' | cut -d= -f2
-    sleep 1
-  done | awk '{sum += $1} END {if (!NR) exit 1; print "system_gpu_percent", sum/NR}'
+  metal_time() {
+    ioreg -a -r -c AGXDeviceUserClient -d 1 | plutil -convert json -o - - |
+      jq -er --arg owner "pid $pid," '[.[] | select(.IOUserClientCreator | startswith($owner)) | .AppUsage[] | select(.API == "Metal") | .accumulatedGPUTime] | add'
+  }
+  sleep 2
+  start=$(metal_time)
+  sleep 18
+  end=$(metal_time)
+  echo "metal_gpu_time_delta" "$((end - start))"
   wait "$sampler"
   awk -v pid="$pid" '$1 == pid && ++n > 2 {cpu += $2; mem=$3} END {if (n != 22) exit 1; print "idle_cpu_percent", cpu/(n-2), "memory", mem}' "$report"
   exit 0
