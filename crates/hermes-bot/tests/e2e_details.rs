@@ -248,16 +248,13 @@ fn verify_routine_editor(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
 }
 
 fn verify_image_attachment(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
-    let image_path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e-attach.png");
-    std::fs::write(&image_path, PNG_1X1).expect("write test png");
-
     cx.update_window(handle, |_, window, cx| {
         cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
             ImageFormat::Png,
             PNG_1X1.to_vec(),
         )));
         window.click("composer-input", cx);
-        window.press("cmd-v", cx);
+        window.dispatch_action(Box::new(gpui_kit::base::input::Paste), cx);
     })
     .expect("window is open");
 

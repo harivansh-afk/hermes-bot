@@ -7,7 +7,8 @@ use gpui_kit::{
     base::{
         RoleOverride,
         input::{
-            InputAccessibility, InputBase, InputEditorStyle, InputEvent, Position, TextareaState,
+            InputAccessibility, InputBase, InputEditorStyle, InputEvent, Paste, Position,
+            TextareaState,
         },
         motion::{Easing, MotionStatus, Transition, TransitionState},
     },
@@ -521,22 +522,11 @@ impl Composer {
         }
     }
 
-    fn handle_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn handle_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         if key == "enter" && event.keystroke.modifiers.platform && event.keystroke.modifiers.alt {
             cx.stop_propagation();
             self.steer(cx);
-            return;
-        }
-        let paste_chord = (event.keystroke.modifiers.platform || event.keystroke.modifiers.control)
-            && key.eq_ignore_ascii_case("v");
-        if paste_chord && self.try_paste_clipboard_attachment(window, cx) {
-            cx.stop_propagation();
             return;
         }
         if self.menu_key(key, cx) {
@@ -846,6 +836,11 @@ impl Render for Composer {
             .shadow(tokens::composer_shadows(palette))
             .occlude()
             .when(wrapped_rows.is_none(), |d| d.key_context("ComposerOneLine"))
+            .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                if this.try_paste_clipboard_attachment(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .capture_key_down(cx.listener(Self::handle_key_down));
 
         let frame = if expanded {
