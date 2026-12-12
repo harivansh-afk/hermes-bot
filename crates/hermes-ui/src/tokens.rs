@@ -104,7 +104,6 @@ pub struct Palette {
     pub shadow_popover_key: u32,
     pub shadow_modal_ambient: u32,
     pub shadow_modal_key: u32,
-    pub shadow_ring: u32,
     pub accent_primary: u32,
     pub accent_selection: u32,
     pub danger_primary: u32,
@@ -163,7 +162,6 @@ pub const LIGHT: Palette = Palette {
     shadow_popover_key: 0x1c1c1c1a,
     shadow_modal_ambient: 0x1c1c1c1a,
     shadow_modal_key: 0x1c1c1c1a,
-    shadow_ring: 0x1c1c1c01,
     accent_primary: 0x1680f3,
     accent_selection: 0x1680f347,
     danger_primary: 0xe72e3b,
@@ -214,7 +212,6 @@ pub const DARK: Palette = Palette {
     shadow_popover_key: 0x00000052,
     shadow_modal_ambient: 0x0000008f,
     shadow_modal_key: 0x0000005c,
-    shadow_ring: 0xf5f5f51f,
     accent_primary: 0x116dd2,
     accent_selection: 0x116dd247,
     danger_primary: 0xcf2b35,
@@ -413,7 +410,7 @@ pub const UNREAD_DOT_PINNED: f32 = 10.0;
 pub const STAR_BADGE_DISC: f32 = 16.0;
 pub const STAR_BADGE_RING: f32 = 2.0;
 pub const STAR_BADGE_GLYPH: f32 = 9.0;
-pub const STAR_BADGE_OVERHANG: f32 = 2.0;
+pub const STAR_BADGE_COLOR: u32 = 0xff9500;
 pub const STAR_BADGE_DISC_ROW: f32 = 12.0;
 pub const STAR_BADGE_GLYPH_ROW: f32 = 7.0;
 
@@ -437,6 +434,7 @@ pub const PREVIEW_CARD_LINE_HEIGHT: f32 = 20.0;
 pub const PREVIEW_CARD_LINES: usize = 2;
 
 pub const SIDEBAR_FOOTER_HEIGHT: f32 = 36.0;
+pub const SIDEBAR_FOOTER_FADE: f32 = 44.0;
 pub const SIDEBAR_FOOTER_PAD_BOTTOM: f32 = 16.0;
 pub const SIDEBAR_FOOTER_PAD_LEFT: f32 = 20.0;
 pub const SIDEBAR_FOOTER_GAP: f32 = 8.0;
@@ -564,10 +562,10 @@ pub const COMPOSER_TEXT_TOP_PAD: f32 = 10.0;
 pub const COMPOSER_TEXT_PAD_X: f32 = 12.0;
 pub const COMPOSER_TEXT_ROW_GAP: f32 = 2.0;
 pub const COMPOSER_BUTTON_SIZE: f32 = 28.0;
-pub const COMPOSER_PLUS_SIZE: f32 = 12.0;
+pub const COMPOSER_PLUS_SIZE: f32 = 21.0;
 pub const COMPOSER_MENU_WIDTH: f32 = 202.0;
 pub const COMPOSER_MENU_OFFSET: f32 = 3.0;
-pub const COMPOSER_SEND_ICON_SIZE: f32 = 16.0;
+pub const COMPOSER_SEND_ICON_SIZE: f32 = 21.0;
 pub const COMPOSER_STOP_ICON_SIZE: f32 = 10.0;
 pub const COMPOSER_STOP_ICON_RADIUS: f32 = 2.0;
 pub const COMPOSER_SEND_IDLE_FILL: u32 = 0xffffff;
@@ -597,7 +595,6 @@ pub const SCROLLBAR_THUMB_INSET: f32 = 4.0;
 
 pub const TOOLTIP_PAD_X: f32 = 8.0;
 pub const TOOLTIP_PAD_Y: f32 = 4.0;
-pub const TOOLTIP_OFFSET_X: f32 = 8.0;
 pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 pub const TOOLTIP_FADE: Duration = Duration::from_millis(100);
 
@@ -634,6 +631,7 @@ pub const BORDER_HAIRLINE: f32 = 0.5;
 pub const BORDER_CONTROL: f32 = 1.0;
 
 pub const DURATION_BUTTON_COLOR: Duration = Duration::from_millis(120);
+pub const DURATION_POPOVER: Duration = Duration::from_millis(150);
 pub const DURATION_SCROLL_BTN: Duration = Duration::from_millis(150);
 pub const DURATION_DIALOG_OUT: Duration = Duration::from_millis(160);
 pub const DURATION_DIALOG_IN: Duration = Duration::from_millis(200);
@@ -651,7 +649,7 @@ pub const ROUTINE_DIALOG_GAP: f32 = 12.0;
 pub const MODEL_MENU_WIDTH: f32 = 260.0;
 pub const MODEL_MENU_MAX_HEIGHT: f32 = 320.0;
 pub const MENU_ROW_HEIGHT: f32 = 32.0;
-pub const MENU_PAD: f32 = 6.0;
+pub const MENU_PAD: f32 = 6.5;
 pub const MENU_GAP: f32 = 6.0;
 pub const COMPOSER_ATTACH_CHIP_HEIGHT: f32 = 36.0;
 pub const COMPOSER_ATTACH_THUMB_SIZE: f32 = 24.0;
@@ -749,13 +747,6 @@ pub fn control_shadows(palette: Palette) -> Vec<BoxShadow> {
 pub fn inline_shadows(palette: Palette) -> Vec<BoxShadow> {
     vec![
         BoxShadow {
-            color: rgba(palette.shadow_ring).into(),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(1.0),
-            inset: false,
-        },
-        BoxShadow {
             color: rgba(palette.shadow_inline_key).into(),
             offset: point(px(0.0), px(2.0)),
             blur_radius: px(4.0),
@@ -770,18 +761,6 @@ pub fn inline_shadows(palette: Palette) -> Vec<BoxShadow> {
             inset: false,
         },
     ]
-}
-
-pub fn header_pill_shadows(palette: Palette) -> Vec<BoxShadow> {
-    let mut shadows = vec![BoxShadow {
-        color: rgba(palette.border_secondary).into(),
-        offset: point(px(0.0), px(0.0)),
-        blur_radius: px(0.0),
-        spread_radius: px(BORDER_HAIRLINE),
-        inset: true,
-    }];
-    shadows.extend(inline_shadows(palette));
-    shadows
 }
 
 pub fn composer_shadows(palette: Palette) -> Vec<BoxShadow> {
@@ -824,13 +803,6 @@ pub fn popover_shadows(palette: Palette) -> Vec<BoxShadow> {
 
 pub fn modal_shadows(palette: Palette) -> Vec<BoxShadow> {
     vec![
-        BoxShadow {
-            color: rgba(palette.shadow_ring).into(),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(1.0),
-            inset: false,
-        },
         BoxShadow {
             color: rgba(palette.shadow_modal_key).into(),
             offset: point(px(0.0), px(8.0)),

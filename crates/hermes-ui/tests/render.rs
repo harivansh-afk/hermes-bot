@@ -751,7 +751,10 @@ fn assert_sidebar_resize_rail_and_persistence(cx: &mut HeadlessAppContext) {
     });
     advance(cx, handle, 150);
     drive(cx, handle, |window, _| {
-        assert_eq!(window.find("rail-tooltip").label(), Some("Kenny"));
+        assert_eq!(
+            window.find("rail-chats-popover").label(),
+            Some("Kenny chats")
+        );
     });
     drive(cx, handle, |window, cx| {
         window.right_click("roster-row-ada", cx)
@@ -759,7 +762,7 @@ fn assert_sidebar_resize_rail_and_persistence(cx: &mut HeadlessAppContext) {
     advance(cx, handle, 150);
     drive(cx, handle, |window, cx| {
         assert!(window.try_find("context-menu").is_some());
-        assert!(window.try_find("rail-tooltip").is_none());
+        assert!(window.try_find("rail-chats-popover").is_none());
         window.press("escape", cx);
     });
 
@@ -993,8 +996,8 @@ fn assert_pinned_tiles_and_star_badge(cx: &mut HeadlessAppContext) {
             .find("roster-star-badge")
             .bounds();
         assert_eq!(badge.size, size(px(16.0), px(16.0)));
-        assert_near(badge.right() - avatar.right(), 2.0, "badge overhang x");
-        assert_near(badge.bottom() - avatar.bottom(), 2.0, "badge overhang y");
+        assert_eq!(badge.right(), avatar.right());
+        assert_eq!(badge.bottom(), avatar.bottom());
         assert!(
             window
                 .within("roster-row-p1")
@@ -1287,6 +1290,7 @@ fn assert_header_and_menu_centring(cx: &mut HeadlessAppContext) {
         ),
         size(px(tokens::MENU_ICON_SIZE + 6.0), row.size.height - px(6.0)),
     );
+    advance(cx, handle, 160);
     assert_ink_centred(cx, handle, "ctx-bot-unread icon", slot);
 }
 
@@ -1735,6 +1739,7 @@ fn assert_composer_shape_model_and_keys(cx: &mut HeadlessAppContext) {
         assert_eq!(second.top() - first.top(), px(34.0));
         assert_eq!(first.left() - menu.left(), px(7.0));
     });
+    advance(cx, handle, 160);
     save(
         cx,
         handle,
@@ -3902,6 +3907,7 @@ fn assert_server_menu(
         );
         assert_near(menu.bottom() - sign_out.bottom(), 7.0, "menu bottom pad");
     });
+    advance(cx, handle, 160);
     save(cx, handle, view, BotWindow::set_appearance, "server-menu");
     drive(cx, handle, |window, cx| {
         window.click("ctx-server-reconnect", cx)
@@ -5443,6 +5449,7 @@ fn assert_composer_send_with_cmd_enter(cx: &mut HeadlessAppContext) {
 
 #[derive(Default)]
 struct SidebarLog {
+    previews: Vec<String>,
     selected_chats: Vec<(String, String)>,
     created_chats: Vec<String>,
     renamed_chats: Vec<(String, String, String)>,
@@ -5463,6 +5470,10 @@ struct SidebarLog {
 
 fn recording_sidebar_actions(log: &Rc<RefCell<SidebarLog>>) -> SidebarActions {
     SidebarActions {
+        on_preview_chats: Some(Rc::new({
+            let log = log.clone();
+            move |profile| log.borrow_mut().previews.push(profile.to_owned())
+        })),
         on_select_chat: Some(Rc::new({
             let log = log.clone();
             move |p, sid, _, _| {
@@ -5743,6 +5754,7 @@ fn assert_sidebar_v2_chats_sections_and_hidden(cx: &mut HeadlessAppContext) {
         let new_chat = window.find("sidebar-new-chat").bounds();
 
         assert!(window.try_find("chat-row-sid-cron").is_none());
+        assert!(window.try_find("chat-toggle-main").is_none());
         assert!(window.try_find("chat-running-sid-run").is_some());
         assert!(window.try_find("chat-pinned-sid-run").is_some());
         assert!(window.try_find("chat-unread-sid-unread").is_some());
@@ -6133,7 +6145,7 @@ fn assert_avatar_boxes_and_fills(window: &mut Window) {
     assert_eq!(avatar.center().x, tile.center().x);
     let badge = window.find("roster-star-badge").bounds();
     assert_eq!(badge.size, size(px(16.0), px(16.0)));
-    assert_eq!(badge.origin, point(px(133.5), px(120.0)));
+    assert_eq!(badge.origin, point(px(131.5), px(118.0)));
 }
 
 fn assert_attending(
@@ -6585,8 +6597,13 @@ fn assert_sidebar_v2_rail_popover_and_drag_indicator(cx: &mut HeadlessAppContext
             window.find("sidebar").bounds().size.width,
             px(tokens::SIDEBAR_RAIL_WIDTH)
         );
-        window.click("roster-row-main", cx);
+        window.hover("roster-row-main", cx);
     });
+    advance(cx, handle, 150);
+    drive(cx, handle, |window, cx| {
+        window.hover("rail-chat-row-sid-run", cx)
+    });
+    advance(cx, handle, 200);
     drive(cx, handle, |window, _| {
         let pop = window.find("rail-chats-popover").bounds();
         assert_eq!(
@@ -6600,9 +6617,19 @@ fn assert_sidebar_v2_rail_popover_and_drag_indicator(cx: &mut HeadlessAppContext
     });
     save(cx, handle, &view, BotWindow::set_appearance, "rail-popover");
 
+    hover_at(cx, handle, point(px(600.0), px(450.0)));
     drive(cx, handle, |window, cx| {
-        window.press("escape", cx);
+        assert!(window.try_find("rail-chats-popover").is_none());
+        window.hover("roster-row-dev", cx);
     });
+    advance(cx, handle, 150);
+    drive(cx, handle, |window, cx| {
+        assert_eq!(log.borrow().previews, ["dev"]);
+        assert_eq!(window.find("roster-row-main").selected(), Some(true));
+        assert!(window.try_find("rail-chat-row-sid-run").is_none());
+        window.click("roster-row-dev", cx);
+    });
+    advance(cx, handle, 200);
     drive(cx, handle, |window, cx| {
         assert!(window.try_find("rail-chats-popover").is_none());
         window.right_click("roster-row-dev", cx);
@@ -6888,6 +6915,14 @@ fn assert_long_chat_list_scrolls_above_the_bottom_bar(cx: &mut HeadlessAppContex
     let (handle, view) =
         open_sidebar_v2_window(cx, five_bots(), "kenny", chats, Some("sid-15"), &log);
     set_zoom(cx, handle, &view, 1.0);
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("chat-row-sid-bot").is_some());
+        assert!(window.try_find("chat-row-sid-2").is_some());
+        assert!(window.try_find("chat-row-sid-15").is_some());
+        assert!(window.try_find("chat-row-sid-3").is_none());
+        assert_eq!(window.find("chat-toggle-kenny").label(), Some("Show more"));
+        window.click("chat-toggle-kenny", cx);
+    });
     let sidebar_bg = hex_rgb(tokens::palette(Appearance::Light).bg_sidebar);
     let band_is_clear = |cx: &mut HeadlessAppContext| {
         let (footer, pill) = cx
@@ -6948,17 +6983,26 @@ fn assert_long_chat_list_scrolls_above_the_bottom_bar(cx: &mut HeadlessAppContex
         let footer = window.find("sidebar-footer").bounds();
         let last = row_fill(window, "milo");
         assert!(
-            last.bottom() <= footer.top(),
+            last.bottom() <= footer.top() - px(tokens::SIDEBAR_FOOTER_FADE),
             "the last row scrolls into view: {last:?}"
         );
         assert!(
-            last.bottom() >= footer.top() - px(24.0),
+            last.bottom() >= footer.top() - px(tokens::SIDEBAR_FOOTER_FADE + 12.0),
             "the list scrolled to its end: {last:?}"
         );
         let new_chat = window.find("sidebar-new-chat").bounds();
         assert!(new_chat.top() >= px(0.0) && new_chat.bottom() <= footer.top());
     });
     band_is_clear(cx);
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("chat-row-sid-29").is_some());
+        assert_eq!(window.find("chat-toggle-kenny").label(), Some("Show less"));
+        window.click("chat-toggle-kenny", cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("chat-row-sid-29").is_none());
+        assert!(window.try_find("chat-row-sid-15").is_some());
+    });
     let pill = cx
         .update_window(handle, |_, window, _| {
             window.find("sidebar-server").bounds()
@@ -9100,6 +9144,14 @@ fn assert_menu_corner_and_second_pointer(
         .update_window(handle, |_, window, _| window.find("context-menu").bounds())
         .unwrap();
     assert_eq!(menu.origin, point(pointer.x + px(1.0), pointer.y - px(6.0)));
+    let inside = point(menu.left() + px(16.0), menu.top() + px(8.0));
+    let start = sample_pixel(cx, handle, inside);
+    advance(cx, handle, 40);
+    let middle = sample_pixel(cx, handle, inside);
+    advance(cx, handle, 120);
+    let end = sample_pixel(cx, handle, inside);
+    assert_ne!(start, middle);
+    assert_ne!(middle, end);
     assert_corner_radius(cx, handle, menu, 16.0, "context menu");
     let item = cx
         .update_window(handle, |_, window, _| {

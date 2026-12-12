@@ -74,7 +74,7 @@ fn identity_pill(
         .pr(px(tokens::HEADER_PILL_PAD_RIGHT))
         .rounded_full()
         .bg(bg)
-        .shadow(tokens::header_pill_shadows(palette))
+        .shadow(tokens::inline_shadows(palette))
         .flex()
         .flex_row()
         .items_center()

@@ -54,8 +54,8 @@ use crate::shortcuts::{
 };
 use crate::sidebar::{
     BoundsHandler, ClickHandler, DraggedBot, DropTarget, InlineRename, InlineRenameTarget,
-    RailPopoverSpec, SelectBotHandler, Sidebar, SidebarActions, SidebarAvatars,
-    activity_to_avatar_state, rail_chats_popover, roster_order, sidebar,
+    RailHover, RailPart, RailPopoverSpec, SelectBotHandler, Sidebar, SidebarActions,
+    SidebarAvatars, activity_to_avatar_state, rail_chats_popover, roster_order, sidebar,
 };
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
@@ -92,6 +92,12 @@ pub struct WindowState {
 enum ResizeDrag {
     Sidebar,
     Details,
+}
+
+struct RailPreview {
+    profile: String,
+    anchor_y: Pixels,
+    chats: Vec<ChatSummary>,
 }
 
 pub struct BotWindow {
@@ -157,7 +163,9 @@ pub struct BotWindow {
     avatars: SidebarAvatars,
     collapsed_sections: HashSet<String>,
     hidden_expanded: bool,
-    rail_chats_open: bool,
+    rail_preview: Option<RailPreview>,
+    rail_timer: Option<Task<()>>,
+    rail_target: Option<(String, RailPart)>,
     context_menu: Option<ContextMenuState>,
     model: ModelState,
     confirm: Option<ConfirmSpec>,
@@ -279,7 +287,9 @@ impl BotWindow {
             avatars: SidebarAvatars::default(),
             collapsed_sections: HashSet::new(),
             hidden_expanded: false,
-            rail_chats_open: false,
+            rail_preview: None,
+            rail_timer: None,
+            rail_target: None,
             context_menu: None,
             model: ModelState {
                 current: bot_model,
@@ -714,7 +724,7 @@ impl BotWindow {
             self.select(profile, window, cx);
             return;
         };
-        self.rail_chats_open = false;
+        self.close_preview();
         self.set_selected(Some(profile.to_owned()), window, cx);
         self.set_selected_chat(Some(session_id.to_owned()), window, cx);
         if let Some(handler) = self.sidebar_actions.on_select_chat.clone() {
@@ -749,9 +759,8 @@ impl BotWindow {
             self.close_new_bot(window, cx);
         } else if self.name_editor.is_some() {
             self.cancel_rename_bot(cx);
-        } else if self.rail_chats_open {
-            self.rail_chats_open = false;
-            self.restore_focus(window, cx);
+        } else if self.rail_preview.is_some() || self.rail_timer.is_some() {
+            self.close_preview();
             cx.notify();
         } else if self.inspector_open {
             self.close_inspector(cx);
@@ -1603,6 +1612,7 @@ impl BotWindow {
     }
 
     fn select(&mut self, profile: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_preview();
         self.set_selected(Some(profile.to_owned()), window, cx);
         if let Some(handler) = self.on_select.clone() {
             handler(profile, window, cx);
@@ -1869,27 +1879,10 @@ impl BotWindow {
                     .left_0()
                     .right_0()
                     .h(px(tokens::TRANSCRIPT_TOP_FADE))
-                    .child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, _, window, _| {
-                                let rows = f32::from(bounds.size.height).ceil();
-                                let pane: Hsla = rgb(palette.bg_pane).into();
-                                for row in 0..rows as usize {
-                                    let top = bounds.top() + gpui_kit::px(row as f32);
-                                    let strip = Bounds::new(
-                                        point(bounds.left(), top),
-                                        size(bounds.size.width, gpui_kit::px(1.0)),
-                                    );
-                                    window.paint_quad(fill(
-                                        strip,
-                                        pane.opacity(1.0 - (row as f32 + 0.5) / rows),
-                                    ));
-                                }
-                            },
-                        )
-                        .size_full(),
-                    ),
+                    .child(crate::surface::vertical_fade(
+                        palette.bg_pane,
+                        crate::surface::Fade::Top,
+                    )),
             )
             .when(active_bot.is_some(), |d| {
                 d.child(
@@ -1918,15 +1911,69 @@ impl BotWindow {
             .into_any_element()
     }
 
-    fn rail_select(&mut self, profile: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.as_deref() == Some(profile) {
-            self.rail_chats_open = !self.rail_chats_open;
-            cx.notify();
+    fn close_preview(&mut self) {
+        self.rail_timer = None;
+        self.rail_target = None;
+        self.rail_preview = None;
+    }
+
+    pub fn sync_preview(
+        &mut self,
+        chats: impl FnOnce(&str) -> Vec<ChatSummary>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(preview) = &mut self.rail_preview
+            && self.selected.as_ref() != Some(&preview.profile)
+        {
+            let rows = chats(&preview.profile);
+            if preview.chats != rows {
+                preview.chats = rows;
+                cx.notify();
+            }
+        }
+    }
+
+    fn hover_rail(
+        &mut self,
+        profile: &str,
+        part: RailPart,
+        inside: bool,
+        anchor_y: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        let target = (profile.to_owned(), part);
+        if self.context_menu.is_some() || (!inside && self.rail_target.as_ref() != Some(&target)) {
             return;
         }
-        self.select(profile, window, cx);
-        self.rail_chats_open = true;
-        cx.notify();
+        self.rail_timer = None;
+        self.rail_target = inside.then_some(target);
+        if self.rail_preview.as_ref().map(|p| &p.profile)
+            == self.rail_target.as_ref().map(|(p, _)| p)
+        {
+            return;
+        }
+        self.rail_timer = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            weak.update(cx, |this, cx| {
+                this.rail_timer = None;
+                this.rail_preview = this.rail_target.clone().map(|(profile, _)| {
+                    if this.selected.as_ref() != Some(&profile)
+                        && let Some(request) = &this.sidebar_actions.on_preview_chats
+                    {
+                        request(&profile);
+                    }
+                    RailPreview {
+                        profile,
+                        anchor_y,
+                        chats: Vec::new(),
+                    }
+                });
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     fn toggle_section(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -2257,7 +2304,7 @@ impl BotWindow {
             let current_title = current_title.clone();
             move |window, cx| {
                 entity.update(cx, |this, cx| {
-                    this.rail_chats_open = false;
+                    this.close_preview();
                     this.begin_inline_rename(
                         InlineRenameTarget::Chat {
                             profile: profile.clone(),
@@ -2467,8 +2514,8 @@ impl Render for BotWindow {
             .sample(effective_sidebar_w, sidebar_policy, window, cx)
             .value;
         let rail = animated_sidebar_w <= RAIL_TRANSITION_THRESHOLD;
-        if !rail && self.rail_chats_open {
-            self.rail_chats_open = false;
+        if !rail || self.context_menu.is_some() {
+            self.close_preview();
         }
         if !cx.has_active_drag() && self.drop_hover.is_some() {
             self.drop_hover = None;
@@ -2481,10 +2528,12 @@ impl Render for BotWindow {
                 entity.update(cx, |this, cx| this.select(profile, window, cx));
             }
         });
-        let on_rail_select: SelectBotHandler = Rc::new({
+        let on_rail_hover: RailHover = Rc::new({
             let entity = entity.clone();
-            move |profile, window, cx| {
-                entity.update(cx, |this, cx| this.rail_select(profile, window, cx));
+            move |profile, part, inside, window, cx| {
+                entity.update(cx, |this, cx| {
+                    this.hover_rail(profile, part, inside, window.mouse_position().y, cx)
+                });
             }
         });
         let on_select_chat = Rc::new({
@@ -2589,14 +2638,13 @@ impl Render for BotWindow {
                 appearance: self.appearance,
                 width: animated_sidebar_w,
                 rail,
-                menu_open: self.context_menu.is_some(),
                 collapsed_sections: &self.collapsed_sections,
                 hidden_expanded: self.hidden_expanded,
                 inline_rename,
                 drop_hover: self.drop_hover.as_ref(),
                 avatars: &mut self.avatars,
                 on_select,
-                on_rail_select,
+                on_rail_hover: on_rail_hover.clone(),
                 on_select_chat: on_select_chat.clone(),
                 on_create_chat: on_create_chat.clone(),
                 on_new_bot,
@@ -2625,25 +2673,39 @@ impl Render for BotWindow {
             cx,
         );
 
-        let rail_popover = (rail && self.rail_chats_open)
-            .then(|| self.active_bot().cloned())
-            .flatten()
-            .map(|bot| {
-                rail_chats_popover(RailPopoverSpec {
-                    bot: &bot,
-                    chats: &self.chats,
-                    selected_chat: self.selected_chat.as_deref(),
-                    palette,
-                    on_select_chat,
-                    on_create_chat,
-                    on_chat_context,
-                    on_dismiss: Self::handler(cx, |this, _, cx| {
-                        this.rail_chats_open = false;
-                        cx.notify();
-                    }),
-                })
-                .into_any_element()
-            });
+        let rail_popover = self.rail_preview.as_ref().and_then(|preview| {
+            let bot = self
+                .bots
+                .iter()
+                .find(|bot| bot.profile == preview.profile)?;
+            let active = self.selected.as_ref() == Some(&preview.profile);
+            Some(
+                rail_chats_popover(
+                    RailPopoverSpec {
+                        bot,
+                        anchor_y: preview.anchor_y,
+                        on_hover: on_rail_hover,
+                        chats: if active { &self.chats } else { &preview.chats },
+                        selected_chat: if active {
+                            self.selected_chat.as_deref()
+                        } else {
+                            None
+                        },
+                        palette,
+                        on_select_chat,
+                        on_create_chat,
+                        on_chat_context,
+                        on_dismiss: Self::handler(cx, |this, _, cx| {
+                            this.close_preview();
+                            cx.notify();
+                        }),
+                    },
+                    window,
+                    cx,
+                )
+                .into_any_element(),
+            )
+        });
         let model_menu_el = self.model.menu.clone().map(|(menu, anchor)| {
             let dismiss = Self::handler(cx, |this, window, cx| {
                 this.model.menu = None;
@@ -3116,8 +3178,6 @@ fn link_banner(
                         .rounded_full()
                         .bg(rgba(palette.bg_secondary))
                         .hover(|s| s.bg(rgba(palette.bg_secondary_hover)))
-                        .border(px(tokens::BORDER_HAIRLINE))
-                        .border_color(rgba(palette.border_secondary))
                         .cursor_pointer()
                         .flex()
                         .items_center()

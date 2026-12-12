@@ -46,8 +46,8 @@ pub use settings::{
 pub use sidebar::{
     BotLook, BotProfileHandler, ClickHandler, CreateChatHandler, DeleteChatHandler,
     MarkBotUnreadHandler, MarkChatUnreadHandler, MoveBotSectionHandler, PinBotHandler,
-    PinChatHandler, RenameBotHandler, RenameChatHandler, SaveLookHandler, SelectBotHandler,
-    SelectChatHandler, SidebarActions, UnpinBotHandler,
+    PinChatHandler, PreviewChatsHandler, RenameBotHandler, RenameChatHandler, SaveLookHandler,
+    SelectBotHandler, SelectChatHandler, SidebarActions, UnpinBotHandler,
 };
 pub use tokens::{Appearance, Palette};
 pub use transcript::{AnswerHandler, ReactHandler, ReplyHandler, Transcript};

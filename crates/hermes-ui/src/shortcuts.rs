@@ -544,7 +544,6 @@ impl Render for ShortcutsSheet {
                 size: tokens::COMPOSER_BUTTON_SIZE,
                 bg: transparent_black(),
                 hover_bg: rgba(palette.bg_hover).into(),
-                border: None,
                 shadows: Vec::new(),
                 enabled: true,
             },

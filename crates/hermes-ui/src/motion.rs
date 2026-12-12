@@ -46,7 +46,6 @@ pub(crate) struct RoundButton {
     pub size: f32,
     pub bg: Hsla,
     pub hover_bg: Hsla,
-    pub border: Option<Hsla>,
     pub shadows: Vec<BoxShadow>,
     pub enabled: bool,
 }
@@ -153,9 +152,6 @@ pub(crate) fn round_button(
                 .h(px(inner_size))
                 .rounded_full()
                 .bg(bg)
-                .when_some(spec.border, |d, color| {
-                    d.border(px(tokens::BORDER_CONTROL)).border_color(color)
-                })
                 .when(!spec.shadows.is_empty(), |d| d.shadow(spec.shadows))
                 .flex()
                 .items_center()

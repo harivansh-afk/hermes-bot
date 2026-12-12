@@ -265,6 +265,7 @@ impl Render for ModelMenu {
                     .child(self.filter.clone()),
             )
             .child(list_body)
+            .popover_enter("model-enter")
     }
 }
 

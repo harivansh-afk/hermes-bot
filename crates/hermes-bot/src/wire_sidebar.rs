@@ -74,6 +74,12 @@ pub(crate) fn wire(
     }));
 
     view.set_sidebar_actions(SidebarActions {
+        on_preview_chats: Some(Rc::new({
+            let ask = ask.clone();
+            move |profile| {
+                let _ = ask.try_send(Input::ListChats(profile.to_owned()));
+            }
+        })),
         on_select_chat: Some(Rc::new({
             let ask = ask.clone();
             move |profile, session_id, _, _| {

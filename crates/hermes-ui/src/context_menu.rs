@@ -61,7 +61,7 @@ pub(crate) struct ContextMenuState {
 }
 
 fn stack_height(rows: usize, separators: usize) -> f32 {
-    (tokens::MENU_PAD + tokens::BORDER_CONTROL) * 2.0
+    (tokens::MENU_PAD + tokens::BORDER_HAIRLINE) * 2.0
         + rows as f32 * tokens::MENU_ROW_HEIGHT
         + separators as f32 * tokens::MENU_SEPARATOR_HEIGHT
         + (rows + separators).saturating_sub(1) as f32 * tokens::MENU_ITEM_GAP
@@ -116,7 +116,7 @@ impl ContextMenuState {
                     && id == target
                 {
                     let offset =
-                        stack_height(rows, index) - tokens::MENU_PAD - tokens::BORDER_CONTROL;
+                        stack_height(rows, index) - tokens::MENU_PAD - tokens::BORDER_HAIRLINE;
                     let gap = if rows + index > 0 {
                         tokens::MENU_ITEM_GAP
                     } else {
@@ -233,7 +233,9 @@ fn menu_panel(
             ));
         }
     }
-    menu_surface("context-menu", menu.width, palette).children(children)
+    menu_surface("context-menu", menu.width, palette)
+        .children(children)
+        .popover_enter("context-enter")
 }
 
 fn menu_row(
@@ -405,7 +407,7 @@ fn submenu_panel(
         };
     let max_y =
         (viewport.height - height - tokens::MENU_VIEWPORT_MARGIN).max(tokens::MENU_VIEWPORT_MARGIN);
-    let top = (anchor_top - tokens::MENU_PAD - tokens::BORDER_CONTROL)
+    let top = (anchor_top - tokens::MENU_PAD - tokens::BORDER_HAIRLINE)
         .clamp(tokens::MENU_VIEWPORT_MARGIN, max_y);
 
     let rows = items
@@ -418,6 +420,7 @@ fn submenu_panel(
         .top(px(top))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .children(rows)
+        .popover_enter("submenu-enter")
 }
 
 fn menu_separator(palette: Palette) -> impl IntoElement {
