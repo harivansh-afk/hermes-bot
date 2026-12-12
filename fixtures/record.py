@@ -10,6 +10,8 @@ from pathlib import Path
 
 import psutil
 import websockets
+from websockets.exceptions import ConnectionClosedError
+from websockets.frames import Close
 from tests.fakes.fake_llm_provider import (
     MODEL_ID,
     Error,
@@ -1360,11 +1362,23 @@ async def run_step(step, recorder, port, restart_fn=None):
         )
 
 
+async def initial_handshake(recorder, url):
+    starting = Close(4513, "gateway_unavailable: gateway_starting:deadline")
+    async with asyncio.timeout(TURN_TIMEOUT_SECONDS):
+        while True:
+            try:
+                return await recorder.handshake()
+            except ConnectionClosedError as exc:
+                if recorder.next_id or exc.rcvd != starting:
+                    raise
+                recorder.socket = await websockets.connect(url, origin=None)
+
+
 async def record(port, out, scenario, restart_fn=None):
-    socket = await websockets.connect(f"ws://127.0.0.1:{port}/api/ws?token={TOKEN}", origin=None)
-    recorder = Recorder(socket, out)
+    url = f"ws://127.0.0.1:{port}/api/ws?token={TOKEN}"
+    recorder = Recorder(await websockets.connect(url, origin=None), out)
     try:
-        await recorder.handshake()
+        await initial_handshake(recorder, url)
         await recorder.call("runtime.describe", {})
         await recorder.call("profiles.list", {})
         if scenario.create_bot_chat:
