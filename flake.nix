@@ -1,10 +1,14 @@
 {
   description = "hermes-bot: native macOS client for Hermes Agent bots";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-  inputs.rust-overlay.url = "github:oxalica/rust-overlay";
-  inputs.rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
-  inputs.hermes-agent.url = "github:NousResearch/hermes-agent/v1.0.0";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    hermes-agent.url = "github:NousResearch/hermes-agent/v1.0.0";
+  };
 
   outputs =
     {
@@ -35,12 +39,16 @@
       packages = forAllSystems (
         pkgs:
         let
-          packages = import ./nix/packages.nix { inherit hermes-agent pkgs; };
+          packages = import ./nix/packages.nix { inherit pkgs; };
         in
         packages // { default = packages.hermes-bot; }
       );
 
-      checks = forAllSystems (pkgs: import ./ci { inherit self pkgs; });
+      checks = forAllSystems (pkgs: import ./ci { inherit self pkgs hermes-agent; });
+
+      devShells = forAllSystems (pkgs: {
+        default = self.checks.${pkgs.stdenv.hostPlatform.system}.tests;
+      });
 
       formatter = forAllSystems (pkgs: pkgs.nixfmt-tree);
     };

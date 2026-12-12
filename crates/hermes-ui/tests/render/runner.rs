@@ -9,7 +9,7 @@ use gpui_kit::HeadlessAppContext;
 
 pub(crate) type Section = (&'static str, &'static str, fn(&mut HeadlessAppContext));
 
-const MAX_WORKERS: usize = 8;
+const MAX_WORKERS: usize = 4;
 
 pub(crate) fn run(sections: &[Section], sources: &[(&str, &str)]) {
     let mut picks = Vec::new();
