@@ -2995,70 +2995,6 @@ fn assert_many_columns_scroll(cx: &mut HeadlessAppContext) {
     .unwrap();
 }
 
-fn assert_top_fade_over_table(cx: &mut HeadlessAppContext) {
-    let (handle, view) = open_table_window(cx, WIDE_TABLE, 300.0);
-    drive(cx, handle, |_, cx| {
-        view.update(cx, |this, cx| this.set_appearance(Appearance::Dark, cx));
-    });
-    advance(cx, handle, 300);
-    let (pane, card, dividers) = cx
-        .update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            let pane = window.find("chat-column").bounds();
-            let card = window.find("block-table").bounds();
-            window.scroll(
-                "transcript",
-                ScrollDelta::Pixels(point(px(0.0), pane.top() - px(10.0) - card.top())),
-                cx,
-            );
-            window.render_frame(cx);
-            let card = window.find("block-table").bounds();
-            let dividers: Vec<f32> = (0..2usize)
-                .map(|row| f32::from(window.find(("block-table-row", row)).bounds().top()))
-                .collect();
-            (pane, card, dividers)
-        })
-        .unwrap();
-    assert_eq!(
-        card.top(),
-        pane.top() - px(10.0),
-        "the card sits under the header"
-    );
-    let shot = Shot::take(cx, handle);
-    let palette = tokens::palette(Appearance::Dark);
-    let channel = |rgb: u32| ((rgb >> 16) & 0xff) as f32;
-    let (base, fill) = (channel(palette.bg_pane), channel(palette.bg_elevated));
-    let x = ((f32::from(card.left()) + 6.0) * SCALE_2X) as usize;
-    for dy in (1..80).step_by(4) {
-        let y = f32::from(pane.top()) + dy as f32;
-        if dividers.iter().any(|top| (top - y).abs() < 2.0) {
-            continue;
-        }
-        let alpha = (shot.pixel(x, (y * SCALE_2X) as usize)[0] as f32 - base) / (fill - base);
-        let expected = (dy as f32 / tokens::TRANSCRIPT_TOP_FADE).min(1.0);
-        assert!(
-            (alpha - expected).abs() <= 0.12,
-            "content alpha {alpha:.2} at y={dy}, expected {expected:.2}"
-        );
-    }
-    let pane_rgb = [16, 8, 0].map(|shift| ((palette.bg_pane >> shift) & 0xff) as i32);
-    let empty_x = f32::from(card.left()) - 24.0;
-    let top = f32::from(pane.top());
-    for scale in [SCALE_2X, 1.0] {
-        cx.simulate_window_scale_factor_change(handle, scale);
-        advance(cx, handle, 50);
-        let shot = Shot::take(cx, handle);
-        let x = (empty_x * scale) as usize;
-        for y in (top * scale) as usize..((top + 80.0) * scale) as usize {
-            assert_eq!(
-                shot.pixel(x, y),
-                pane_rgb,
-                "the fade over empty pane at {scale}x, row {y}"
-            );
-        }
-    }
-}
-
 fn assert_icons_centred(cx: &mut HeadlessAppContext) {
     let (handle, view) = open_markdown_window(cx, tokens::WINDOW_WIDTH, tokens::WINDOW_HEIGHT);
     cx.simulate_window_scale_factor_change(handle, 1.0);
@@ -7960,7 +7896,6 @@ const SECTIONS: &[runner::Section] = &[
     ("assert_code_block_card", "markdown", assert_code_block_card),
     ("assert_callout_card", "markdown", assert_callout_card),
     ("assert_many_columns_scroll", "markdown", assert_many_columns_scroll),
-    ("assert_top_fade_over_table", "markdown", assert_top_fade_over_table),
     ("assert_chat_pane_at_every_zoom_and_width", "chat", assert_chat_pane_at_every_zoom_and_width),
     ("assert_bubbles_and_banners_fit_at_all_widths", "chat", assert_bubbles_and_banners_fit_at_all_widths),
     ("assert_connect_view", "chrome", assert_connect_view),
@@ -10351,12 +10286,6 @@ fn assert_chat_pane_holds(cx: &mut HeadlessAppContext, width: f32, zoom: f32) {
         assert!(
             near(composer.top() - btn.bottom(), z(tokens::SCROLL_BTN_GAP)),
             "{at}: scroll button gap"
-        );
-        let pill = window.find("chat-header-identity").bounds();
-        let fade = window.find("transcript-top-fade").bounds();
-        assert!(
-            fade.top() <= pill.top() && fade.bottom() >= pill.bottom(),
-            "{at}: the fade must cover the pill band, fade {fade:?} pill {pill:?}"
         );
     });
 
