@@ -25,7 +25,6 @@ pub(crate) struct Outgoing {
     pub(crate) text: String,
     pub(crate) attachments: Vec<Attachment>,
     pub(crate) file_refs: Vec<String>,
-    pub(crate) clarify_batch: bool,
     pub(crate) at_unix: i64,
     pub(crate) sent: bool,
 }
@@ -55,6 +54,7 @@ pub(crate) struct BotChat {
     pub(crate) attach_failures: u8,
     pub(crate) session: Option<Session>,
     pub(crate) outbox: Vec<Outgoing>,
+    pub(crate) queue: crate::client::queue::Queue,
     pub(crate) stop_generation: Option<u64>,
     pub(crate) draft_attachments: Vec<StagedAttachment>,
 }
@@ -86,6 +86,7 @@ impl BotChat {
             attach_failures: 0,
             session: None,
             outbox: Vec::new(),
+            queue: Default::default(),
             stop_generation: None,
             draft_attachments: Vec::new(),
         }
@@ -123,6 +124,7 @@ impl BotChat {
             attach_failures: 0,
             session: Some(session),
             outbox: Vec::new(),
+            queue: Default::default(),
             stop_generation: None,
             draft_attachments: Vec::new(),
         };
@@ -168,10 +170,6 @@ impl BotChat {
     }
 
     pub(crate) fn summary(&self) -> ChatSummary {
-        let running = self
-            .session
-            .as_ref()
-            .map_or(self.running, Session::is_running);
         ChatSummary {
             id: self.id.clone(),
             title: self.title.clone(),
@@ -179,7 +177,7 @@ impl BotChat {
             last_active_unix: self.last_active_unix,
             pinned: self.pinned,
             unread: self.unread,
-            running,
+            activity: self.activity(),
             is_bot_chat: self.is_bot_chat,
             model: self.model.clone(),
             source: self.source.clone(),

@@ -19,6 +19,12 @@ const FAILED_DISPLAY_KIND: &str = "failed_turn";
 const APPROVAL_KIND: &str = "approval";
 const ACTIVITY_DWELL_MS: i64 = 800;
 
+pub(crate) enum AnswerRoute {
+    Approval,
+    Clarify,
+    Server(&'static str),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Applied {
     Changed,
@@ -27,7 +33,7 @@ pub enum Applied {
     EpochChanged,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Activity {
     Idle,
     Thinking { status: String },
@@ -36,19 +42,36 @@ pub enum Activity {
     Blocked,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Usage {
+    pub model: String,
+    pub input: u64,
+    pub output: u64,
+    pub total: u64,
+    pub context: Option<(u64, u64)>,
+    pub estimated: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct Session {
+    session_id: Option<String>,
     rows: Vec<Row>,
     next_row: u64,
     next_turn: u64,
     active_turn: Option<String>,
     steps_by_turn: BTreeMap<String, Vec<Step>>,
+    usage: Option<Usage>,
+    subagents: BTreeMap<String, String>,
+    generating: Option<String>,
     replay_epoch: Option<String>,
     last_seq: u64,
     generation: u64,
+    server_requests: BTreeMap<String, Option<String>>,
+    cancelled: BTreeSet<String>,
     running: bool,
     status: String,
     pending: Vec<PendingPrompt>,
+    pub(crate) queue_held: bool,
     admitted: Vec<PendingPrompt>,
     inputs: BTreeSet<String>,
     submitted_attachments: BTreeMap<String, Vec<Attachment>>,
@@ -62,6 +85,7 @@ pub struct Session {
 impl Session {
     pub fn from_snapshot(snapshot: &SessionSnapshot) -> Self {
         let mut session = Self {
+            session_id: Some(snapshot.session_id.clone()),
             replay_epoch: Some(snapshot.replay_epoch.clone()),
             last_seq: snapshot.last_sequence,
             generation: snapshot.execution_generation,
@@ -79,17 +103,13 @@ impl Session {
             revision: Some(snapshot.revision),
             execution_generation: Some(snapshot.execution_generation),
             pending: Some(snapshot.pending.clone()),
+            queue_held: Some(snapshot.queue_held),
             title: snapshot.info.title.clone(),
             model: snapshot.info.model.clone(),
             provider: snapshot.info.provider.clone(),
         });
+        session.restore_questions(snapshot);
         let snapshot_at = snapshot.info.last_active_at.map(|ts| ts as i64);
-        for prompt in &snapshot.prompts {
-            session.open_prompt(prompt, snapshot_at);
-        }
-        if let Some(requests) = &snapshot.open_requests {
-            session.apply_open_requests(requests, snapshot_at);
-        }
         if let Some(todo) = &snapshot.todo_state
             && !todo.todos.is_empty()
         {
@@ -100,6 +120,14 @@ impl Session {
 
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    pub fn usage(&self) -> Option<&Usage> {
+        self.usage.as_ref()
+    }
+
+    pub fn subagents(&self) -> &BTreeMap<String, String> {
+        &self.subagents
     }
 
     pub fn rows_without_steps(&self) -> Vec<Row> {
@@ -127,7 +155,21 @@ impl Session {
     }
 
     pub fn set_generation(&mut self, generation: u64) {
+        if generation <= self.generation {
+            return;
+        }
         self.generation = generation;
+        for row in &mut self.rows {
+            if let RowBody::Ask {
+                generation: asked,
+                settled,
+                ..
+            } = &mut row.body
+                && *asked < generation
+            {
+                *settled = true;
+            }
+        }
     }
 
     pub fn is_running(&self) -> bool {
@@ -186,15 +228,15 @@ impl Session {
     }
 
     pub fn activity(&self) -> Activity {
-        if !self.running {
-            return Activity::Idle;
-        }
         if self
             .rows
             .iter()
             .any(|row| matches!(row.body, RowBody::Ask { settled: false, .. }))
         {
             return Activity::Blocked;
+        }
+        if !self.running {
+            return Activity::Idle;
         }
         match self.rows.last().map(|row| &row.body) {
             Some(RowBody::Tools { calls }) => match calls.last() {
@@ -282,9 +324,41 @@ impl Session {
         self.apply_with_time(envelope, Some(now_ms))
     }
 
+    pub(crate) fn restore_questions(&mut self, snapshot: &SessionSnapshot) {
+        self.set_generation(snapshot.execution_generation);
+        let at = snapshot.info.last_active_at.map(|ts| ts as i64);
+        for row in &mut self.rows {
+            if let RowBody::Ask {
+                prompt_id, settled, ..
+            } = &mut row.body
+                && !self.server_requests.contains_key(prompt_id)
+                && !snapshot.prompts.iter().any(|p| p.prompt_id == *prompt_id)
+            {
+                *settled = true;
+            }
+        }
+        for prompt in &snapshot.prompts {
+            self.open_prompt(prompt, at);
+        }
+        if let Some(requests) = &snapshot.open_requests {
+            self.apply_open_requests(requests, at);
+        }
+    }
+
     pub fn apply_open_requests(&mut self, requests: &[OpenRequest], at_unix: Option<i64>) {
+        let missing: Vec<_> = self
+            .server_requests
+            .keys()
+            .filter(|id| !requests.iter().any(|req| req.id == **id))
+            .cloned()
+            .collect();
+        for id in missing {
+            self.cancel_request(&id);
+        }
         for req in requests {
-            let _ = self.apply_server_request(&req.id, &req.method, &req.params, at_unix);
+            if self.apply_server_request(&req.id, &req.method, &req.params, at_unix) {
+                self.reopen_request(&req.id);
+            }
         }
     }
 
@@ -295,62 +369,165 @@ impl Session {
         params: &Json,
         at_unix: Option<i64>,
     ) -> bool {
+        if self
+            .session_id
+            .as_deref()
+            .is_some_and(|sid| params["session_id"].as_str() != Some(sid))
+        {
+            return false;
+        }
+        if self.cancelled.contains(id) {
+            return true;
+        }
         let Some(question) = parse_server_question(method, params) else {
             return false;
         };
-        let exists = self
-            .rows
-            .iter()
-            .any(|row| matches!(&row.body, RowBody::Ask { prompt_id, .. } if prompt_id == id));
-        if !exists {
-            self.push(
-                RowBody::Ask {
-                    prompt_id: id.to_owned(),
-                    generation: self.generation,
-                    question,
-                    settled: false,
-                    answer: None,
-                },
-                at_unix,
-            );
+        if self.server_requests.contains_key(id) {
+            self.merge_locks(id, question);
+            return true;
         }
+        let queue = (method == APPROVAL_KIND)
+            .then(|| params["request_id"].as_str().unwrap_or_default().to_owned());
+        if let Some(key) = &queue
+            && self
+                .server_requests
+                .values()
+                .flatten()
+                .any(|known| known == key)
+        {
+            return true;
+        }
+        if !self.ask(id, self.generation, question, at_unix) {
+            return false;
+        }
+        self.server_requests.insert(id.to_owned(), queue);
         true
     }
 
-    pub fn settle_prompt(&mut self, prompt: &str) {
-        self.settled(prompt);
-    }
-
-    pub fn record_answer(&mut self, prompt: &str, choice: &str) {
+    fn merge_locks(&mut self, id: &str, question: Question) {
+        let Question::ClarifyBatch { questions, answers } = question else {
+            return;
+        };
         for row in &mut self.rows {
             if let RowBody::Ask {
                 prompt_id,
-                question,
-                answer,
+                question:
+                    Question::ClarifyBatch {
+                        questions: known,
+                        answers: locked,
+                    },
                 ..
             } = &mut row.body
-                && prompt_id == prompt
-                && !matches!(question, Question::Masked { .. })
+                && prompt_id == id
+                && *known == questions
             {
-                *answer = Some(choice.to_owned());
+                locked.extend(answers);
+                return;
             }
         }
     }
 
-    pub fn settle_batch(&mut self, prompt: &str, chosen: &BTreeMap<String, Option<String>>) {
+    fn is_server_request(&self, id: &str) -> bool {
+        self.server_requests.contains_key(id)
+    }
+
+    fn cancel_request(&mut self, id: &str) {
+        self.cancelled.insert(id.to_owned());
+        if self.server_requests.remove(id).is_some() {
+            self.settled(id);
+        }
+    }
+
+    pub(crate) fn reopen_request(&mut self, id: &str) {
+        if !self.is_server_request(id) {
+            return;
+        }
         for row in &mut self.rows {
             if let RowBody::Ask {
                 prompt_id,
-                question: Question::ClarifyBatch { answers, .. },
+                generation,
                 settled,
+                attempt,
                 ..
             } = &mut row.body
-                && prompt_id == prompt
+                && prompt_id == id
+                && *generation == self.generation
+                && *settled
             {
-                *answers = chosen.clone();
-                *settled = true;
+                *attempt += 1;
+                *settled = false;
             }
         }
+    }
+
+    fn open_question(&mut self, id: &str) -> Option<&mut RowBody> {
+        self.rows.iter_mut().map(|row| &mut row.body).find(|body| {
+            matches!(body, RowBody::Ask { prompt_id, generation, settled: false, .. }
+                if prompt_id == id && *generation == self.generation)
+        })
+    }
+
+    pub(crate) fn answer(&mut self, prompt: &str, choice: &str) -> Option<AnswerRoute> {
+        let server = self.is_server_request(prompt);
+        let RowBody::Ask {
+            question,
+            answer,
+            settled,
+            ..
+        } = self.open_question(prompt)?
+        else {
+            return None;
+        };
+        let route = match question {
+            Question::Approval { choices, .. } => {
+                if !choices.iter().any(|c| c == choice) {
+                    return None;
+                }
+                if server {
+                    AnswerRoute::Server("choice")
+                } else {
+                    AnswerRoute::Approval
+                }
+            }
+            Question::Clarify { .. } => AnswerRoute::Clarify,
+            Question::Masked { .. } => AnswerRoute::Server("value"),
+            Question::ClarifyBatch { .. } => return None,
+        };
+        if !matches!(question, Question::Masked { .. }) {
+            *answer = Some(choice.to_owned());
+        }
+        *settled = server;
+        Some(route)
+    }
+
+    pub(crate) fn settle_batch(
+        &mut self,
+        prompt: &str,
+        chosen: &mut BTreeMap<String, Option<String>>,
+    ) -> bool {
+        let Some(RowBody::Ask {
+            question: Question::ClarifyBatch { questions, answers },
+            settled,
+            ..
+        }) = self.open_question(prompt)
+        else {
+            return false;
+        };
+        if !chosen.is_empty() {
+            if chosen
+                .keys()
+                .any(|key| !questions.iter().any(|q| q.qid == *key))
+            {
+                return false;
+            }
+            answers.extend(std::mem::take(chosen));
+            if answers.len() != questions.len() {
+                return false;
+            }
+            chosen.clone_from(answers);
+        }
+        *settled = true;
+        true
     }
 
     pub fn apply_reactions(
@@ -384,6 +561,15 @@ impl Session {
         if let Some(order) = self.order(envelope) {
             return order;
         }
+        if matches!(
+            envelope.event,
+            Event::SessionUsage(_) | Event::MessageInterim(_) | Event::ToolGenerating(_)
+        ) && envelope
+            .execution_generation
+            .is_some_and(|g| g < self.generation)
+        {
+            return Applied::Duplicate;
+        }
         let at_unix = now_ms.map(|ms| ms / 1000);
         self.dispatch_event(envelope, at_unix);
         if let Some(ms) = now_ms {
@@ -398,20 +584,46 @@ impl Session {
     fn dispatch_event(&mut self, envelope: &Envelope, at_unix: Option<i64>) {
         match &envelope.event {
             Event::SessionInfo(info) => self.info(info),
+            Event::SessionUsage(update) => {
+                if let Some(tokens) = &update.usage {
+                    self.usage = (tokens.total > 0).then(|| Usage {
+                        model: tokens.model.clone(),
+                        input: tokens.input,
+                        output: tokens.output,
+                        total: tokens.total,
+                        context: update
+                            .context_tokens
+                            .zip(update.context_length.filter(|&n| n > 0)),
+                        estimated: tokens.context_estimated.unwrap_or(false),
+                    });
+                }
+            }
+            Event::MessageInterim(interim) => self.interim(
+                &interim.turn_id,
+                interim.segment,
+                &interim.text,
+                interim.already_streamed,
+                at_unix,
+            ),
             Event::ThinkingDelta(delta) => self.status.clone_from(&delta.text),
             Event::MessageStart(start) => {
                 self.turn_started(&start.turn_id, envelope.admission_id.as_deref(), at_unix);
             }
+            Event::ToolGenerating(tool) => self.generating = Some(tool.name.clone()),
             Event::ToolStart(start) => self.tool_started(start, at_unix),
             Event::ToolComplete(complete) => self.tool_completed(complete),
             Event::MessageDelta(delta) => self.delta(delta, at_unix),
             Event::MessageComplete(complete) => self.completed(complete, at_unix),
+            Event::QueueCancelled(id) => {
+                self.admitted.retain(|prompt| prompt.admission_id != *id);
+                self.pending.retain(|prompt| prompt.admission_id != *id);
+            }
             Event::ApprovalRequest(request) => self.approval(request, at_unix),
             Event::ClarifyRequest(request) => self.clarify(request, at_unix),
             Event::ApprovalSettled(settled) | Event::ClarifySettled(settled) => {
-                self.settled(&settled.prompt_id);
+                self.finish_answer(&settled.prompt_id, settled.execution_generation, true);
             }
-            Event::RequestCancel(cancel) => self.settled(&cancel.id),
+            Event::RequestCancel(cancel) => self.cancel_request(&cancel.id),
             Event::TodoUpdated(todo) => self.todo_updated(todo, at_unix),
             Event::Subagent(sub) => self.subagent_updated(sub, at_unix),
             Event::MessageReaction(ev) => self.reaction_event(ev),
@@ -419,7 +631,6 @@ impl Session {
             | Event::SessionUpdated(_)
             | Event::SessionTitle(_)
             | Event::AgentStep(_)
-            | Event::ToolGenerating(_)
             | Event::CronChanged
             | Event::SessionReplayGap(_)
             | Event::SessionsChanged(_)
@@ -431,17 +642,14 @@ impl Session {
     }
 
     fn desired_activity_label(&self) -> String {
-        let running_tool = self.rows.iter().rev().find_map(|row| match &row.body {
-            RowBody::Tools { calls } => calls
-                .iter()
-                .rev()
-                .find(|call| call.outcome == ToolOutcome::Running),
+        let steps = self.current_turn().map_or(&[][..], |turn| self.steps(turn));
+        let running_tool = steps.iter().rev().find_map(|step| match step {
+            Step::Tool(call) if call.outcome == ToolOutcome::Running => Some(call.name.as_str()),
             _ => None,
         });
-        running_tool.map_or_else(
-            || THINKING_PHRASE.to_owned(),
-            |call| working_phrase(&call.name),
-        )
+        running_tool
+            .or(self.generating.as_deref())
+            .map_or_else(|| THINKING_PHRASE.to_owned(), working_phrase)
     }
 
     fn order(&mut self, envelope: &Envelope) -> Option<Applied> {
@@ -466,7 +674,7 @@ impl Session {
         self.replay_epoch = Some(epoch.to_owned());
         self.last_seq = seq;
         if let Some(generation) = envelope.execution_generation {
-            self.generation = generation;
+            self.set_generation(generation);
         }
         None
     }
@@ -579,14 +787,10 @@ impl Session {
                 multi_select: prompt.multi_select.unwrap_or_default(),
             }
         };
-        self.push(
-            RowBody::Ask {
-                prompt_id: prompt.prompt_id.clone(),
-                generation: prompt.execution_generation,
-                question,
-                settled: false,
-                answer: None,
-            },
+        self.ask(
+            &prompt.prompt_id,
+            prompt.execution_generation,
+            question,
             at_unix,
         );
     }
@@ -598,11 +802,19 @@ impl Session {
     }
 
     fn info(&mut self, info: &SessionInfo) {
+        if let Some(held) = info.queue_held {
+            self.queue_held = held;
+        }
+        if let (Some(model), Some(usage)) = (&info.model, &self.usage)
+            && model != &usage.model
+        {
+            self.usage = None;
+        }
         if let Some(running) = info.running {
             self.running = running;
         }
         if let Some(generation) = info.execution_generation {
-            self.generation = generation;
+            self.set_generation(generation);
         }
         let Some(pending) = &info.pending else {
             return;
@@ -662,6 +874,7 @@ impl Session {
     }
 
     fn turn_started(&mut self, turn_id: &str, admission_id: Option<&str>, at_unix: Option<i64>) {
+        self.generating = None;
         self.active_turn = Some(if turn_id.is_empty() {
             self.alloc_turn_id()
         } else {
@@ -681,37 +894,63 @@ impl Session {
     }
 
     fn approval(&mut self, request: &ApprovalRequest, at_unix: Option<i64>) {
-        self.push(
-            RowBody::Ask {
-                prompt_id: request.prompt_id.clone(),
-                generation: request.execution_generation,
-                question: Question::Approval {
-                    command: request.command.clone(),
-                    description: request.description.clone(),
-                    choices: request.choices.clone(),
-                },
-                settled: false,
-                answer: None,
+        self.ask(
+            &request.prompt_id,
+            request.execution_generation,
+            Question::Approval {
+                command: request.command.clone(),
+                description: request.description.clone(),
+                choices: request.choices.clone(),
             },
             at_unix,
         );
     }
 
     fn clarify(&mut self, request: &ClarifyRequest, at_unix: Option<i64>) {
+        self.ask(
+            &request.prompt_id,
+            request.execution_generation,
+            Question::Clarify {
+                question: request.question.clone(),
+                choices: request.choices.clone(),
+                multi_select: request.multi_select,
+            },
+            at_unix,
+        );
+    }
+
+    fn ask(&mut self, id: &str, generation: u64, question: Question, at_unix: Option<i64>) -> bool {
+        if id.trim().is_empty()
+            || generation != self.generation
+            || self
+                .rows
+                .iter()
+                .any(|row| matches!(&row.body, RowBody::Ask { prompt_id, .. } if prompt_id == id))
+        {
+            return false;
+        }
         self.push(
             RowBody::Ask {
-                prompt_id: request.prompt_id.clone(),
-                generation: request.execution_generation,
-                question: Question::Clarify {
-                    question: request.question.clone(),
-                    choices: request.choices.clone(),
-                    multi_select: request.multi_select,
-                },
+                prompt_id: id.to_owned(),
+                attempt: 0,
+                generation,
+                question,
                 settled: false,
                 answer: None,
             },
             at_unix,
         );
+        true
+    }
+
+    pub(crate) fn finish_answer(&mut self, id: &str, generation: u64, resolved: bool) {
+        if self.generation == generation && !self.is_server_request(id) {
+            if resolved {
+                self.settled(id);
+            } else if let Some(RowBody::Ask { attempt, .. }) = self.open_question(id) {
+                *attempt += 1;
+            }
+        }
     }
 
     fn settled(&mut self, prompt: &str) {
@@ -776,20 +1015,30 @@ impl Session {
                 _ => None,
             });
         if let Some((title, row_status)) = existing {
+            if matches!(
+                row_status,
+                SubagentStatus::Completed | SubagentStatus::Failed
+            ) {
+                return;
+            }
             if !sub.goal.is_empty() {
                 title.clone_from(&sub.goal);
             }
             *row_status = status;
-            return;
+        } else {
+            self.push(
+                RowBody::Subagent {
+                    id: id.clone(),
+                    title: sub.goal.clone(),
+                    status,
+                },
+                at_unix,
+            );
         }
-        self.push(
-            RowBody::Subagent {
-                id,
-                title: sub.goal.clone(),
-                status,
-            },
-            at_unix,
-        );
+        let detail = subagent_detail(sub);
+        if !detail.is_empty() {
+            self.subagents.insert(id, detail);
+        }
     }
 
     fn reaction_event(&mut self, ev: &MessageReactionEvent) {
@@ -797,6 +1046,7 @@ impl Session {
     }
 
     fn tool_started(&mut self, start: &ToolStart, at_unix: Option<i64>) {
+        self.generating = None;
         let call = ToolCall {
             call_id: start.tool_call_id.clone(),
             name: start.name.clone(),
@@ -874,7 +1124,46 @@ impl Session {
         );
     }
 
+    fn interim(
+        &mut self,
+        turn: &str,
+        segment: u64,
+        text: &str,
+        already_streamed: bool,
+        at_unix: Option<i64>,
+    ) {
+        if self.current_turn() != Some(turn) {
+            return;
+        }
+        for row in self.rows.iter_mut().rev() {
+            if let RowBody::Assistant {
+                turn_id,
+                segment: index,
+                streaming,
+                ..
+            } = &mut row.body
+                && turn_id == turn
+                && *index == segment
+            {
+                *streaming = false;
+                return;
+            }
+        }
+        if !already_streamed && !text.is_empty() {
+            self.push(
+                RowBody::Assistant {
+                    turn_id: turn.to_owned(),
+                    segment,
+                    text: text.to_owned(),
+                    streaming: false,
+                },
+                at_unix,
+            );
+        }
+    }
+
     fn completed(&mut self, complete: &MessageComplete, at_unix: Option<i64>) {
+        self.generating = None;
         if complete.status == FAILED_STATUS {
             self.rows.retain(|row| !is_streaming(row));
             self.push(
@@ -994,23 +1283,8 @@ fn is_streaming(row: &Row) -> bool {
 
 fn parse_server_question(method: &str, params: &Json) -> Option<Question> {
     match method {
-        "clarify" => {
-            let req: ClarifyBatchRequest = serde::Deserialize::deserialize(params).ok()?;
-            let questions = req
-                .questions
-                .into_iter()
-                .map(|q| ClarifyItem {
-                    qid: q.qid,
-                    question: q.question,
-                    choices: q.choices,
-                    multi_select: q.multi_select,
-                })
-                .collect();
-            Some(Question::ClarifyBatch {
-                questions,
-                answers: req.answers,
-            })
-        }
+        APPROVAL_KIND => server_approval(params),
+        "clarify" => server_batch(params),
         "secret" => {
             let req: SecretRequest = serde::Deserialize::deserialize(params).ok()?;
             Some(Question::Masked {
@@ -1031,6 +1305,82 @@ fn parse_server_question(method: &str, params: &Json) -> Option<Question> {
     }
 }
 
+fn decode_batch(params: &Json) -> Option<ClarifyBatchRequest> {
+    let mut params = params.clone();
+    for item in params.get_mut("questions")?.as_array_mut()? {
+        if item["choices"].is_null() {
+            item.as_object_mut()?.remove("choices");
+        }
+    }
+    if params["answers"].is_null() {
+        params.as_object_mut()?.remove("answers");
+    }
+    serde::Deserialize::deserialize(params).ok()
+}
+
+fn server_batch(params: &Json) -> Option<Question> {
+    let req = decode_batch(params)?;
+    let mut ids = BTreeSet::new();
+    if req.questions.is_empty()
+        || req
+            .questions
+            .iter()
+            .any(|q| q.qid.trim().is_empty() || q.question.trim().is_empty() || !ids.insert(&q.qid))
+        || req.answers.keys().any(|id| !ids.contains(id))
+    {
+        return None;
+    }
+    let questions = req
+        .questions
+        .into_iter()
+        .map(|q| ClarifyItem {
+            qid: q.qid,
+            question: q.question,
+            choices: q.choices,
+            multi_select: q.multi_select,
+        })
+        .collect();
+    Some(Question::ClarifyBatch {
+        questions,
+        answers: req.answers,
+    })
+}
+
+fn server_approval(params: &Json) -> Option<Question> {
+    let text = |field: &str| params[field].as_str().unwrap_or_default();
+    let mut choices: Vec<String> = match params.get("choices") {
+        Some(value) => serde::Deserialize::deserialize(value).ok()?,
+        None => Vec::new(),
+    };
+    if choices.is_empty() {
+        choices.push("deny".to_owned());
+    }
+    if text("request_id").trim().is_empty() {
+        return None;
+    }
+    let (command, description) = match text("kind") {
+        "" | "command" if text("command").trim().is_empty() => (text("description"), String::new()),
+        "" | "command" => (text("command"), text("description").to_owned()),
+        "access" => (
+            text("path"),
+            format!("Folder access: {} {}", text("access"), text("risk")),
+        ),
+        "network" => (
+            text("host"),
+            format!("Network access: {} {}", text("label"), text("risk")),
+        ),
+        _ => return None,
+    };
+    if command.trim().is_empty() {
+        return None;
+    }
+    Some(Question::Approval {
+        command: command.to_owned(),
+        description,
+        choices,
+    })
+}
+
 fn checklist_item(item: &TodoItem) -> ChecklistItem {
     let status = match item.status.as_str() {
         "in_progress" => ChecklistStatus::InProgress,
@@ -1044,6 +1394,27 @@ fn checklist_item(item: &TodoItem) -> ChecklistItem {
         status,
         parent: item.parent.clone(),
     }
+}
+
+fn subagent_detail(sub: &SubagentEvent) -> String {
+    let mut lines = Vec::new();
+    if let Some(source) = &sub.child_session_id {
+        lines.push(format!("Session: {source}"));
+    }
+    if let Some(seconds) = sub.duration_seconds {
+        lines.push(format!("Duration: {seconds:.2}s"));
+    }
+    if let Some(text) = sub
+        .summary
+        .as_ref()
+        .or(sub.tool_name.as_ref())
+        .or(sub.text.as_ref())
+        && !text.is_empty()
+        && text != &sub.goal
+    {
+        lines.push(text.clone());
+    }
+    lines.join("\n")
 }
 
 fn map_subagent_status(kind: SubagentEventKind, status: Option<&str>) -> SubagentStatus {

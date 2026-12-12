@@ -114,6 +114,8 @@ pub enum RowBody {
     },
     Ask {
         prompt_id: String,
+        #[serde(skip)]
+        attempt: u32,
         generation: u64,
         question: Question,
         settled: bool,

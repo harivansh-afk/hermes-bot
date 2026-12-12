@@ -69,7 +69,7 @@ pub struct ChatSummary {
     pub last_active_unix: Option<i64>,
     pub pinned: bool,
     pub unread: bool,
-    pub running: bool,
+    pub activity: Activity,
     pub is_bot_chat: bool,
     pub model: String,
     pub source: String,
@@ -155,6 +155,28 @@ pub struct Routine {
     pub last_run: Option<String>,
     pub last_status: Option<String>,
     pub prompt_preview: String,
+    pub execution: RoutineExecution,
+    pub notice: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum RoutineExecution {
+    #[default]
+    Idle,
+    Starting,
+    Active {
+        receipt: RoutineReceipt,
+        status: String,
+        stopping: bool,
+    },
+    Finished(String),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoutineReceipt {
+    Admission(hermes_proto::CronSubmitReply),
+    Scheduler(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

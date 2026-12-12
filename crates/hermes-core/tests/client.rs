@@ -391,12 +391,24 @@ fn prompts_typed_offline_are_sent_once_in_order_after_reconnect() {
         &resume,
         Reply::SessionResume(recording.snapshot(0)),
     );
-    let texts: Vec<_> = again
-        .iter()
-        .map(|effect| effect.call.params()["text"].clone())
-        .collect();
-    assert_eq!(texts, [json!("first"), json!("second")]);
+    assert!(again.is_empty());
+    let items = client.queue_items();
+    assert_eq!(items.len(), 2);
+    for (item, original) in items.into_iter().zip(submits) {
+        let retry = item
+            .actions
+            .into_iter()
+            .find(|action| action.op == hermes_core::QueueOp::Retry)
+            .unwrap();
+        let retried = one(client.step(Input::Queue(retry), NOW));
+        assert_eq!(retried.call, original.call);
+    }
 }
+
+#[path = "client/copy.rs"]
+mod copy;
+#[path = "client/queue.rs"]
+mod queue;
 
 #[test]
 fn a_restored_client_shows_the_saved_roster_and_rows_before_the_socket_connects() {
@@ -451,6 +463,293 @@ fn answers_go_out_as_the_recorded_calls() {
         ));
         assert_eq!(answer.call.method(), respond);
         assert_eq!(answer.call.params(), recording.sent(respond)["params"]);
+    }
+}
+
+fn question_answer(id: &str, choice: &str) -> Input {
+    Input::Answer {
+        prompt_id: id.to_owned(),
+        choice: choice.to_owned(),
+    }
+}
+
+fn cancel_question(sid: &str, id: &str, method: &str) -> Input {
+    Input::Event(Box::new(Envelope {
+        session_id: Some(sid.to_owned()),
+        replay_epoch: None,
+        admission_id: None,
+        execution_generation: None,
+        seq: None,
+        event: Event::RequestCancel(hermes_proto::RequestCancel {
+            id: id.to_owned(),
+            method: method.to_owned(),
+            reason: "resolved".to_owned(),
+        }),
+    }))
+}
+
+fn queued_approval(sid: &str, id: &str) -> Input {
+    Input::ServerRequest {
+        id: id.to_owned(),
+        method: "approval".to_owned(),
+        params: json!({
+            "session_id": sid,
+            "request_id": "queue-1",
+            "choices": ["deny", "once"],
+            "command": "fixture",
+            "description": "Fixture approval"
+        }),
+    }
+}
+
+#[test]
+fn server_approval_uses_rpc_id_and_only_offered_choices() {
+    let (mut client, sid) = open_side_chat(&Recording::new(CLARIFY_BATCH));
+    client.step(queued_approval("unattached", "other"), NOW);
+    let replies = client.take_server_replies();
+    assert_eq!(replies[0].outcome.as_ref().unwrap_err().code, 4404);
+    for id in ["rpc", "rpc", "alias"] {
+        assert!(client.step(queued_approval(&sid, id), NOW).is_empty());
+    }
+    assert!(matches!(bodies(&client.rows())[..], [RowBody::Ask {
+        question: Question::Approval { choices, .. }, settled: false, ..
+    }] if choices == &["deny", "once"]));
+    for (id, choice) in [
+        ("queue-1", "once"),
+        ("rpc", "always"),
+        ("rpc", "once"),
+        ("rpc", "deny"),
+    ] {
+        assert!(client.step(question_answer(id, choice), NOW).is_empty());
+    }
+    let replies = client.take_server_replies();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].id, "rpc");
+    assert_eq!(replies[0].outcome, Ok(json!({"choice": "once"})));
+    client.server_reply_refused("rpc");
+    client.step(question_answer("rpc", "deny"), NOW);
+    assert_eq!(
+        client.take_server_replies()[0].outcome,
+        Ok(json!({"choice": "deny"}))
+    );
+}
+
+#[test]
+fn canonical_answers_retry_after_refusal_and_ignore_obsolete_generations() {
+    for (trace, method, choice) in [
+        (APPROVAL, "approval.respond", "once"),
+        (CLARIFY, "clarify.respond", "macOS"),
+    ] {
+        let rec = Recording::new(trace);
+        let mut client = open_chat(&rec);
+        let id = rec.sent(method)["params"]["prompt_id"].as_str().unwrap();
+        let mut events = rec.events().into_iter();
+        for event in events.by_ref() {
+            let asked = matches!(
+                event.event,
+                Event::ApprovalRequest(_) | Event::ClarifyRequest(_)
+            );
+            feed(&mut client, &[event]);
+            if asked {
+                break;
+            }
+        }
+        let first = one(client.step(question_answer(id, choice), NOW));
+        assert!(client.step(question_answer(id, choice), NOW).is_empty());
+        closed(&mut client, &first);
+        assert!(client.rows().iter().any(|row| matches!(&row.body,
+            RowBody::Ask { settled: false, attempt: 1, answer: Some(value), .. } if value == choice)));
+        let second = one(client.step(question_answer(id, choice), NOW));
+        assert_eq!(second.call.params(), first.call.params());
+        closed(&mut client, &second);
+        let mut next = events.next().unwrap();
+        next.execution_generation = Some(2);
+        next.event = Event::RequestCancel(hermes_proto::RequestCancel {
+            id: "another".to_owned(),
+            method: "sudo".to_owned(),
+            reason: "resolved".to_owned(),
+        });
+        feed(&mut client, &[next]);
+        assert!(client.step(question_answer(id, choice), NOW).is_empty());
+        assert!(client.take_server_replies().is_empty());
+    }
+}
+
+#[test]
+fn replay_merges_locks_and_retires_missing_requests() {
+    let rec = Recording::new(CLARIFY_BATCH);
+    let (id, params) = server_request_from(&rec, "clarify");
+    let mut req = hermes_proto::OpenRequest {
+        id,
+        method: "clarify".to_owned(),
+        params,
+    };
+    let mut session = Session::default();
+    session.apply_open_requests(std::slice::from_ref(&req), None);
+    req.params["answers"] = json!({"q1": null});
+    session.apply_open_requests(std::slice::from_ref(&req), None);
+    assert!(matches!(bodies(session.rows())[..], [RowBody::Ask {
+        question: Question::ClarifyBatch { answers, .. }, settled: false, ..
+    }] if answers.get("q1") == Some(&None)));
+    session.apply_open_requests(&[], None);
+    session.apply_open_requests(&[req], None);
+    assert!(matches!(
+        bodies(session.rows())[..],
+        [RowBody::Ask { settled: true, .. }]
+    ));
+}
+
+#[test]
+fn resume_at_the_same_sequence_restores_only_this_sessions_open_requests() {
+    let rec = Recording::new(CLARIFY_BATCH);
+    let (mut client, sid) = open_side_chat(&rec);
+    let (id, mut params) = server_request_from(&rec, "clarify");
+    params["questions"][0]["choices"] = Json::Null;
+    params["answers"] = Json::Null;
+    let req = hermes_proto::OpenRequest {
+        id,
+        method: "clarify".to_owned(),
+        params,
+    };
+    let mut other = req.clone();
+    other.id = "other".to_owned();
+    other.params["session_id"] = json!("somewhere-else");
+    let prompt_id = req.id.clone();
+    for requests in [vec![req.clone(), other], vec![req], Vec::new()] {
+        client.step(Input::Conn(ConnState::Backoff), NOW);
+        let resumes = list_bots(&mut client, &rec);
+        let resume = resumes
+            .iter()
+            .find(|e| e.call.params()["session_id"] == sid)
+            .unwrap();
+        let mut snapshot: SessionSnapshot = typed(&rec.calls("session.create")[1].1);
+        let empty = requests.is_empty();
+        snapshot.open_requests = Some(requests);
+        ok(
+            &mut client,
+            resume,
+            Reply::SessionResume(Box::new(snapshot)),
+        );
+        assert!(matches!(bodies(&client.rows())[..], [RowBody::Ask {
+            settled, question: Question::ClarifyBatch { questions, .. }, ..
+        }] if *settled == empty && questions[0].choices.is_empty()));
+        if !empty {
+            client.step(
+                Input::AnswerBatch {
+                    prompt_id: prompt_id.clone(),
+                    answers: BTreeMap::new(),
+                },
+                NOW,
+            );
+            assert_eq!(client.take_server_replies().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn batch_rejects_unknown_ids_and_submits_complete_edited_answers() {
+    let rec = Recording::new(CLARIFY_BATCH);
+    let (mut client, _) = open_side_chat(&rec);
+    let (id, mut params) = server_request_from(&rec, "clarify");
+    params["answers"] = json!({"q0": "Red"});
+    client.step(
+        Input::ServerRequest {
+            id: id.clone(),
+            method: "clarify".to_owned(),
+            params,
+        },
+        NOW,
+    );
+    for key in ["unknown", "q0", "q1", "q1"] {
+        let answer = (key != "q1").then(|| "Blue".to_owned());
+        client.step(
+            Input::AnswerBatch {
+                prompt_id: id.clone(),
+                answers: BTreeMap::from([(key.to_owned(), answer)]),
+            },
+            NOW,
+        );
+    }
+    let replies = client.take_server_replies();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        replies[0].outcome,
+        Ok(json!({
+            "answers": {"q0": "Blue", "q1": null}, "outcome": "submitted"
+        }))
+    );
+}
+
+#[test]
+fn exhaustive_four_step_server_question_races() {
+    for (trace, method) in [
+        (MASKED_PROMPTS, "secret"),
+        (MASKED_PROMPTS, "sudo"),
+        (CLARIFY_BATCH, "clarify"),
+        (CLARIFY_BATCH, "approval"),
+    ] {
+        let rec = Recording::new(trace);
+        let (_, sid) = open_side_chat(&rec);
+        let (id, request) = if method == "approval" {
+            ("rpc".to_owned(), queued_approval(&sid, "rpc"))
+        } else {
+            let (id, params) = server_request_from(&rec, method);
+            (
+                id.clone(),
+                Input::ServerRequest {
+                    id,
+                    method: method.to_owned(),
+                    params,
+                },
+            )
+        };
+        let answer = match method {
+            "clarify" => Input::AnswerBatch {
+                prompt_id: id.clone(),
+                answers: BTreeMap::new(),
+            },
+            "approval" => question_answer(&id, "once"),
+            _ => question_answer(&id, "masked-test-value"),
+        };
+        let actions = [
+            request,
+            cancel_question(&sid, &id, method),
+            answer,
+            question_answer("stale", "masked-test-value"),
+            Input::Conn(ConnState::Backoff),
+        ];
+        for path in 0..actions.len().pow(4) {
+            exercise_question_path(open_side_chat(&rec).0, &actions, path, method);
+        }
+    }
+}
+
+fn exercise_question_path(mut client: Client, actions: &[Input], path: usize, method: &str) {
+    let mut open = false;
+    let mut ended = false;
+    for step in 0..4 {
+        let action = path / actions.len().pow(step) % actions.len();
+        let valid = open && !ended && action == 2;
+        open |= action == 0;
+        ended |= valid || action == 1 || action == 4;
+        assert!(client.step(actions[action].clone(), NOW).is_empty());
+        assert_eq!(
+            client.take_server_replies().len(),
+            usize::from(valid),
+            "{method} {path} {step}"
+        );
+        let rows = client.rows();
+        assert!(
+            rows.iter()
+                .filter(|row| matches!(row.body, RowBody::Ask { .. }))
+                .count()
+                <= 1
+        );
+        assert!(
+            !serde_json::to_string(&rows)
+                .unwrap()
+                .contains("masked-test-value")
+        );
     }
 }
 
@@ -819,6 +1118,148 @@ fn an_automatic_title_never_replaces_one_the_user_set() {
 }
 
 #[test]
+fn randomized_same_bot_interleavings_preserve_rows_activity_and_submission_destination() {
+    let recording = Recording::new(TEXT);
+    let events = recording.events();
+    let mut random = 0x5ece02bu64;
+    for run in 0..128 {
+        let mut client = open_chat(&recording);
+        let first = client.selected_chat().unwrap().to_owned();
+        let mut second = recording.snapshot(0);
+        second.session_id = format!("side-{run}");
+        let other = second.session_id.clone();
+        let create = one(client.step(
+            Input::CreateChat {
+                profile: "default".into(),
+            },
+            NOW,
+        ));
+        let select = |id: &str| Input::SelectChat {
+            profile: "default".into(),
+            session_id: id.into(),
+        };
+        if run % 2 == 0 {
+            client.step(select(&first), NOW);
+        }
+        ok(&mut client, &create, Reply::SessionCreate(second));
+        let mut on_side = run % 2 != 0;
+        let mut sent = Vec::new();
+        for (index, event) in events.iter().enumerate() {
+            random = random
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            if random >> 63 != 0 {
+                on_side = !on_side;
+                client.step(select(if on_side { &other } else { &first }), NOW);
+            }
+            let expected = if on_side { &other } else { &first };
+            assert_eq!(
+                client.selected_chat(),
+                Some(expected.as_str()),
+                "run {run} step {index}"
+            );
+            let before = client.rows();
+            client.step(Input::Event(Box::new(event.clone())), NOW);
+            if random & 4 != 0 {
+                client.step(Input::Event(Box::new(event.clone())), NOW);
+            }
+            if on_side {
+                assert_eq!(client.rows(), before, "run {run} step {index}");
+                assert_idle_chat(&client, &other);
+                if random & 8 != 0 {
+                    let text = format!("side-{index}");
+                    let submit = one(client.step(
+                        Input::Submit {
+                            text: text.clone(),
+                            interrupt: true,
+                        },
+                        NOW,
+                    ));
+                    assert_eq!(submit.call.params()["session_id"], other);
+                    sent.push(text);
+                }
+            }
+        }
+        client.step(select(&first), NOW);
+        assert_no_side_messages(&client, &sent);
+        client.step(select(&other), NOW);
+        assert_eq!(client.rows().len(), sent.len());
+    }
+}
+
+fn assert_no_side_messages(client: &Client, sent: &[String]) {
+    for row in client.rows() {
+        if let RowBody::User { text, .. } = row.body {
+            assert!(!sent.contains(&text));
+        }
+    }
+}
+
+fn assert_idle_chat(client: &Client, id: &str) {
+    assert!(client.activity().is_none());
+    assert!(client.current_turn().is_none());
+    let chats = client.chats("default");
+    assert_eq!(
+        chats.iter().find(|c| c.id == id).unwrap().activity,
+        Activity::Idle
+    );
+}
+
+#[test]
+fn interrupt_and_send_emits_a_single_ordered_pair() {
+    let recording = Recording::new(TEXT);
+    let mut client = open_chat(&recording);
+    for event in recording.events() {
+        client.step(Input::Event(Box::new(event)), NOW);
+        if client.bots()[0].activity != Activity::Idle {
+            let effects = client.step(
+                Input::Submit {
+                    text: "change of plan".into(),
+                    interrupt: true,
+                },
+                NOW,
+            );
+            assert_eq!(
+                effects
+                    .iter()
+                    .map(|effect| effect.call.method())
+                    .collect::<Vec<_>>(),
+                ["session.interrupt", "prompt.submit"]
+            );
+            return;
+        }
+    }
+    panic!("turn never started");
+}
+
+#[test]
+fn stale_list_pages_cannot_replace_a_new_refresh() {
+    let rec = Recording::new(CHATS);
+    let (mut client, _) = open_side_chat(&rec);
+    let lists = rec.calls("session.list");
+    let mut stored: SessionListReply = typed(&lists[3].1);
+    let mut first = stored.clone();
+    first.sessions.clear();
+    first.next_cursor = Some("older".into());
+    let refresh = |client: &mut Client| client.step(Input::ListChats("default".into()), NOW);
+    let initial = refresh(&mut client);
+    let stale = one(ok(
+        &mut client,
+        &initial[1],
+        Reply::SessionList(first.clone()),
+    ));
+    let current = refresh(&mut client);
+    let page = one(ok(&mut client, &current[1], Reply::SessionList(first)));
+    assert_eq!(page.call.params()["cursor"], "older");
+    ok(&mut client, &page, Reply::SessionList(stored.clone()));
+    let chats = client.chats("default");
+    assert!(chats.len() > 1);
+    stored.sessions.clear();
+    ok(&mut client, &stale, Reply::SessionList(stored));
+    assert_eq!(client.chats("default"), chats);
+}
+
+#[test]
 fn chats_per_bot_merge_live_and_stored_crud_and_protect_bot_chat() {
     let rec = Recording::new(CHATS);
     let (mut client, side_sid) = open_side_chat(&rec);
@@ -1069,6 +1510,7 @@ fn a_change_refused_while_the_session_is_busy_waits_for_it_to_settle() {
             revision: Some(9),
             execution_generation: None,
             pending: None,
+            queue_held: None,
             title: None,
             model: None,
             provider: None,
@@ -1540,6 +1982,9 @@ fn clarify_batch_and_masked_secret_and_sudo_server_requests() {
     );
 }
 
+#[path = "client/routines.rs"]
+mod routines;
+
 #[test]
 fn routines_pause_resume_delete_run_now_and_refresh_on_cron_changed() {
     let rec = Recording::new(ROUTINES);
@@ -1558,6 +2003,7 @@ fn routines_pause_resume_delete_run_now_and_refresh_on_cron_changed() {
 
     let pause = one(client.step(
         Input::PauseRoutine {
+            profile: "default".into(),
             job_id: job_id.clone(),
         },
         NOW,
@@ -1576,6 +2022,7 @@ fn routines_pause_resume_delete_run_now_and_refresh_on_cron_changed() {
 
     let resume = one(client.step(
         Input::ResumeRoutine {
+            profile: "default".into(),
             job_id: job_id.clone(),
         },
         NOW,
@@ -1587,11 +2034,18 @@ fn routines_pause_resume_delete_run_now_and_refresh_on_cron_changed() {
         Reply::CronManage(typed::<CronManageReply>(&crons[3].1)),
     ));
 
-    let run = one(client.step(
+    let owner = one(client.step(
         Input::RunRoutine {
+            profile: "default".into(),
             job_id: job_id.clone(),
         },
         NOW,
+    ));
+    assert_eq!(owner.call, Call::RuntimeDescribe);
+    let run = one(ok(
+        &mut client,
+        &owner,
+        Reply::RuntimeDescribe(typed(&rec.calls("runtime.describe")[0].1)),
     ));
     assert_eq!(
         (
@@ -1616,7 +2070,14 @@ fn routines_pause_resume_delete_run_now_and_refresh_on_cron_changed() {
         ("cron.manage", json!("list"))
     );
 
-    let delete = one(client.step(Input::DeleteRoutine { job_id }, NOW));
+    closed(&mut client, &run);
+    let delete = one(client.step(
+        Input::DeleteRoutine {
+            profile: "default".into(),
+            job_id,
+        },
+        NOW,
+    ));
     assert_eq!(delete.call.params(), *crons[4].0);
     let after_del = one(ok(
         &mut client,
@@ -1625,6 +2086,107 @@ fn routines_pause_resume_delete_run_now_and_refresh_on_cron_changed() {
     ));
     ok(&mut client, &after_del, Reply::CronList(typed(&crons[5].1)));
     assert!(client.routines().expect("empty").is_empty());
+}
+
+#[test]
+fn usage_tracks_the_latest_report_across_replay_and_model_changes() {
+    let mut session = Session::default();
+    let events = Recording::new(MODELS).events();
+    let mut first_report = None;
+    for event in &events {
+        session.apply(event);
+        if matches!(event.event, Event::SessionUsage(_)) && session.usage().is_some() {
+            first_report.get_or_insert(event);
+        }
+        if let Event::SessionInfo(info) = &event.event
+            && info.model.as_deref() == Some("alpha-2")
+            && info.execution_generation == Some(3)
+        {
+            assert!(session.usage().is_none());
+        }
+    }
+    let latest = session.usage().unwrap().clone();
+    assert_eq!(latest.model, "alpha-2");
+    assert_eq!((latest.input, latest.output, latest.total), (100, 20, 120));
+    assert_eq!(latest.context, Some((120, 128000)));
+    let mut stale = first_report.unwrap().clone();
+    assert_eq!(session.apply(&stale), hermes_core::Applied::Duplicate);
+    stale.seq = Some(session.last_seq() + 1);
+    session.apply(&stale);
+    assert_eq!(session.usage(), Some(&latest));
+    assert_eq!(session.generation(), 4);
+    assert_eq!(Some(session.last_seq()), stale.seq);
+}
+
+#[test]
+fn streamed_interim_is_finalized_once_before_the_tool_runs() {
+    let recording = Recording::new(include_str!(
+        "../../../fixtures/holdout/text_before_tool.jsonl"
+    ));
+    let mut session = Session::default();
+    for event in recording.events() {
+        session.apply(&event);
+        if matches!(event.event, Event::ToolGenerating(_)) {
+            assert_eq!(session.activity_line().unwrap().label, "Running a command");
+        }
+        if matches!(event.event, Event::MessageInterim(_)) {
+            assert_eq!(session.apply(&event), hermes_core::Applied::Duplicate);
+            assert!(matches!(
+                &session.rows().last().unwrap().body,
+                RowBody::Assistant { text, streaming: false, .. } if text == "Let me check that first."
+            ));
+        }
+    }
+    let messages: Vec<_> = session
+        .rows()
+        .iter()
+        .filter_map(|row| match &row.body {
+            RowBody::Assistant { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        messages,
+        ["Let me check that first.", "It printed checked."]
+    );
+    assert_eq!(session.usage().unwrap().total, 230);
+}
+
+#[test]
+fn inspection_follows_the_selected_chat_and_replayed_child_completion() {
+    let rec = Recording::new(SUBAGENT_TODO_REACT);
+    let (mut client, sid) = open_side_chat(&rec);
+    let events = rec.events();
+    feed(&mut client, &events);
+    feed(&mut client, &events);
+    let mut late = events
+        .iter()
+        .find(|event| matches!(event.event, Event::Subagent(_)))
+        .unwrap()
+        .clone();
+    late.seq = Some(client.active_session().unwrap().last_seq() + 1);
+    feed(&mut client, &[late]);
+    let session = client.active_session().unwrap();
+    assert_eq!(session.subagents().len(), 1);
+    let child = session.subagents().values().next().unwrap();
+    assert!(child.contains("Parent received the subagent summary."));
+    assert!(child.contains("20261211_012540_74810f"));
+    assert_eq!(session.usage().unwrap().total, 570);
+    for id in ["unloaded", &sid] {
+        client.step(
+            Input::SelectChat {
+                profile: "default".to_owned(),
+                session_id: id.to_owned(),
+            },
+            NOW,
+        );
+        let session = client.active_session();
+        assert_eq!(session.and_then(Session::usage).is_some(), id == sid);
+        assert_eq!(
+            session.is_some_and(|s| !s.subagents().is_empty()),
+            id == sid
+        );
+    }
 }
 
 #[test]
@@ -1674,6 +2236,112 @@ fn subagents_checklists_and_message_reactions() {
     }));
 }
 
+fn begin_upload(client: &mut Client, name: &str) {
+    let owner = (
+        client.selected().unwrap().to_owned(),
+        client.selected_chat().unwrap().to_owned(),
+    );
+    let begin = Input::BeginUpload {
+        id: name.to_owned(),
+        owner,
+        name: name.to_owned(),
+    };
+    assert!(client.step(begin, NOW).is_empty());
+}
+
+fn read_upload(client: &mut Client, name: &str, mime: &str, payload: &str) -> Effect {
+    let read = Input::UploadRead {
+        id: name.into(),
+        result: Ok((mime.into(), payload.into())),
+    };
+    one(client.step(read, NOW))
+}
+
+#[test]
+fn attachment_read_failure_and_disconnect_keep_the_draft_blocked() {
+    let rec = Recording::new(ATTACHMENTS);
+    let (mut client, _) = open_side_chat(&rec);
+    begin_upload(&mut client, "notes.txt");
+    let failure = Input::UploadRead {
+        id: "notes.txt".into(),
+        result: Err("Read failed".into()),
+    };
+    assert!(client.step(failure, NOW).is_empty());
+    begin_upload(&mut client, "photo.png");
+    client.step(Input::Conn(ConnState::Backoff), NOW);
+    let chips = client.upload_chips();
+    assert_eq!(chips[0].name, "Read failed: notes.txt");
+    assert_eq!(chips[1].name, "Disconnected: photo.png");
+    let late = Input::UploadRead {
+        id: "photo.png".into(),
+        result: Ok(("image/png".into(), "YQ==".into())),
+    };
+    assert!(client.step(late, NOW).is_empty());
+    assert!(client.step(Input::Send("hello".into()), NOW).is_empty());
+}
+
+#[test]
+fn attachment_requires_gateway_confirmation_of_uploaded_bytes() {
+    let rec = Recording::new(ATTACHMENTS);
+    let (mut client, _) = open_side_chat(&rec);
+    let files = rec.calls("file.attach");
+    begin_upload(&mut client, "notes.txt");
+    let payload = files[0].0["data_url"].as_str().unwrap();
+    let call = read_upload(&mut client, "notes.txt", "text/plain", payload);
+    let mut reply: FileAttachReply = typed(&files[0].1);
+    reply.uploaded = false;
+    ok(&mut client, &call, Reply::FileAttach(reply));
+    assert!(client.draft_attachments().is_empty());
+    assert_eq!(client.upload_chips()[0].name, "Upload failed: notes.txt");
+}
+
+#[test]
+fn attachment_failure_blocks_submit_until_removed() {
+    let rec = Recording::new(ATTACHMENTS);
+    let (mut client, _) = open_side_chat(&rec);
+    begin_upload(&mut client, "notes.txt");
+    let submit = Input::Submit {
+        text: "read this".into(),
+        interrupt: true,
+    };
+    assert!(client.step(submit.clone(), NOW).is_empty());
+    let call = read_upload(
+        &mut client,
+        "notes.txt",
+        "text/plain",
+        "data:text/plain;base64,YQ==",
+    );
+    assert!(client.step(submit.clone(), NOW).is_empty());
+    closed(&mut client, &call);
+    assert!(client.upload_chips()[0].name.contains("failed"));
+    assert!(client.step(submit.clone(), NOW).is_empty());
+    let remove = Input::DetachAttachment {
+        path: "notes.txt".into(),
+    };
+    client.step(remove, NOW);
+    assert_eq!(one(client.step(submit, NOW)).call.method(), "prompt.submit");
+}
+
+#[test]
+fn attachment_read_keeps_original_chat_after_switch() {
+    let rec = Recording::new(ATTACHMENTS);
+    let (mut client, sid) = open_side_chat(&rec);
+    begin_upload(&mut client, "dot.png");
+    client.step(Input::Select("default".into()), NOW);
+    assert_ne!(client.selected_chat(), Some(sid.as_str()));
+    let call = read_upload(&mut client, "dot.png", "image/png", "YQ==");
+    assert_eq!(call.call.params()["session_id"], sid);
+    let reply: ImageAttachReply = typed(&rec.calls("image.attach_bytes")[0].1);
+    ok(&mut client, &call, Reply::ImageAttachBytes(reply));
+    assert!(client.draft_attachments().is_empty());
+    let select = Input::SelectChat {
+        profile: "default".into(),
+        session_id: sid,
+    };
+    client.step(select, NOW);
+    assert_eq!(client.draft_attachments()[0].name, "dot.png");
+}
+
 #[test]
 fn attachments_stage_submit_and_appear_on_user_row() {
     let rec = Recording::new(ATTACHMENTS);
@@ -1681,29 +2349,16 @@ fn attachments_stage_submit_and_appear_on_user_row() {
     let img_calls = rec.calls("image.attach_bytes");
     let file_calls = rec.calls("file.attach");
 
-    let img_call = one(client.step(
-        Input::AttachImage {
-            content_base64: img_calls[0].0["content_base64"]
-                .as_str()
-                .expect("b64")
-                .to_owned(),
-            filename: "dot.png".to_owned(),
-        },
-        NOW,
-    ));
+    begin_upload(&mut client, "dot.png");
+    let image = img_calls[0].0["content_base64"].as_str().unwrap();
+    let img_call = read_upload(&mut client, "dot.png", "image/png", image);
     assert_eq!(img_call.call.params(), *img_calls[0].0);
     let img_reply: ImageAttachReply = typed(&img_calls[0].1);
     ok(&mut client, &img_call, Reply::ImageAttachBytes(img_reply));
 
-    let file_call = one(client.step(
-        Input::AttachFile {
-            path: None,
-            data_url: file_calls[0].0["data_url"].as_str().map(str::to_owned),
-            name: "notes.txt".to_owned(),
-            mime: "text/plain".to_owned(),
-        },
-        NOW,
-    ));
+    begin_upload(&mut client, "notes.txt");
+    let file = file_calls[0].0["data_url"].as_str().unwrap();
+    let file_call = read_upload(&mut client, "notes.txt", "text/plain", file);
     assert_eq!(file_call.call.params(), *file_calls[0].0);
     let file_reply: FileAttachReply = typed(&file_calls[0].1);
     ok(&mut client, &file_call, Reply::FileAttach(file_reply));

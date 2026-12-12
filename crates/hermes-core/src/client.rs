@@ -23,9 +23,14 @@ use crate::roster::{
     ModelConfirm, Plugin, ReactionTarget, Routine, RoutineState, SavedBot, SavedRoster,
     ServerReply, SlashCommand,
 };
-use crate::row::{ActivityLine, Attachment, Question, Row, RowBody, RowId, Step};
+use crate::row::{ActivityLine, Attachment, Row, RowBody, RowId, Step};
 use crate::schedule::schedule_words;
-use crate::session::{Activity, Applied, Session};
+use crate::session::{Activity, AnswerRoute, Applied, Session};
+
+mod copy;
+pub use copy::ChatCopy;
+pub(crate) mod queue;
+pub(crate) mod routines;
 
 const SAVED_ROWS: usize = 200;
 const CREATE_OFFLINE: &str = "Hermes is offline. Try again when it reconnects.";
@@ -53,9 +58,9 @@ pub enum Input {
     },
     Select(String),
     Send(String),
-    SendWithAttachments {
+    Submit {
         text: String,
-        attachments: Vec<Attachment>,
+        interrupt: bool,
     },
     Answer {
         prompt_id: String,
@@ -66,6 +71,7 @@ pub enum Input {
         answers: BTreeMap<String, Option<String>>,
     },
     Interrupt,
+    Queue(queue::QueueAction),
     Create {
         name: String,
         description: String,
@@ -73,6 +79,11 @@ pub enum Input {
     Inspect,
     Plugins,
     ListChats(String),
+    CopyChat {
+        profile: String,
+        session_id: String,
+        action: ChatCopy,
+    },
     CreateChat {
         profile: String,
     },
@@ -137,30 +148,46 @@ pub enum Input {
         display_name: String,
     },
     PauseRoutine {
+        profile: String,
         job_id: String,
     },
     ResumeRoutine {
+        profile: String,
         job_id: String,
     },
     DeleteRoutine {
+        profile: String,
         job_id: String,
     },
     RunRoutine {
+        profile: String,
         job_id: String,
+    },
+    CancelRoutine {
+        profile: String,
+        job_id: String,
+    },
+    PollRoutines,
+    RoutineResponse {
+        request: routines::RoutineHttp,
+        result: Option<hermes_proto::RoutineTrigger>,
+    },
+    RoutineStopped {
+        request: routines::RoutineHttp,
+        stopped: bool,
     },
     React {
         target: ReactionTarget,
         emoji: Option<String>,
     },
-    AttachImage {
-        content_base64: String,
-        filename: String,
-    },
-    AttachFile {
-        path: Option<String>,
-        data_url: Option<String>,
+    BeginUpload {
+        id: String,
+        owner: (String, String),
         name: String,
-        mime: String,
+    },
+    UploadRead {
+        id: String,
+        result: Result<(String, String), String>,
     },
     DetachAttachment {
         path: String,
@@ -197,6 +224,12 @@ struct MutationSpec {
 #[derive(Debug, Clone, PartialEq)]
 enum Purpose {
     Profiles,
+    CopyChat {
+        profile: String,
+        session_id: String,
+        action: ChatCopy,
+        select: bool,
+    },
     Attach {
         profile: String,
         session_id: Option<String>,
@@ -204,9 +237,12 @@ enum Purpose {
     },
     CreateChat {
         profile: String,
+        select: bool,
     },
     ListChats {
         profile: String,
+        pages: Vec<SessionListRow>,
+        cursors: Vec<String>,
     },
     CatchUp {
         profile: String,
@@ -217,6 +253,7 @@ enum Purpose {
         session_id: String,
         submission_id: String,
     },
+    Queue(queue::QueueAction),
     Mutate {
         spec: MutationSpec,
     },
@@ -239,6 +276,12 @@ enum Purpose {
         patch: BotMetaPatch,
     },
     Fire,
+    Answer {
+        profile: String,
+        session_id: String,
+        prompt_id: String,
+        generation: u64,
+    },
     Create {
         name: String,
     },
@@ -248,28 +291,18 @@ enum Purpose {
     Routines {
         profile: String,
     },
-    RoutineChanged {
-        profile: String,
-    },
+    Routine(routines::Request),
     Plugins,
     React {
         profile: String,
         session_id: String,
         role: Option<&'static str>,
     },
-    AttachImage {
-        profile: String,
-        session_id: String,
-    },
-    AttachFile {
-        profile: String,
-        session_id: String,
-        mime: String,
-    },
+    Upload(String),
     McpServers {
         profile: String,
     },
-    Commands,
+    Commands(Option<(String, String)>),
 }
 
 #[derive(Debug)]
@@ -293,12 +326,30 @@ struct Bot {
     pending_meta: Vec<BotMetaPatch>,
     unread: bool,
     routines: Option<Vec<Routine>>,
+    routine_owner: Option<String>,
+    routine_error: Option<String>,
     mcp_servers: Option<Vec<McpServer>>,
     meta: BotMeta,
 }
 
 #[derive(Debug)]
+struct Upload {
+    owner: (String, String),
+    name: String,
+    state: UploadState,
+}
+
+#[derive(Debug)]
+enum UploadState {
+    Reading,
+    Sending(String),
+    Failed(String),
+}
+
+#[derive(Debug)]
 pub struct Client {
+    chat_copy: Option<Result<String, &'static str>>,
+    uploads: BTreeMap<String, Upload>,
     seed: u64,
     link: Link,
     bots: Vec<Bot>,
@@ -310,6 +361,8 @@ pub struct Client {
     next_request: u64,
     effects: Vec<Effect>,
     server_replies: Vec<ServerReply>,
+    routine_http: Vec<routines::RoutineHttp>,
+    routine_pending: Vec<routines::RoutineHttp>,
     creation: Creation,
     plugins: Option<Vec<Plugin>>,
     models: Vec<ModelChoice>,
@@ -323,6 +376,8 @@ pub struct Client {
 impl Client {
     pub fn new(seed: u64) -> Self {
         Self {
+            chat_copy: None,
+            uploads: BTreeMap::new(),
             seed,
             link: Link::Connecting,
             bots: Vec::new(),
@@ -334,6 +389,8 @@ impl Client {
             next_request: 0,
             effects: Vec::new(),
             server_replies: Vec::new(),
+            routine_http: Vec::new(),
+            routine_pending: Vec::new(),
             creation: Creation::Idle,
             plugins: None,
             models: Vec::new(),
@@ -361,6 +418,17 @@ impl Client {
         std::mem::take(&mut self.server_replies)
     }
 
+    pub fn server_reply_refused(&mut self, id: &str) {
+        for session in self
+            .bots
+            .iter_mut()
+            .flat_map(|bot| &mut bot.chats)
+            .filter_map(|chat| chat.session.as_mut())
+        {
+            session.reopen_request(id);
+        }
+    }
+
     pub fn restore(&mut self, roster: SavedRoster) {
         self.selected = roster.selected;
         self.bots = roster.bots.into_iter().map(Bot::restored).collect();
@@ -382,8 +450,9 @@ impl Client {
     pub fn saved_chat(&self, profile: &str) -> Option<Vec<Row>> {
         let bot = self.bots.iter().find(|bot| bot.profile == profile)?;
         let rows = bot.bot_chat()?.session.as_ref()?.rows();
-        let settled: Vec<Row> = rows
+        let mut settled: Vec<Row> = rows
             .iter()
+            .rev()
             .filter(|row| {
                 !matches!(
                     row.body,
@@ -393,10 +462,11 @@ impl Client {
                     }
                 )
             })
+            .take(SAVED_ROWS)
             .cloned()
             .collect();
-        let start = settled.len().saturating_sub(SAVED_ROWS);
-        Some(settled[start..].to_vec())
+        settled.reverse();
+        Some(settled)
     }
 
     pub fn link(&self) -> Link {
@@ -421,6 +491,16 @@ impl Client {
             return Vec::new();
         };
         sorted_chat_summaries(&bot.chats)
+    }
+
+    pub fn chat_activity(&self, profile: &str) -> impl Iterator<Item = (&str, Activity, &str)> {
+        self.bots
+            .iter()
+            .find(|bot| bot.profile == profile)
+            .into_iter()
+            .flat_map(|bot| &bot.chats)
+            .filter(|chat| chat.session.is_some())
+            .map(|chat| (chat.id.as_str(), chat.activity(), chat.preview.as_str()))
     }
 
     pub fn models(&self) -> &[ModelChoice] {
@@ -461,32 +541,50 @@ impl Client {
             .collect()
     }
 
+    fn selected_uploads(&self) -> impl Iterator<Item = (&String, &Upload)> {
+        self.uploads.iter().filter(|(_, upload)| {
+            self.selected() == Some(&upload.owner.0)
+                && self.selected_chat() == Some(&upload.owner.1)
+        })
+    }
+
+    pub fn upload_chips(&self) -> Vec<Attachment> {
+        self.selected_uploads()
+            .map(|(id, upload)| {
+                let status = match &upload.state {
+                    UploadState::Reading => "Reading",
+                    UploadState::Sending(_) => "Uploading",
+                    UploadState::Failed(message) => message,
+                };
+                Attachment {
+                    path: id.clone(),
+                    name: format!("{status}: {}", upload.name),
+                    mime: String::new(),
+                }
+            })
+            .collect()
+    }
+
+    pub fn active_session(&self) -> Option<&Session> {
+        self.selected_bot()?.active_chat()?.session.as_ref()
+    }
+
     pub fn steps(&self, turn: &str) -> Vec<Step> {
-        self.selected_bot()
-            .and_then(Bot::active_chat)
-            .and_then(|chat| chat.session.as_ref())
+        self.active_session()
             .map(|session| session.steps(turn).to_vec())
             .unwrap_or_default()
     }
 
     pub fn current_turn(&self) -> Option<&str> {
-        self.selected_bot()
-            .and_then(Bot::active_chat)
-            .and_then(|chat| chat.session.as_ref())
-            .and_then(Session::current_turn)
+        self.active_session().and_then(Session::current_turn)
     }
 
     pub fn activity(&self) -> Option<ActivityLine> {
-        self.selected_bot()
-            .and_then(Bot::active_chat)
-            .and_then(|chat| chat.session.as_ref())
-            .and_then(Session::activity_line)
+        self.active_session().and_then(Session::activity_line)
     }
 
     pub fn activity_at(&self, now_ms: i64) -> Option<ActivityLine> {
-        self.selected_bot()
-            .and_then(Bot::active_chat)
-            .and_then(|chat| chat.session.as_ref())
+        self.active_session()
             .and_then(|session| session.activity_line_at(now_ms))
     }
 
@@ -504,7 +602,28 @@ impl Client {
 
     pub fn step_ms(&mut self, input: Input, now_ms: i64) -> Vec<Effect> {
         let now_unix = now_ms / 1000;
+        let can_switch = !matches!(
+            input,
+            Input::Tick | Input::Event(_) | Input::ServerRequest { .. }
+        );
+        let previous = can_switch.then(|| self.selected_chat_pair());
+        if matches!(
+            input,
+            Input::Select(_) | Input::SelectChat { .. } | Input::CreateChat { .. }
+        ) {
+            for purpose in self.calls.values_mut() {
+                if let Purpose::CreateChat { select, .. } | Purpose::CopyChat { select, .. } =
+                    purpose
+                {
+                    *select = false;
+                }
+            }
+        }
         self.dispatch_input(input, now_unix, now_ms);
+        if previous.is_some_and(|owner| owner != self.selected_chat_pair()) {
+            self.models.clear();
+            self.commands.clear();
+        }
         std::mem::take(&mut self.effects)
     }
 
@@ -518,13 +637,23 @@ impl Client {
                 self.server_request(id, method, params, now_unix);
             }
             Input::Select(profile) => self.select(&profile),
-            Input::Send(text) => self.send(text, Vec::new(), now_unix),
-            Input::SendWithAttachments { text, attachments } => {
-                self.send(text, attachments, now_unix)
+            Input::Send(_) | Input::Submit { .. } if self.selected_uploads().next().is_some() => {}
+            Input::Send(text) => self.send(text, now_unix),
+            Input::Submit { text, interrupt } => {
+                if interrupt
+                    && self
+                        .selected_bot()
+                        .and_then(Bot::active_chat)
+                        .is_some_and(|chat| chat.activity() != Activity::Idle)
+                {
+                    self.interrupt();
+                }
+                self.send(text, now_unix)
             }
             Input::Answer { prompt_id, choice } => self.answer(&prompt_id, choice),
             Input::AnswerBatch { prompt_id, answers } => self.answer_batch(&prompt_id, answers),
             Input::Interrupt => self.interrupt(),
+            Input::Queue(action) => self.queue_action(action),
             Input::Create { name, description } => self.create(name, description),
             Input::Inspect => self.inspect(),
             Input::Plugins => self.list_plugins(),
@@ -535,6 +664,11 @@ impl Client {
     fn dispatch_v2_input(&mut self, input: Input) {
         match input {
             Input::ListChats(profile) => self.list_chats(&profile),
+            Input::CopyChat {
+                profile,
+                session_id,
+                action,
+            } => self.copy_chat(profile, session_id, action),
             Input::CreateChat { profile } => self.create_chat(&profile),
             Input::SelectChat {
                 profile,
@@ -605,21 +739,23 @@ impl Client {
                 profile,
                 display_name,
             } => self.patch_bot_meta(&profile, BotMetaPatch::Rename(display_name)),
-            Input::PauseRoutine { job_id } => self.manage_routine(CronAction::Pause, job_id),
-            Input::ResumeRoutine { job_id } => self.manage_routine(CronAction::Resume, job_id),
-            Input::DeleteRoutine { job_id } => self.manage_routine(CronAction::Remove, job_id),
-            Input::RunRoutine { job_id } => self.run_routine(job_id),
+            Input::PauseRoutine { profile, job_id } => {
+                self.manage_routine(CronAction::Pause, profile, job_id)
+            }
+            Input::ResumeRoutine { profile, job_id } => {
+                self.manage_routine(CronAction::Resume, profile, job_id)
+            }
+            Input::DeleteRoutine { profile, job_id } => {
+                self.manage_routine(CronAction::Remove, profile, job_id)
+            }
+            Input::RunRoutine { profile, job_id } => self.run_routine(profile, job_id),
+            Input::CancelRoutine { profile, job_id } => self.cancel_routine(profile, job_id),
+            Input::PollRoutines => self.poll_routines(),
+            Input::RoutineResponse { request, result } => self.routine_response(request, result),
+            Input::RoutineStopped { request, stopped } => self.routine_stopped(request, stopped),
             Input::React { target, emoji } => self.react(target, emoji),
-            Input::AttachImage {
-                content_base64,
-                filename,
-            } => self.attach_image(content_base64, filename),
-            Input::AttachFile {
-                path,
-                data_url,
-                name,
-                mime,
-            } => self.attach_file(path, data_url, name, mime),
+            Input::BeginUpload { id, owner, name } => self.begin_upload(id, owner, name),
+            Input::UploadRead { id, result } => self.upload_read(id, result),
             Input::DetachAttachment { path } => self.detach_attachment(&path),
             Input::ListMcpServers => self.list_mcp_servers(),
             Input::ListCommands => self.list_commands(),
@@ -746,7 +882,17 @@ impl Client {
             (ConnState::Connecting | ConnState::Handshaking, _) => Link::Connecting,
             (ConnState::Backoff, _) => Link::Offline,
         };
+        for upload in self.uploads.values_mut() {
+            if !matches!(upload.state, UploadState::Failed(_)) {
+                upload.state = UploadState::Failed("Disconnected".to_owned());
+            }
+        }
+        self.routines_disconnected();
+        if self.copy_pending() {
+            self.chat_copy = Some(Err(CREATE_DROPPED));
+        }
         self.calls.clear();
+        self.server_replies.clear();
         self.mutations.clear();
         if let Creation::Pending { name } = &self.creation {
             self.creation = Creation::Failed {
@@ -756,15 +902,10 @@ impl Client {
         }
         for bot in &mut self.bots {
             bot.bot_chat_attach = Attach::Detached;
-            for outgoing in &mut bot.pending_bot_outbox {
-                outgoing.sent = false;
-            }
             for chat in &mut bot.chats {
                 chat.attach = Attach::Detached;
                 chat.attach_failures = 0;
-                for outgoing in &mut chat.outbox {
-                    outgoing.sent = false;
-                }
+                chat.queue.disconnected(&chat.outbox);
             }
         }
         if state == ConnState::Ready {
@@ -777,6 +918,25 @@ impl Client {
             return;
         };
         match (purpose, reply) {
+            (
+                Purpose::Answer {
+                    profile,
+                    session_id,
+                    prompt_id,
+                    generation,
+                },
+                result,
+            ) => {
+                let resolved = matches!(result,
+                    Ok(Reply::ApprovalRespond(r) | Reply::ClarifyRespond(r))
+                        if r.prompt_id == prompt_id && r.status == "resolved");
+                if let Some(session) = self
+                    .chat_mut(&profile, &session_id)
+                    .and_then(|chat| chat.session.as_mut())
+                {
+                    session.finish_answer(&prompt_id, generation, resolved);
+                }
+            }
             (Purpose::Profiles, Ok(Reply::ProfilesList(list))) => {
                 self.profiles(list);
                 self.send_pending_meta();
@@ -797,11 +957,18 @@ impl Client {
                 },
                 Err(_),
             ) => self.attach_failed(&profile, session_id.as_deref(), is_bot_chat),
-            (Purpose::CreateChat { profile }, Ok(Reply::SessionCreate(snapshot))) => {
-                self.chat_created(&profile, &snapshot);
+            (Purpose::CreateChat { profile, select }, Ok(Reply::SessionCreate(snapshot))) => {
+                self.chat_created(&profile, &snapshot, select);
             }
-            (Purpose::ListChats { profile }, Ok(Reply::SessionList(list))) => {
-                self.chats_listed(&profile, list);
+            (
+                Purpose::ListChats {
+                    profile,
+                    pages,
+                    cursors,
+                },
+                Ok(Reply::SessionList(list)),
+            ) => {
+                self.chats_listed(&profile, pages, cursors, list);
             }
             (
                 Purpose::CatchUp {
@@ -823,10 +990,31 @@ impl Client {
                     session_id,
                     submission_id,
                 },
-                Err(_),
-            ) => self.submit_failed(&profile, &session_id, &submission_id),
+                result,
+            ) => self.submit_result(&profile, &session_id, &submission_id, result),
+            (Purpose::Queue(action), result) => self.queue_result(action, result),
             (Purpose::Mutate { spec }, outcome) => self.mutated(spec, outcome),
-            (Purpose::Models { .. }, Ok(Reply::ModelOptions(options))) => {
+            (
+                Purpose::CopyChat {
+                    profile,
+                    session_id,
+                    action,
+                    select,
+                },
+                outcome,
+            ) => {
+                self.copied_chat(&profile, &session_id, action, select, outcome);
+            }
+            (
+                Purpose::Models {
+                    profile,
+                    session_id,
+                },
+                Ok(Reply::ModelOptions(options)),
+            ) if self.selected_bot().is_some_and(|bot| {
+                bot.profile == profile && bot.active_chat_id() == session_id.as_deref()
+            }) =>
+            {
                 self.models_loaded(options);
             }
             other => self.reply_admin(other),
@@ -872,14 +1060,14 @@ impl Client {
                 self.creation = Creation::Idle;
             }
             (Purpose::Routines { profile }, reply) => self.routines_listed(&profile, reply),
-            (Purpose::RoutineChanged { profile }, Ok(Reply::CronManage(_))) => {
-                self.refresh_routines(&profile);
-            }
+            (Purpose::Routine(request), reply) => self.routine_reply(request, reply),
             (Purpose::Plugins, Ok(Reply::PluginsList(list))) => {
                 self.plugins = Some(list.plugins.into_iter().map(plugin).collect());
             }
             (Purpose::McpServers { profile }, reply) => self.mcp_servers_listed(&profile, reply),
-            (Purpose::Commands, Ok(Reply::CommandsCatalog(catalog))) => {
+            (Purpose::Commands(owner), Ok(Reply::CommandsCatalog(catalog)))
+                if owner == self.selected_chat_pair() =>
+            {
                 self.commands = slash_commands(catalog);
             }
             (
@@ -896,48 +1084,7 @@ impl Client {
                     session.apply_reactions(reply.row_id, role, &reply.reactions);
                 }
             }
-            (
-                Purpose::AttachImage {
-                    profile,
-                    session_id,
-                },
-                Ok(Reply::ImageAttachBytes(reply)),
-            ) => {
-                if reply.attached
-                    && let Some(path) = reply.path
-                    && let Some(chat) = self.chat_mut(&profile, &session_id)
-                {
-                    chat.draft_attachments.push(StagedAttachment {
-                        attachment: Attachment {
-                            name: reply.name.unwrap_or_else(|| path_basename(&path)),
-                            mime: reply.mime.unwrap_or_else(|| "image/png".to_owned()),
-                            path,
-                        },
-                        ref_text: None,
-                    });
-                }
-            }
-            (
-                Purpose::AttachFile {
-                    profile,
-                    session_id,
-                    mime,
-                },
-                Ok(Reply::FileAttach(reply)),
-            ) => {
-                if reply.attached
-                    && let Some(chat) = self.chat_mut(&profile, &session_id)
-                {
-                    chat.draft_attachments.push(StagedAttachment {
-                        attachment: Attachment {
-                            name: reply.name,
-                            mime,
-                            path: reply.path,
-                        },
-                        ref_text: Some(reply.ref_text),
-                    });
-                }
-            }
+            (Purpose::Upload(id), reply) => self.finish_upload(id, reply),
             _ => {}
         }
     }
@@ -1076,9 +1223,14 @@ impl Client {
                 }
                 self.catch_up(profile, &sid, last_seen);
             }
-            Some(_) => {
+            Some(last_seen) => {
                 if let Some(chat) = bot.chats.iter_mut().find(|chat| chat.id == sid) {
                     chat.apply_snapshot_meta(snapshot);
+                    if last_seen == snapshot.last_sequence
+                        && let Some(session) = &mut chat.session
+                    {
+                        session.restore_questions(snapshot);
+                    }
                 }
                 self.live(profile, &sid);
             }
@@ -1091,6 +1243,7 @@ impl Client {
                 if let Some(idx) = replace_idx {
                     let existing = &mut bot.chats[idx];
                     rebuilt.outbox = std::mem::take(&mut existing.outbox);
+                    rebuilt.queue = std::mem::take(&mut existing.queue);
                     rebuilt.draft_attachments = std::mem::take(&mut existing.draft_attachments);
                     rebuilt.pinned = existing.pinned;
                     rebuilt.unread = existing.unread;
@@ -1173,7 +1326,17 @@ impl Client {
         let Some(chat) = self.chat_mut(profile, session_id) else {
             return;
         };
-        if replay.snapshot_required {
+        if replay.snapshot_required
+            || replay.truncated
+            || chat.session.as_mut().is_none_or(|session| {
+                replay.events.iter().any(|event| {
+                    matches!(
+                        session.apply_at(event, now_unix.saturating_mul(1000)),
+                        Applied::Gap { .. } | Applied::EpochChanged
+                    )
+                })
+            })
+        {
             let is_bot_chat = chat.is_bot_chat;
             chat.session = None;
             chat.attach = Attach::Detached;
@@ -1181,9 +1344,6 @@ impl Client {
             return;
         }
         if let Some(session) = &mut chat.session {
-            for envelope in &replay.events {
-                session.apply_at(envelope, now_unix.saturating_mul(1000));
-            }
             session.apply_open_requests(&replay.open_requests, Some(now_unix));
         }
         chat.refresh_preview();
@@ -1197,12 +1357,13 @@ impl Client {
         let Some(chat) = self.chat_mut(profile, session_id) else {
             return;
         };
+        let recovering = chat.attach != Attach::Live;
         chat.attach = Attach::Live;
         let Some(session) = &mut chat.session else {
             return;
         };
-        chat.outbox
-            .retain(|outgoing| !session.has_submission(&outgoing.submission_id));
+        chat.queue.reconcile(&mut chat.outbox, session);
+        let checks = chat.queue.checks(profile, session_id);
         let mut submits = Vec::new();
         for outgoing in chat.outbox.iter_mut().filter(|outgoing| !outgoing.sent) {
             outgoing.sent = true;
@@ -1217,8 +1378,18 @@ impl Client {
             .stop_generation
             .filter(|stopped| session.is_running() && session.generation() == *stopped);
         let stop = chat.stop_generation;
+        for (submission_id, target) in checks {
+            self.call(
+                Purpose::Submit {
+                    profile: profile.to_owned(),
+                    session_id: session_id.to_owned(),
+                    submission_id,
+                },
+                Call::PromptReceipt(target),
+            );
+        }
         for outgoing in submits {
-            let call = build_submit_call(profile, session_id, &outgoing);
+            let call = build_submit_call(profile, session_id, &outgoing, self.clarify_batch);
             self.call(
                 Purpose::Submit {
                     profile: profile.to_owned(),
@@ -1228,7 +1399,7 @@ impl Client {
                 call,
             );
         }
-        if let Some(generation) = stop {
+        if recovering && let Some(generation) = stop {
             self.call(
                 Purpose::Fire,
                 Call::SessionInterrupt(SessionInterruptParams {
@@ -1237,17 +1408,6 @@ impl Client {
                     execution_generation: generation,
                 }),
             );
-        }
-    }
-
-    fn submit_failed(&mut self, profile: &str, session_id: &str, submission_id: &str) {
-        let Some(chat) = self.chat_mut(profile, session_id) else {
-            return;
-        };
-        for outgoing in &mut chat.outbox {
-            if outgoing.submission_id == submission_id {
-                outgoing.sent = false;
-            }
         }
     }
 
@@ -1309,8 +1469,7 @@ impl Client {
                 }
                 let session_rows_len = chat.session.as_ref().map_or(before, |s| s.rows().len());
                 if let Some(session) = &chat.session {
-                    chat.outbox
-                        .retain(|outgoing| !session.has_submission(&outgoing.submission_id));
+                    chat.queue.reconcile(&mut chat.outbox, session);
                     chat.running = session.is_running();
                 }
                 if session_rows_len != before {
@@ -1449,60 +1608,35 @@ impl Client {
     }
 
     fn server_request(&mut self, id: String, method: String, params: Json, now_unix: i64) {
-        let target_sid = params["session_id"].as_str().map(str::to_owned);
-        let handled = match target_sid {
-            Some(sid) => self.deliver_server_request(&sid, &id, &method, &params, now_unix),
-            None => self.deliver_server_request_selected(&id, &method, &params, now_unix),
-        };
-        if !handled {
-            self.server_replies.push(ServerReply {
-                id,
-                outcome: Err(RpcError {
-                    code: RPC_ERR_METHOD_NOT_FOUND,
-                    message: format!("unsupported server request: {method}"),
-                    data: None,
-                }),
-            });
-        }
-    }
-
-    fn deliver_server_request(
-        &mut self,
-        sid: &str,
-        id: &str,
-        method: &str,
-        params: &Json,
-        now_unix: i64,
-    ) -> bool {
-        for bot in &mut self.bots {
-            if let Some(chat) = bot.chats.iter_mut().find(|chat| chat.id == sid)
-                && let Some(session) = &mut chat.session
-            {
-                return session.apply_server_request(id, method, params, Some(now_unix));
+        let sid = params["session_id"].as_str();
+        let session = self
+            .bots
+            .iter_mut()
+            .flat_map(|bot| &mut bot.chats)
+            .find(|chat| Some(chat.id.as_str()) == sid)
+            .and_then(|chat| chat.session.as_mut());
+        let (code, message) = match session {
+            Some(session) => {
+                if session.apply_server_request(&id, &method, &params, Some(now_unix)) {
+                    return;
+                }
+                (RPC_ERR_METHOD_NOT_FOUND, "Unsupported server request")
             }
-        }
-        false
-    }
-
-    fn deliver_server_request_selected(
-        &mut self,
-        id: &str,
-        method: &str,
-        params: &Json,
-        now_unix: i64,
-    ) -> bool {
-        let Some(profile) = self.selected.clone() else {
-            return false;
+            None if sid.is_some()
+                && matches!(method.as_str(), "approval" | "clarify" | "secret" | "sudo") =>
+            {
+                (4404, "Session not shown")
+            }
+            _ => (RPC_ERR_METHOD_NOT_FOUND, "Unsupported server request"),
         };
-        let Some(bot) = self.bot_mut(&profile) else {
-            return false;
-        };
-        let Some(chat) = bot.active_chat_mut() else {
-            return false;
-        };
-        chat.session
-            .as_mut()
-            .is_some_and(|session| session.apply_server_request(id, method, params, Some(now_unix)))
+        self.server_replies.push(ServerReply {
+            id,
+            outcome: Err(RpcError {
+                code,
+                message: message.to_owned(),
+                data: None,
+            }),
+        });
     }
 
     fn select(&mut self, profile: &str) {
@@ -1527,31 +1661,63 @@ impl Client {
         if self.link != Link::Online || !self.bots.iter().any(|b| b.profile == profile) {
             return;
         }
+        self.calls.retain(|_, purpose| !matches!(purpose, Purpose::ListChats { profile: owner, .. } if owner == profile));
         for scope in [SessionScope::Live, SessionScope::Stored] {
-            self.call(
-                Purpose::ListChats {
-                    profile: profile.to_owned(),
-                },
-                Call::SessionList(SessionListParams {
-                    profile: profile.to_owned(),
-                    scope,
-                    limit: None,
-                    title: None,
-                    include_hidden: true,
-                    picker: true,
-                }),
-            );
+            self.list_page(profile, scope, Vec::new(), Vec::new());
         }
     }
 
-    fn chats_listed(&mut self, profile: &str, list: SessionListReply) {
+    fn list_page(
+        &mut self,
+        profile: &str,
+        scope: SessionScope,
+        pages: Vec<SessionListRow>,
+        cursors: Vec<String>,
+    ) {
+        let cursor = cursors.last().cloned();
+        self.call(
+            Purpose::ListChats {
+                profile: profile.to_owned(),
+                pages,
+                cursors,
+            },
+            Call::SessionList(SessionListParams {
+                profile: profile.to_owned(),
+                scope,
+                cursor,
+                limit: None,
+                title: None,
+                include_hidden: true,
+                picker: true,
+            }),
+        );
+    }
+
+    fn chats_listed(
+        &mut self,
+        profile: &str,
+        mut pages: Vec<SessionListRow>,
+        mut cursors: Vec<String>,
+        list: SessionListReply,
+    ) {
+        pages.extend(list.sessions);
+        if list.scope == SessionScope::Stored
+            && let Some(cursor) = list.next_cursor
+        {
+            if cursors.contains(&cursor) {
+                return;
+            }
+            cursors.push(cursor);
+            self.list_page(profile, list.scope, pages, cursors);
+            return;
+        }
         let Some(bot) = self.bot_mut(profile) else {
             return;
         };
         if scope_slot(list.scope) {
-            bot.live_listed = Some(list.sessions);
+            bot.live_listed = Some(pages);
         } else {
-            bot.stored_listed = Some(list.sessions);
+            bot.stored_listed = Some(pages);
         }
         merge_session_lists(
             &mut bot.chats,
@@ -1580,6 +1746,7 @@ impl Client {
         self.call(
             Purpose::CreateChat {
                 profile: profile.to_owned(),
+                select: true,
             },
             Call::SessionCreateChat(SessionCreateChatParams {
                 profile: profile.to_owned(),
@@ -1591,7 +1758,7 @@ impl Client {
         );
     }
 
-    fn chat_created(&mut self, profile: &str, snapshot: &SessionSnapshot) {
+    fn chat_created(&mut self, profile: &str, snapshot: &SessionSnapshot, select: bool) {
         self.record_server_version(snapshot);
         let Some(bot) = self.bot_mut(profile) else {
             return;
@@ -1600,8 +1767,10 @@ impl Client {
         let chat = BotChat::from_snapshot(snapshot, false);
         bot.chats.retain(|existing| existing.id != sid);
         bot.chats.push(chat);
-        bot.selected_chat = Some(sid);
-        self.selected = Some(profile.to_owned());
+        if select {
+            bot.selected_chat = Some(sid);
+            self.selected = Some(profile.to_owned());
+        }
     }
 
     fn record_server_version(&mut self, snapshot: &SessionSnapshot) {
@@ -2058,11 +2227,11 @@ impl Client {
         );
     }
 
-    fn send(&mut self, text: String, mut attachments: Vec<Attachment>, now_unix: i64) {
+    fn send(&mut self, text: String, now_unix: i64) {
+        let mut attachments = Vec::new();
         let Some(profile) = self.selected.clone() else {
             return;
         };
-        let clarify_batch = self.clarify_batch;
         self.next_submission += 1;
         let submission_id = format!("hb-{:016x}-{}", self.seed, self.next_submission);
         let Some(bot) = self.bot_mut(&profile) else {
@@ -2083,7 +2252,6 @@ impl Client {
                 text,
                 attachments,
                 file_refs,
-                clarify_batch,
                 at_unix: now_unix,
                 sent: false,
             });
@@ -2099,7 +2267,6 @@ impl Client {
             text,
             attachments,
             file_refs,
-            clarify_batch,
             at_unix: now_unix,
             sent: false,
         });
@@ -2113,120 +2280,82 @@ impl Client {
         let Some((profile, session_id)) = self.selected_chat_pair() else {
             return;
         };
-        let Some(chat) = self.chat_ref(&profile, &session_id) else {
+        if self.calls.values().any(|purpose| {
+            matches!(purpose, Purpose::Answer { session_id: sid, prompt_id, .. }
+                if sid == &session_id && prompt_id == prompt)
+        }) {
+            return;
+        }
+        let Some(session) = self.live_session(&profile, &session_id) else {
             return;
         };
-        let Some(session) = &chat.session else {
+        let execution_generation = session.generation();
+        let Some(route) = session.answer(prompt, &choice) else {
             return;
         };
-        let asked = session.rows().iter().find_map(|row| match &row.body {
-            RowBody::Ask {
-                prompt_id,
-                generation,
-                question,
-                settled: false,
-                ..
-            } if prompt_id == prompt => Some((*generation, question.clone())),
-            _ => None,
-        });
-        let Some((execution_generation, question)) = asked else {
-            return;
+        let purpose = Purpose::Answer {
+            profile: profile.clone(),
+            session_id: session_id.clone(),
+            prompt_id: prompt.to_owned(),
+            generation: execution_generation,
         };
-        match question {
-            Question::Approval { .. } => {
-                if let Some(chat) = self.chat_mut(&profile, &session_id)
-                    && let Some(session) = &mut chat.session
-                {
-                    session.record_answer(prompt, &choice);
-                }
-                self.call(
-                    Purpose::Fire,
-                    Call::ApprovalRespond(ApprovalRespondParams {
-                        profile,
-                        session_id,
-                        execution_generation,
-                        prompt_id: prompt.to_owned(),
-                        choice,
-                    }),
-                )
-            }
-            Question::Clarify { .. } => {
-                if let Some(chat) = self.chat_mut(&profile, &session_id)
-                    && let Some(session) = &mut chat.session
-                {
-                    session.record_answer(prompt, &choice);
-                }
-                self.call(
-                    Purpose::Fire,
-                    Call::ClarifyRespond(ClarifyRespondParams {
-                        session_id,
-                        execution_generation,
-                        prompt_id: prompt.to_owned(),
-                        answer: choice,
-                    }),
-                )
-            }
-            Question::Masked { .. } => {
-                if let Some(chat) = self.chat_mut(&profile, &session_id)
-                    && let Some(session) = &mut chat.session
-                {
-                    session.settle_prompt(prompt);
-                }
+        let call = match route {
+            AnswerRoute::Approval => Call::ApprovalRespond(ApprovalRespondParams {
+                profile,
+                session_id,
+                execution_generation,
+                prompt_id: prompt.to_owned(),
+                choice,
+            }),
+            AnswerRoute::Clarify => Call::ClarifyRespond(ClarifyRespondParams {
+                session_id,
+                execution_generation,
+                prompt_id: prompt.to_owned(),
+                answer: choice,
+            }),
+            AnswerRoute::Server(field) => {
                 self.server_replies.push(ServerReply {
                     id: prompt.to_owned(),
-                    outcome: Ok(json_object([("value", Json::String(choice))])),
+                    outcome: Ok(json_object([(field, Json::String(choice))])),
                 });
+                return;
             }
-            Question::ClarifyBatch { .. } => {}
-        }
+        };
+        self.call(purpose, call);
     }
 
-    fn answer_batch(&mut self, prompt: &str, answers: BTreeMap<String, Option<String>>) {
+    fn live_session(&mut self, profile: &str, session_id: &str) -> Option<&mut Session> {
+        self.chat_mut(profile, session_id)
+            .filter(|chat| chat.attach == Attach::Live)?
+            .session
+            .as_mut()
+    }
+
+    fn answer_batch(&mut self, prompt: &str, mut answers: BTreeMap<String, Option<String>>) {
         let Some((profile, session_id)) = self.selected_chat_pair() else {
             return;
         };
-        let Some(chat) = self.chat_mut(&profile, &session_id) else {
+        let Some(session) = self.live_session(&profile, &session_id) else {
             return;
         };
-        let Some(session) = &mut chat.session else {
-            return;
-        };
-        let is_open_batch = session.rows().iter().any(|row| {
-            matches!(
-                &row.body,
-                RowBody::Ask {
-                    prompt_id,
-                    question: Question::ClarifyBatch { .. },
-                    settled: false,
-                    ..
-                } if prompt_id == prompt
-            )
-        });
-        if !is_open_batch {
+        if !session.settle_batch(prompt, &mut answers) {
             return;
         }
-        let outcome = if answers.is_empty() {
-            "cancelled"
+        let result = if answers.is_empty() {
+            json_object([("outcome", Json::String("cancelled".to_owned()))])
         } else {
-            "submitted"
+            let values = answers
+                .into_iter()
+                .map(|(id, value)| (id, value.map_or(Json::Null, Json::String)))
+                .collect();
+            json_object([
+                ("answers", Json::Object(values)),
+                ("outcome", Json::String("submitted".to_owned())),
+            ])
         };
-        session.settle_batch(prompt, &answers);
-        let mut answers_obj = empty_object();
-        if let Json::Object(map) = &mut answers_obj {
-            for (qid, ans) in answers {
-                let value = match ans {
-                    Some(text) => Json::String(text),
-                    None => Json::Null,
-                };
-                map.insert(qid, value);
-            }
-        }
         self.server_replies.push(ServerReply {
             id: prompt.to_owned(),
-            outcome: Ok(json_object([
-                ("answers", answers_obj),
-                ("outcome", Json::String(outcome.to_owned())),
-            ])),
+            outcome: Ok(result),
         });
     }
 
@@ -2302,6 +2431,7 @@ impl Client {
         if self.link != Link::Online {
             return;
         }
+        self.calls.retain(|_, purpose| !matches!(purpose, Purpose::Routines { profile: owner } if owner == profile));
         self.call(
             Purpose::Routines {
                 profile: profile.to_owned(),
@@ -2310,55 +2440,6 @@ impl Client {
                 profile: profile.to_owned(),
             }),
         );
-    }
-
-    fn manage_routine(&mut self, action: CronAction, job_id: String) {
-        if self.link != Link::Online {
-            return;
-        }
-        let Some(profile) = self.selected_bot().map(|bot| bot.profile.clone()) else {
-            return;
-        };
-        self.call(
-            Purpose::RoutineChanged {
-                profile: profile.clone(),
-            },
-            Call::CronManage(CronManageParams {
-                action,
-                name: job_id,
-                profile,
-            }),
-        );
-    }
-
-    fn run_routine(&mut self, job_id: String) {
-        if self.link != Link::Online {
-            return;
-        }
-        let request_id = self.next_request_id("cron");
-        self.call(
-            Purpose::Fire,
-            Call::CronSubmit(CronSubmitParams {
-                job_id,
-                request_id,
-                extra_prompt: String::new(),
-            }),
-        );
-    }
-
-    fn routines_listed(&mut self, profile: &str, reply: Result<Reply, RpcError>) {
-        let Some(bot) = self.bot_mut(profile) else {
-            return;
-        };
-        match reply {
-            Ok(Reply::CronList(list)) => {
-                let jobs = list.jobs.unwrap_or_default();
-                bot.routines = Some(jobs.into_iter().map(routine).collect());
-            }
-            _ => {
-                bot.routines.get_or_insert_default();
-            }
-        }
     }
 
     fn list_plugins(&mut self) {
@@ -2407,7 +2488,7 @@ impl Client {
             .and_then(Bot::active_chat_id)
             .map(str::to_owned);
         self.call(
-            Purpose::Commands,
+            Purpose::Commands(self.selected_chat_pair()),
             Call::CommandsCatalog(CommandsCatalogParams {
                 session_id,
                 profile,
@@ -2462,60 +2543,95 @@ impl Client {
         );
     }
 
-    fn attach_image(&mut self, content_base64: String, filename: String) {
-        if self.link != Link::Online {
-            return;
-        }
-        let Some((profile, session_id)) = self.selected_chat_pair() else {
+    fn begin_upload(&mut self, id: String, owner: (String, String), name: String) {
+        let state = if self.link == Link::Online {
+            UploadState::Reading
+        } else {
+            UploadState::Failed("Offline".to_owned())
+        };
+        self.uploads.insert(id, Upload { owner, name, state });
+    }
+
+    fn upload_read(&mut self, id: String, result: Result<(String, String), String>) {
+        let Some(upload) = self.uploads.get_mut(&id) else {
             return;
         };
-        self.call(
-            Purpose::AttachImage {
-                profile: profile.clone(),
-                session_id: session_id.clone(),
-            },
+        if !matches!(upload.state, UploadState::Reading) {
+            return;
+        }
+        let (mime, payload) = match result {
+            Ok(pair) => pair,
+            Err(message) => {
+                upload.state = UploadState::Failed(message);
+                return;
+            }
+        };
+        let (profile, session_id) = upload.owner.clone();
+        let call = if mime.starts_with("image/") {
             Call::ImageAttachBytes(ImageAttachBytesParams {
                 profile,
                 session_id,
-                content_base64,
-                filename: (!filename.is_empty()).then_some(filename),
-            }),
-        );
-    }
-
-    fn attach_file(
-        &mut self,
-        path: Option<String>,
-        data_url: Option<String>,
-        name: String,
-        mime: String,
-    ) {
-        if self.link != Link::Online {
-            return;
-        }
-        let Some((profile, session_id)) = self.selected_chat_pair() else {
-            return;
-        };
-        self.call(
-            Purpose::AttachFile {
-                profile: profile.clone(),
-                session_id: session_id.clone(),
-                mime,
-            },
+                content_base64: payload,
+                filename: Some(upload.name.clone()),
+            })
+        } else {
             Call::FileAttach(FileAttachParams {
                 profile,
                 session_id,
-                path,
-                data_url,
-                name: (!name.is_empty()).then_some(name),
-            }),
-        );
+                path: None,
+                data_url: Some(payload),
+                name: Some(upload.name.clone()),
+            })
+        };
+        upload.state = UploadState::Sending(mime);
+        self.call(Purpose::Upload(id), call);
+    }
+
+    fn finish_upload(&mut self, id: String, reply: Result<Reply, RpcError>) {
+        let Some(mut upload) = self.uploads.remove(&id) else {
+            return;
+        };
+        let result = match reply {
+            Ok(Reply::ImageAttachBytes(image)) if image.attached => {
+                image.path.map(|path| (path, None))
+            }
+            Ok(Reply::FileAttach(file))
+                if file.attached && file.uploaded && !file.ref_text.trim().is_empty() =>
+            {
+                Some((file.path, Some(file.ref_text)))
+            }
+            _ => None,
+        };
+        let Some((path, ref_text)) = result.filter(|(path, _)| !path.trim().is_empty()) else {
+            upload.state = UploadState::Failed("Upload failed".to_owned());
+            self.uploads.insert(id, upload);
+            return;
+        };
+        if let UploadState::Sending(mime) = upload.state
+            && let Some(chat) = self.chat_mut(&upload.owner.0, &upload.owner.1)
+        {
+            chat.draft_attachments.push(StagedAttachment {
+                attachment: Attachment {
+                    name: upload.name,
+                    mime,
+                    path,
+                },
+                ref_text,
+            });
+        }
     }
 
     fn detach_attachment(&mut self, path: &str) {
         let Some((profile, session_id)) = self.selected_chat_pair() else {
             return;
         };
+        if let Some(upload) = self.uploads.get(path)
+            && upload.owner.0 == profile
+            && upload.owner.1 == session_id
+        {
+            self.uploads.remove(path);
+            return;
+        }
         if let Some(chat) = self.chat_mut(&profile, &session_id) {
             chat.draft_attachments
                 .retain(|staged| staged.attachment.path != path);
@@ -2545,7 +2661,12 @@ impl Client {
     }
 }
 
-fn build_submit_call(profile: &str, session_id: &str, outgoing: &Outgoing) -> Call {
+fn build_submit_call(
+    profile: &str,
+    session_id: &str,
+    outgoing: &Outgoing,
+    clarify_batch: bool,
+) -> Call {
     let mut text = outgoing.text.clone();
     for ref_text in &outgoing.file_refs {
         if !text.contains(ref_text.as_str()) {
@@ -2564,7 +2685,7 @@ fn build_submit_call(profile: &str, session_id: &str, outgoing: &Outgoing) -> Ca
             mime: att.mime.clone(),
         })
         .collect();
-    if wire_attachments.is_empty() && !outgoing.clarify_batch {
+    if wire_attachments.is_empty() && !clarify_batch {
         return Call::PromptSubmit(PromptSubmitParams {
             profile: profile.to_owned(),
             session_id: session_id.to_owned(),
@@ -2578,7 +2699,7 @@ fn build_submit_call(profile: &str, session_id: &str, outgoing: &Outgoing) -> Ca
         text,
         submission_id: outgoing.submission_id.clone(),
         attachments: wire_attachments,
-        clarify_batch: outgoing.clarify_batch,
+        clarify_batch,
     })
 }
 
@@ -2612,14 +2733,6 @@ fn canonical_provider_slug(provider: &ModelOptionProvider) -> String {
         .unwrap_or_else(|| format!("custom:{}", provider.slug))
 }
 
-fn path_basename(path: &str) -> String {
-    path.rsplit('/')
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(path)
-        .to_owned()
-}
-
 fn without_cli_hint(message: &str) -> &str {
     let Some(hint) = message.find('`') else {
         return message;
@@ -2642,6 +2755,11 @@ fn routine(job: CronJob) -> Routine {
         last_run: job.last_run_at,
         last_status: job.last_status,
         prompt_preview: job.prompt_preview,
+        notice: job
+            .last_fire_error
+            .or(job.last_error)
+            .or(job.last_delivery_error),
+        execution: Default::default(),
     }
 }
 
@@ -2730,6 +2848,8 @@ impl Bot {
             pending_meta: Vec::new(),
             unread: false,
             routines: None,
+            routine_owner: None,
+            routine_error: None,
             mcp_servers: None,
             meta: BotMeta::default(),
         }
@@ -2758,6 +2878,7 @@ impl Bot {
         bot.description = row.description;
         bot.model = row.model.unwrap_or_default();
         bot.is_default = row.is_default;
+        bot.routine_owner = row.path;
         bot.meta = meta;
         for patch in bot.pending_meta.clone() {
             bot.apply_meta_patch(&patch);
