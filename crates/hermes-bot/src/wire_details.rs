@@ -57,7 +57,6 @@ pub(crate) enum HttpRequest {
 }
 
 pub(crate) enum HttpEvent {
-    ModelAliases(BTreeMap<String, (String, String)>),
     Skills {
         profile: String,
         items: Vec<SkillItem>,
@@ -93,18 +92,6 @@ pub(crate) fn spawn_worker(
                 return;
             };
             let http = HttpClient::new(endpoint);
-            let alias_http = http.clone();
-            let alias_tx = event_tx.clone();
-            bg.spawn(async move {
-                if let Ok(config) = alias_http.config_model_aliases().await {
-                    let map = config.into_map();
-                    if !map.is_empty() {
-                        let _ = alias_tx.send(HttpEvent::ModelAliases(map)).await;
-                    }
-                }
-            })
-            .detach();
-
             for _ in 0..4 {
                 let requests = request_rx.clone();
                 let http = http.clone();
@@ -508,14 +495,8 @@ pub(crate) fn present(client: &Client, view: &mut BotWindow, cx: &mut Context<Bo
     view.set_mcp_servers(client.mcp_servers(), cx);
 }
 
-pub(crate) fn apply_event(
-    event: HttpEvent,
-    client: &mut Client,
-    view: &mut BotWindow,
-    cx: &mut Context<BotWindow>,
-) {
+pub(crate) fn apply_event(event: HttpEvent, view: &mut BotWindow, cx: &mut Context<BotWindow>) {
     match event {
-        HttpEvent::ModelAliases(map) => client.set_model_aliases(map),
         HttpEvent::Skills { profile, items } if view.shows_profile(&profile) => {
             view.set_skills(Some(&items), cx);
         }

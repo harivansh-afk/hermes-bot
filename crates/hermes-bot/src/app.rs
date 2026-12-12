@@ -640,7 +640,7 @@ impl Shell {
         let view = self.view.clone();
         let _ = cx.update_window(self.window, |_, _, cx| {
             view.update(cx, |view, cx| {
-                wire_details::apply_event(event, &mut self.client, view, cx);
+                wire_details::apply_event(event, view, cx);
             });
         });
     }

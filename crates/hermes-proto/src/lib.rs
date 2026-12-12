@@ -48,9 +48,8 @@ pub use event::{
 };
 pub use frame::{DecodeError, Inbound, RpcError, decode};
 pub use http::{
-    ConfigModelAliases, MEDIA_MAX_BYTES, MediaBytes, ModelAliasEntry, RoutineCancellation,
-    RoutineClaim, RoutineDetail, RoutineDraft, RoutineRun, RoutineRunsReply, RoutineTrigger,
-    SessionSearchHit, SessionSearchReply, SkillContent, SkillProvenance, SkillRow, SkillsList,
-    decode_http_json,
+    MEDIA_MAX_BYTES, MediaBytes, RoutineCancellation, RoutineClaim, RoutineDetail, RoutineDraft,
+    RoutineRun, RoutineRunsReply, RoutineTrigger, SessionSearchHit, SessionSearchReply,
+    SkillContent, SkillProvenance, SkillRow, SkillsList, decode_http_json,
 };
 pub use serde_json::Value as Json;

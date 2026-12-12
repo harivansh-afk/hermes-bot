@@ -1811,13 +1811,6 @@ fn latest_model_request_owns_the_result_even_when_it_fails() {
 fn model_picker_orders_user_providers() {
     let rec = Recording::new(MODELS);
     let (mut client, _sid) = open_side_chat(&rec);
-    let mut aliases = BTreeMap::new();
-    aliases.insert(
-        "fast-fake".to_owned(),
-        ("custom:agents-alpha".to_owned(), "fake-model".to_owned()),
-    );
-    client.set_model_aliases(aliases);
-
     let opts_call = one(client.step(Input::ListModels, NOW));
     assert_eq!(opts_call.call.method(), "model.options");
     let opts_reply: ModelOptionsReply = typed(&rec.calls("model.options")[0].1);
@@ -1826,12 +1819,8 @@ fn model_picker_orders_user_providers() {
     let choices = client.models().choices();
     assert!(!choices.is_empty());
     assert_eq!(choices[0].provider, "custom:agents-alpha");
-    assert_eq!(choices[0].label, "fast-fake");
-    assert!(
-        choices
-            .iter()
-            .any(|c| c.provider == "openai-api" && c.label == c.model)
-    );
+    assert_eq!(choices[0].model, "fake-model");
+    assert!(choices.iter().any(|c| c.provider == "openai-api"));
 }
 
 fn default_model(client: &Client) -> String {

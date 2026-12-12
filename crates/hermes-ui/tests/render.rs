@@ -5455,24 +5455,20 @@ fn assert_composer_states_picker_attachments_reply_drafts_slash(cx: &mut Headles
 
     let mut models = vec![
         ModelChoice {
-            label: "a1".to_owned(),
             model: "alpha-1".to_owned(),
             provider: "custom:agents-alpha".to_owned(),
         },
         ModelChoice {
-            label: "alpha-2".to_owned(),
             model: "alpha-2".to_owned(),
             provider: "custom:agents-alpha".to_owned(),
         },
         ModelChoice {
-            label: "claude-sonnet-4".to_owned(),
             model: "anthropic/claude-sonnet-4".to_owned(),
             provider: "anthropic".to_owned(),
         },
     ];
     models.swap(1, 2);
     models.extend((0..30).map(|i| ModelChoice {
-        label: format!("extra-{i}"),
         model: format!("extra-{i}"),
         provider: "other".into(),
     }));
@@ -5571,6 +5567,10 @@ fn assert_composer_states_picker_attachments_reply_drafts_slash(cx: &mut Headles
             px(32.0)
         );
         assert!(window.try_find("model-menu-check").is_some());
+        assert_eq!(
+            window.find(("model-menu-item", 2usize)).label(),
+            Some("anthropic/claude-sonnet-4")
+        );
     });
     save(
         cx,
@@ -9961,11 +9961,7 @@ fn dock_preview(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) -> (Vec<u8
             window.find("settings-dock-preview").bounds()
         })
         .unwrap();
-    let inset = px(tokens::SETTINGS_ROW_PAD_X);
-    let top_centre = point(
-        bounds.left() + inset + px(32.0),
-        bounds.top() + inset + px(2.5),
-    );
+    let top_centre = point(bounds.center().x, bounds.top() + bounds.size.height * 0.14);
     let ground = sample_pixel(cx, handle, top_centre);
     let shot = cx.capture_screenshot(handle).unwrap();
     let left = (f32::from(bounds.left()) * SCALE_2X) as u32;
@@ -10019,6 +10015,7 @@ fn assert_settings_dock_icon(cx: &mut HeadlessAppContext) {
     drive(cx, handle, |window, _| {
         let card = window.find("settings-card").bounds();
         let preview = window.find("settings-dock-preview").bounds();
+        assert!(preview.left() > window.find("settings-dock-color").bounds().right());
         assert!(
             card.contains(&preview.origin),
             "the preview scrolls into view"

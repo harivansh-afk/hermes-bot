@@ -441,7 +441,6 @@ pub struct Client {
     models: ModelCatalog,
     model_confirm: Option<ModelConfirm>,
     model_error: Option<String>,
-    model_aliases: BTreeMap<String, (String, String)>,
     commands: Vec<SlashCommand>,
     completion: Option<String>,
     command_hint: Option<String>,
@@ -480,7 +479,6 @@ impl Client {
             models: ModelCatalog::default(),
             model_confirm: None,
             model_error: None,
-            model_aliases: BTreeMap::new(),
             commands: Vec::new(),
             completion: None,
             command_hint: None,
@@ -497,10 +495,6 @@ impl Client {
 
     pub fn set_clarify_batch(&mut self, enabled: bool) {
         self.clarify_batch = enabled;
-    }
-
-    pub fn set_model_aliases(&mut self, aliases: BTreeMap<String, (String, String)>) {
-        self.model_aliases = aliases;
     }
 
     pub fn take_server_replies(&mut self) -> Vec<ServerReply> {
@@ -1201,7 +1195,7 @@ impl Client {
             {
                 self.models = match result {
                     Ok(Reply::ModelOptions(options)) => {
-                        ModelCatalog::Ready(self.model_choices(options))
+                        ModelCatalog::Ready(Self::model_choices(options))
                     }
                     _ => ModelCatalog::Failed,
                 };
@@ -2357,36 +2351,29 @@ impl Client {
         );
     }
 
-    fn model_choices(&self, reply: ModelOptionsReply) -> Vec<ModelChoice> {
+    fn model_choices(reply: ModelOptionsReply) -> Vec<ModelChoice> {
         let mut user_defined = Vec::new();
         let mut built_in = Vec::new();
-        for provider in &reply.providers {
+        let mut seen = std::collections::BTreeSet::new();
+        for provider in reply.providers {
             let bucket = if provider.is_user_defined {
                 &mut user_defined
             } else {
                 &mut built_in
             };
-            let canonical = canonical_provider_slug(provider);
-            for model in &provider.models {
-                let label = self
-                    .resolve_model_alias(&canonical, &provider.slug, model)
-                    .unwrap_or_else(|| model.clone());
+            let canonical = canonical_provider_slug(&provider);
+            for model in provider.models {
+                if model.trim().is_empty() || !seen.insert((canonical.clone(), model.clone())) {
+                    continue;
+                }
                 bucket.push(ModelChoice {
-                    label,
-                    model: model.clone(),
+                    model,
                     provider: canonical.clone(),
                 });
             }
         }
         user_defined.extend(built_in);
         user_defined
-    }
-
-    fn resolve_model_alias(&self, canonical: &str, slug: &str, model: &str) -> Option<String> {
-        self.model_aliases.iter().find_map(|(alias, (prov, m))| {
-            let prov_ok = prov.is_empty() || prov == canonical || prov == slug;
-            (m == model && prov_ok).then(|| alias.clone())
-        })
     }
 
     fn pick_model(&mut self, profile: String, model: String, provider: String, confirmed: bool) {
@@ -2433,8 +2420,8 @@ impl Client {
             }
             _ => {
                 self.model_error = Some(format!(
-                    "Hermes could not change the default model for {}.",
-                    confirm.profile
+                    "Hermes did not save {} for {}. Check whether the server pins the model or provider.",
+                    confirm.model, confirm.profile
                 ))
             }
         }

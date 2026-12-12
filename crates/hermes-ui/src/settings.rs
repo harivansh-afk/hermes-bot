@@ -1002,63 +1002,73 @@ fn dock_icon_section(
             ),
         )
     });
-    let preview = div()
-        .id("settings-dock-preview")
-        .test_support()
-        .p(px(tokens::SETTINGS_ROW_PAD_X))
+    let controls = div()
+        .flex_1()
+        .min_w(px(220.0))
         .flex()
-        .flex_row()
-        .items_end()
-        .gap(px(tokens::SETTINGS_DOCK_PREVIEW_GAP))
-        .children(tokens::SETTINGS_DOCK_PREVIEW_SIZES.map(|size| {
-            let svg = Image::from_bytes(ImageFormat::Svg, icon.svg(size).into_bytes());
-            img(Arc::new(svg)).size(px(size as f32))
-        }));
+        .flex_col()
+        .child(setting_row(
+            true,
+            "Color",
+            palette,
+            choice_dropdown(
+                "settings-dock-color",
+                colors.into(),
+                prefs,
+                palette,
+                on_menu.clone(),
+                on_prefs.clone(),
+            ),
+        ))
+        .child(setting_row(
+            false,
+            "Body",
+            palette,
+            choice_dropdown(
+                "settings-dock-body",
+                bodies.into(),
+                prefs,
+                palette,
+                on_menu.clone(),
+                on_prefs.clone(),
+            ),
+        ))
+        .child(setting_row(
+            false,
+            "Edge",
+            palette,
+            choice_dropdown(
+                "settings-dock-edge",
+                edges.into(),
+                prefs,
+                palette,
+                on_menu,
+                on_prefs,
+            ),
+        ))
+        .children(border_row);
+    let svg = Image::from_bytes(ImageFormat::Svg, icon.svg(64).into_bytes());
+    let preview = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(px(tokens::SETTINGS_ROW_PAD_X))
+        .child(
+            div()
+                .id("settings-dock-preview")
+                .test_support()
+                .size(px(tokens::SETTINGS_DOCK_PREVIEW_SIZE))
+                .child(img(Arc::new(svg)).size_full()),
+        );
     section(
         "Dock icon",
         palette,
         card_box(palette)
-            .child(preview)
-            .child(setting_row(
-                false,
-                "Color",
-                palette,
-                choice_dropdown(
-                    "settings-dock-color",
-                    colors.into(),
-                    prefs,
-                    palette,
-                    on_menu.clone(),
-                    on_prefs.clone(),
-                ),
-            ))
-            .child(setting_row(
-                false,
-                "Body",
-                palette,
-                choice_dropdown(
-                    "settings-dock-body",
-                    bodies.into(),
-                    prefs,
-                    palette,
-                    on_menu.clone(),
-                    on_prefs.clone(),
-                ),
-            ))
-            .child(setting_row(
-                false,
-                "Edge",
-                palette,
-                choice_dropdown(
-                    "settings-dock-edge",
-                    edges.into(),
-                    prefs,
-                    palette,
-                    on_menu,
-                    on_prefs,
-                ),
-            ))
-            .children(border_row),
+            .flex_row()
+            .flex_wrap()
+            .justify_center()
+            .child(controls)
+            .child(preview),
     )
 }
 

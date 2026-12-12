@@ -65,7 +65,7 @@ fn verify_model_picker(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, htt
             && window
                 .try_find("inspector-model-button")
                 .and_then(|el| el.label().map(str::to_owned))
-                .is_some_and(|label| label == "a1" || label == "alpha-1")
+                .is_some_and(|label| label == "alpha-1")
     });
     click(cx, handle, "inspector-close");
 

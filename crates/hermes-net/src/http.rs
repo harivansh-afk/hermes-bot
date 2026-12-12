@@ -13,8 +13,8 @@ use futures_util::{
     pin_mut, select_biased,
 };
 use hermes_proto::{
-    ConfigModelAliases, MEDIA_MAX_BYTES, MediaBytes, RoutineDetail, RoutineDraft, RoutineRunsReply,
-    SessionSearchReply, SkillContent, SkillsList, decode_http_json,
+    MEDIA_MAX_BYTES, MediaBytes, RoutineDetail, RoutineDraft, RoutineRunsReply, SessionSearchReply,
+    SkillContent, SkillsList, decode_http_json,
 };
 use rustls::pki_types::ServerName;
 use rustls_platform_verifier::ConfigVerifierExt as _;
@@ -229,12 +229,6 @@ impl HttpClient {
             ],
         )?;
         self.get_bytes(&target).await
-    }
-
-    pub async fn config_model_aliases(&self) -> Result<ConfigModelAliases, HttpError> {
-        let req_path = build_request_target(&["api", "config"], &[])?;
-        let body = self.get_bytes(&req_path).await?;
-        decode_http_json(&body).map_err(|_| HttpError::Malformed)
     }
 
     pub async fn delete_profile(&self, name: &str) -> Result<(), HttpError> {
@@ -983,30 +977,6 @@ mod tests {
             path,
             "/api/cron/jobs/a%2Fb%3Fc%23d/runs?profile=my+profile&limit=10"
         );
-    }
-
-    #[test]
-    fn config_model_aliases_parses_recorded_shape() {
-        let body = r#"{"model":"fake-model","model_aliases":{"a1":{"provider":"custom:agents-alpha","model":"alpha-1"}}}"#;
-        let (port, req_rx) = spawn_single_response_server(
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            )
-            .into_bytes(),
-        );
-        let client = HttpClient::new(
-            Endpoint::new(&format!("http://127.0.0.1:{port}"), "tok".to_owned()).unwrap(),
-        );
-        let aliases = block_on(client.config_model_aliases())
-            .expect("aliases load")
-            .into_map();
-        assert_eq!(
-            aliases.get("a1"),
-            Some(&("custom:agents-alpha".to_owned(), "alpha-1".to_owned()))
-        );
-        let sent = block_on(req_rx.recv()).unwrap();
-        assert!(sent.starts_with("GET /api/config HTTP/1.1\r\n"));
     }
 
     #[test]

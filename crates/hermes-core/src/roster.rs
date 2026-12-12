@@ -87,7 +87,6 @@ impl ChatSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelChoice {
-    pub label: String,
     pub model: String,
     pub provider: String,
 }

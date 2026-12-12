@@ -346,9 +346,7 @@ fn model_row(
     palette: Palette,
     entity: Entity<ModelMenu>,
 ) -> AnyElement {
-    let show_subtitle = choice.label != choice.model && choice.label != short_model(&choice.model);
-    let subtitle = choice.model.clone();
-    let label = choice.label.clone();
+    let label = choice.model.clone();
     div()
         .id(("model-menu-item", flat_pos))
         .flex_shrink_0()
@@ -374,28 +372,11 @@ fn model_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(tokens::MENU_GAP))
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(tokens::FONT_SIZE_BASE))
-                        .line_height(px(tokens::LINE_HEIGHT_BASE))
-                        .text_color(rgb(palette.text_primary))
-                        .child(label),
-                )
-                .when(show_subtitle, |d| {
-                    d.child(
-                        div()
-                            .truncate()
-                            .text_size(px(tokens::FONT_SIZE_XS))
-                            .line_height(px(tokens::LINE_HEIGHT_XS))
-                            .text_color(rgba(palette.text_tertiary))
-                            .child(subtitle),
-                    )
-                }),
+                .truncate()
+                .text_size(px(tokens::FONT_SIZE_BASE))
+                .line_height(px(tokens::LINE_HEIGHT_BASE))
+                .text_color(rgb(palette.text_primary))
+                .child(label),
         )
         .when(is_current, |d| {
             d.child(
@@ -425,29 +406,6 @@ pub(crate) struct ModelState {
     pub menu: Option<Entity<ModelMenu>>,
 }
 
-impl ModelState {
-    pub(crate) fn label(&self, model: &str) -> String {
-        self.models
-            .choices()
-            .iter()
-            .find(|choice| choice.model == model)
-            .map_or_else(
-                || short_model(model).to_owned(),
-                |choice| choice.label.clone(),
-            )
-    }
-}
-
-pub(crate) fn short_model(model: &str) -> &str {
-    model
-        .trim()
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .unwrap_or("")
-        .trim()
-}
-
 pub(crate) struct ProviderGroup {
     pub(crate) provider: String,
     pub(crate) indices: Vec<usize>,
@@ -461,8 +419,7 @@ pub(crate) fn filter_model_indices(models: &[ModelChoice], query_lower: &str) ->
         .iter()
         .enumerate()
         .filter(|(_, choice)| {
-            choice.label.to_ascii_lowercase().contains(query_lower)
-                || choice.model.to_ascii_lowercase().contains(query_lower)
+            choice.model.to_ascii_lowercase().contains(query_lower)
                 || choice.provider.to_ascii_lowercase().contains(query_lower)
         })
         .map(|(idx, _)| idx)
@@ -496,32 +453,20 @@ fn display_provider_name(provider: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{filter_model_indices, group_by_provider, short_model};
+    use super::{filter_model_indices, group_by_provider};
     use hermes_core::ModelChoice;
-
-    #[test]
-    fn short_model_takes_last_path_segment() {
-        assert_eq!(short_model("anthropic/claude-sonnet-4"), "claude-sonnet-4");
-        assert_eq!(short_model("openrouter/openai/gpt-5"), "gpt-5");
-        assert_eq!(short_model("fake-model"), "fake-model");
-        assert_eq!(short_model("provider/model/"), "model");
-        assert_eq!(short_model("  "), "");
-    }
 
     fn sample_models() -> Vec<ModelChoice> {
         vec![
             ModelChoice {
-                label: "a1".to_owned(),
                 model: "alpha-1".to_owned(),
                 provider: "custom:agents-alpha".to_owned(),
             },
             ModelChoice {
-                label: "alpha-2".to_owned(),
                 model: "alpha-2".to_owned(),
                 provider: "custom:agents-alpha".to_owned(),
             },
             ModelChoice {
-                label: "fake-model".to_owned(),
                 model: "fake-model".to_owned(),
                 provider: "custom".to_owned(),
             },
@@ -529,7 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_preserve_provider_order_and_filter_by_label_model_or_provider() {
+    fn groups_preserve_provider_order_and_filter_by_model_or_provider() {
         let models = sample_models();
         let all = filter_model_indices(&models, "");
         let groups = group_by_provider(&models, &all);
@@ -539,7 +484,7 @@ mod tests {
         assert_eq!(groups[1].provider, "custom");
         assert_eq!(groups[1].indices, vec![2]);
 
-        let filtered = filter_model_indices(&models, "a1");
+        let filtered = filter_model_indices(&models, "alpha-1");
         assert_eq!(filtered, vec![0]);
 
         let by_provider = filter_model_indices(&models, "agents-alpha");

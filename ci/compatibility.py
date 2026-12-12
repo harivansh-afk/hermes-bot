@@ -24,7 +24,6 @@ ROUTES = {
     "POST /api/cron/jobs/{job_id}/cancel",
     "GET /api/media",
     "GET /api/fs/download",
-    "GET /api/config",
     "DELETE /api/profiles/{name}",
     "WEBSOCKET /api/ws",
 }

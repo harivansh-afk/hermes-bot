@@ -921,8 +921,10 @@ fn default_model(props: &DetailsPanel<'_>) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .gap(px(tokens::SETTINGS_DROPDOWN_GAP))
-                .px(px(tokens::SETTINGS_DROPDOWN_PAD_RIGHT))
+                .pl(px(tokens::SETTINGS_DROPDOWN_PAD_LEFT))
+                .pr(px(tokens::SETTINGS_DROPDOWN_PAD_RIGHT))
                 .text_size(px(tokens::FONT_SIZE_SM))
+                .line_height(px(tokens::LINE_HEIGHT_SM))
                 .on_click(move |_, window, cx| open(bounds.get(), window, cx))
                 .child(
                     canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
@@ -931,7 +933,14 @@ fn default_model(props: &DetailsPanel<'_>) -> impl IntoElement {
                         .left_0()
                         .size_full(),
                 )
-                .child(div().flex_1().min_w_0().truncate().child(label))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_center()
+                        .child(label),
+                )
                 .child(disclosure_icon(true, palette)),
         )
 }

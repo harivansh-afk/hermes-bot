@@ -1439,15 +1439,14 @@ impl BotWindow {
         let Some(on_pick) = self.model.on_pick.clone() else {
             return;
         };
-        let label = self.model.label(&confirm.model);
+        let title = format!("Use {}?", confirm.model);
         let choice = ModelChoice {
-            label: label.clone(),
             model: confirm.model,
             provider: confirm.provider,
         };
         let profile = confirm.profile;
         self.confirm = Some(ConfirmSpec {
-            title: format!("Use {label}?").into(),
+            title: title.into(),
             body: confirm.message.into(),
             confirm_label: "Use model",
             danger: false,
@@ -2280,7 +2279,7 @@ impl BotWindow {
                     conversation: &self.conversation,
                     expanded_child: self.expanded_child.as_deref(),
                     rows: &rows,
-                    model: self.model.label(&self.model.current),
+                    model: self.model.current.clone(),
                     tab: self.details_tab,
                     name_editor: self.name_editor.as_ref().map(|(e, _)| e),
                     avatar_t: self.avatar_t,
