@@ -2,6 +2,9 @@ use markdown::mdast::{AlignKind, ListItem, Node, Paragraph, Table};
 use markdown::{Constructs, ParseOptions, to_mdast};
 use url::Url;
 
+mod artifacts;
+pub use artifacts::{Artifact, artifacts};
+
 const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "avif", "heic", "heif", "tif", "tiff",
 ];
@@ -135,6 +138,35 @@ struct RawItem {
     start: usize,
     kind: BlockKind,
     closed: bool,
+}
+
+pub fn currency_prose(mut source: String) -> String {
+    if source.matches('$').nth(1).is_none() {
+        return source;
+    }
+    if let Ok(root) = to_mdast(&source, &ParseOptions::gfm()) {
+        escape_prices(&root, &mut source);
+    }
+    source
+}
+
+fn escape_prices(node: &Node, source: &mut String) {
+    if let Node::Text(_) = node
+        && let Some((start, end)) = node_span(node)
+    {
+        for i in (start..end).rev() {
+            let bytes = source.as_bytes();
+            if bytes[i] == b'$'
+                && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
+                && !source[..i].ends_with(['\\', '$'])
+            {
+                source.insert(i, '\\');
+            }
+        }
+    }
+    for child in node.children().into_iter().flatten().rev() {
+        escape_prices(child, source);
+    }
 }
 
 pub fn split(text: &str, streaming: bool) -> Vec<Block> {
@@ -449,7 +481,7 @@ fn consume_delimited_math(
 
 fn try_parse_media(line: Line<'_>, streaming: bool) -> Option<Segment> {
     let trimmed = line.content.trim_start();
-    let path = trimmed.strip_prefix("MEDIA:")?.trim();
+    let path = artifacts::unquote(trimmed.strip_prefix("MEDIA:")?.trim());
     if path.is_empty() {
         return None;
     }
@@ -626,7 +658,7 @@ fn build_table_item(
         absorbed_next = true;
     }
 
-    let (header, rows) = extract_table_rows(seg, table, drop_last_row);
+    let (header, rows) = extract_table_rows(table, drop_last_row);
     let alignments = table.align.iter().map(map_alignment).collect();
     let closed = !streaming_tail || (!is_last && !absorbed_next) || has_blank_line(&seg[end..]);
 
@@ -668,11 +700,7 @@ fn is_pending_table_line(seg: &str, table_end: usize, next: &Node) -> bool {
         && !trimmed.starts_with("~~~")
 }
 
-fn extract_table_rows(
-    seg: &str,
-    table: &Table,
-    drop_last_row: bool,
-) -> (Vec<String>, Vec<Vec<String>>) {
+fn extract_table_rows(table: &Table, drop_last_row: bool) -> (Vec<String>, Vec<Vec<String>>) {
     let mut header = Vec::new();
     let mut rows = Vec::new();
     let total = table.children.len();
@@ -683,11 +711,7 @@ fn extract_table_rows(
         let Node::TableRow(row) = row_node else {
             continue;
         };
-        let cells: Vec<String> = row
-            .children
-            .iter()
-            .map(|cell| extract_cell_text(seg, cell))
-            .collect();
+        let cells: Vec<String> = row.children.iter().map(extract_cell_text).collect();
         if idx == 0 {
             header = cells;
         } else {
@@ -697,16 +721,10 @@ fn extract_table_rows(
     (header, rows)
 }
 
-fn extract_cell_text(seg: &str, cell: &Node) -> String {
+fn extract_cell_text(cell: &Node) -> String {
     let mut out = String::new();
     collect_inline_text(cell, &mut out);
-    let trimmed = out.trim();
-    if !trimmed.is_empty() {
-        return trimmed.to_owned();
-    }
-    node_span(cell)
-        .map(|(s, e)| seg[s..e].trim().to_owned())
-        .unwrap_or_default()
+    out.trim().to_owned()
 }
 
 fn list_has_task_item(items: &[Node]) -> bool {
@@ -964,6 +982,7 @@ fn collect_inline_text(node: &Node, out: &mut String) {
     match node {
         Node::Text(text) => out.push_str(&text.value),
         Node::InlineCode(code) => out.push_str(&code.value),
+        Node::InlineMath(math) => out.push_str(&math.value),
         Node::Code(code) => out.push_str(&code.value),
         Node::Image(image) => out.push_str(&image.alt),
         Node::Break(_) => out.push(' '),

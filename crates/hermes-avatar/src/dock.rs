@@ -43,7 +43,7 @@ pub enum DockEdge {
 impl DockIcon {
     pub fn svg(self, px: u32) -> String {
         format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="{px}" height="{px}">{}</svg>"#,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-128 -128 1280 1280" width="{px}" height="{px}">{}</svg>"#,
             self.draw(px)
         )
     }

@@ -27,19 +27,19 @@ use gpui_kit::*;
 
 pub use avatar::Avatar;
 pub use blocks::{OpenFileHandler, OpenUrlHandler};
-pub use cards::AnswerBatchHandler;
+pub use cards::{AnswerBatchHandler, BatchAnswer};
 pub use composer::{
     Composer, DetachHandler, DraftChangeHandler, InterruptHandler, PasteImageHandler, PathsHandler,
-    SendAttachmentsHandler, SendHandler,
+    SendHandler,
 };
 pub use connect::{ConnectHandler, ConnectView};
 pub use icon::Assets;
-pub use inspector::{DetailsTab, SkillItem, SkillSource, StringHandler};
+pub use inspector::{DetailsTab, SessionInspector, SkillItem, SkillSource, StringHandler};
 pub use model_menu::PickModelHandler;
 pub use motion::WindowPrefs;
 pub use new_bot::CreateBotHandler;
-pub use palette::{FuzzyMatch, PaletteAction, fuzzy_match};
-pub use routine_dialog::{RoutineActionHandler, RoutineRunItem};
+pub use palette::{FuzzyMatch, HistoryHit, HistorySearch, PaletteAction, fuzzy_match};
+pub use routine_dialog::{RoutineActionHandler, RoutineIntent, RoutineRunItem};
 pub use settings::{
     AccentMode, BusySend, SendKey, SettingsTab, ThemeMode, UserPrefs, UserPrefsHandler,
 };
@@ -51,7 +51,7 @@ pub use sidebar::{
 };
 pub use tokens::{Appearance, Palette};
 pub use transcript::{AnswerHandler, ReactHandler, ReplyHandler, Transcript};
-pub use window::{BotWindow, DraftsHandler, PrefsHandler, ToggleSidebar, WindowState};
+pub use window::{BotWindow, DraftsHandler, FilePreview, PrefsHandler, ToggleSidebar, WindowState};
 
 pub struct Shell;
 

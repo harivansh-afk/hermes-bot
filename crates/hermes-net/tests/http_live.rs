@@ -149,6 +149,19 @@ fn live_http_client_exercises_all_endpoints_and_errors() {
                 .starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
         );
 
+        let session = &search.results[0].session_id;
+        let downloaded = client
+            .download(&server.profile, session, &server.media_path)
+            .await
+            .expect("GET /api/fs/download");
+        assert_eq!(downloaded, media.bytes);
+        assert_eq!(
+            client
+                .download(&server.profile, "missing-session", &server.media_path)
+                .await,
+            Err(HttpError::NotFound)
+        );
+
         let missing = client
             .skill_content(&server.profile, "no-such-skill-xyz")
             .await;

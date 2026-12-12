@@ -33,6 +33,7 @@ fn main() {
             hermes_bot::init(cx);
             let recalled = endpoint.clone();
             let setup = Setup {
+                support_dir: PathBuf::from(&cache_dir),
                 cache_dir: PathBuf::from(cache_dir),
                 seed: 7,
                 account: Account {

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import psutil
 import websockets
+from fixture_gateway import ready_gateway
 from tests.fakes.fake_llm_provider import (
     MODEL_ID,
     Error,
@@ -78,6 +79,21 @@ class Rpc:
     params: dict
     recorded: bool = True
 
+    async def run(self, recorder):
+        params = dict(self.params)
+        if self.method in (
+            "complete.slash", "slash.exec", "session.steer", "session.stats", "session.context_breakdown",
+            "session.info", "subagent.list", "subagent.tail", "session.transcript",
+        ):
+            params.update(profile=PROFILE, session_id=recorder.session_id)
+        if self.method in ("subagent.tail", "session.transcript"):
+            params["subagent_id"] = recorder.last_event_by_type["subagent.start"]["payload"]["subagent_id"]
+        if self.method == "session.steer":
+            params["execution_generation"] = recorder.execution_generation
+        recorder.muted = not self.recorded
+        await recorder.call(self.method, params)
+        recorder.muted = False
+
 
 @dataclass(frozen=True)
 class CreateSideChat:
@@ -100,12 +116,47 @@ class AnswerServerRequest:
 
 
 @dataclass(frozen=True)
+class ExportChat:
+    pass
+
+
+@dataclass(frozen=True)
 class MutateSession:
     operation: str
     payload: dict
     request_id: str
     stale_generation: int | None = None
     include_generation: bool = False
+    through_first_answer: bool = False
+
+    async def run(self, recorder):
+        payload = self.payload
+        if self.through_first_answer:
+            answer = next(row for row in recorder.display_messages if row["role"] == "assistant")
+            payload = {"through_message_id": answer["row_id"]}
+        params = {
+            "profile": PROFILE,
+            "session_id": recorder.session_id,
+            "request_id": self.request_id,
+            "expected_revision": recorder.revision,
+            "operation": self.operation,
+            "payload": payload,
+        }
+        if self.stale_generation is not None:
+            params["expected_generation"] = self.stale_generation
+        elif self.include_generation:
+            params["expected_generation"] = recorder.execution_generation
+        reply = await recorder.call("session.mutate", params)
+        res = reply.get("result") or {}
+        if isinstance(res.get("revision"), int):
+            recorder.revision = res["revision"]
+        if isinstance(res.get("execution_generation"), int):
+            recorder.execution_generation = res["execution_generation"]
+        if self.through_first_answer:
+            await recorder.call(
+                "session.transcript",
+                {"profile": PROFILE, "session_id": res["branched_session_id"]},
+            )
 
 
 @dataclass(frozen=True)
@@ -239,6 +290,27 @@ SCENARIOS = {
             Submit("second queued prompt", "sub-2"),
             WaitTurnEnd(turns=2),
             Transcript(),
+        ],
+    ),
+    "slash": Scenario(
+        provider=[],
+        extra_files={"skills/example/SKILL.md": "---\nname: example\ndescription: Give an example.\n---\nGive a short example.\n"},
+        steps=[
+            Rpc("slash.exec", {"command": "/version", "ask_owner": "viewer-1"}),
+            Rpc("slash.exec", {"command": "/plan a trip", "ask_owner": "viewer-2"}),
+            Rpc("slash.exec", {"command": "/example rust", "ask_owner": "viewer-3"}),
+            Rpc("slash.exec", {"command": "/palette", "ask_owner": "viewer-4"}),
+        ],
+    ),
+    "composer": Scenario(
+        provider=[Text("Streaming slowly while the user steers the turn.", chunk_chars=2, delay_per_chunk=0.08)],
+        steps=[
+            Rpc("complete.slash", {"text": "/verbos"}),
+            Rpc("complete.slash", {"text": "/verbose d"}),
+            Rpc("command.resolve", {"profile": PROFILE, "name": "help"}),
+            Submit("stream slowly", "sub-1"),
+            WaitEvent("message.delta"),
+            Rpc("session.steer", {"text": "Include a short example"}),
         ],
     ),
     "interrupt": Scenario(
@@ -407,6 +479,31 @@ SCENARIOS = {
             ),
         ],
         steps=DEFAULT_STEPS,
+    ),
+    "branch_message": Scenario(
+        provider=[Text("First answer."), Text("Later answer.")],
+        create_bot_chat=False,
+        steps=[
+            CreateSideChat(),
+            Submit("first question", "sub-1"),
+            WaitTurnEnd(),
+            Submit("later question", "sub-2"),
+            WaitTurnEnd(2),
+            ResumeCurrent(),
+            MutateSession("branch", {}, "req-branch-at", include_generation=True, through_first_answer=True),
+        ],
+    ),
+    "chat_copy": Scenario(
+        provider=[Text("Hello from the original.")],
+        create_bot_chat=False,
+        steps=[
+            CreateSideChat(),
+            Submit("hello original", "sub-1"),
+            WaitTurnEnd(),
+            ResumeCurrent(),
+            ExportChat(),
+            MutateSession("branch", {}, "req-branch-1", include_generation=True),
+        ],
     ),
     "chats": Scenario(
         provider=[
@@ -626,6 +723,25 @@ SCENARIOS = {
             WaitWatchEvent("cron.changed"),
             CronManage("remove", use_last_job=True),
             CronManage("list"),
+        ],
+    ),
+    "inspector": Scenario(
+        provider=[
+            ToolCall("delegate_task", {"goal": "Check build status", "context": "Fixture check", "background": False}),
+            Text("Subagent verified the build.", chunk_chars=2, delay_per_chunk=0.04),
+            Text("Parent received the subagent summary."),
+        ],
+        steps=[
+            Submit("delegate verification", "sub-1"),
+            WaitEvent("subagent.start"),
+            Rpc("subagent.list", {}),
+            Rpc("subagent.tail", {}),
+            WaitTurnEnd(),
+            Rpc("session.transcript", {"limit": 40, "order": "latest"}),
+            Rpc("session.stats", {}),
+            Rpc("session.context_breakdown", {}),
+            Rpc("session.info", {}),
+            Rpc("profiles.describe", {"name": PROFILE}),
         ],
     ),
     "subagent_todo_react": Scenario(
@@ -936,7 +1052,10 @@ class Recorder:
             self.last_event_by_type[etype] = params
 
     async def read(self):
-        frame = json.loads(await self.socket.recv())
+        return self.receive(await self.socket.recv())
+
+    def receive(self, raw):
+        frame = json.loads(raw)
         self.write("in", frame)
         self.observe(frame)
         return frame
@@ -966,8 +1085,9 @@ class Recorder:
                 self.server_requests.pop()
                 return frame
 
-    async def handshake(self, watermarks=None, session_epochs=None, session_profiles=None):
-        ready = await self.read()
+    async def handshake(self, watermarks=None, session_epochs=None, session_profiles=None, ready=None):
+        if ready is None:
+            ready = await self.read()
         payload = ready.get("params", {}).get("payload", {})
         if payload.get("resumed_handshake") is True:
             params = {
@@ -1044,29 +1164,26 @@ async def run_step(step, recorder, port, restart_fn=None):
         if step.clarify_answers is not None:
             qs = req["params"]["questions"]
             answers = {q["qid"]: ans for q, ans in zip(qs, step.clarify_answers)}
+            for q in qs[:-1]:
+                lock = await recorder.call("clarify.lock", {
+                    "profile": PROFILE,
+                    "request_id": req["id"],
+                    "question_id": q["qid"],
+                    "answer": answers[q["qid"]],
+                })
+                if lock.get("result", {}).get("status") != "ok":
+                    raise RuntimeError(f"clarify.lock: {lock}")
             result = {"answers": answers, "outcome": "submitted"}
         else:
             result = step.result or {}
         await recorder.reply_server_request(req["id"], result)
-    elif isinstance(step, MutateSession):
-        params = {
-            "profile": PROFILE,
-            "session_id": recorder.session_id,
-            "request_id": step.request_id,
-            "expected_revision": recorder.revision,
-            "operation": step.operation,
-            "payload": step.payload,
-        }
-        if step.stale_generation is not None:
-            params["expected_generation"] = step.stale_generation
-        elif step.include_generation:
-            params["expected_generation"] = recorder.execution_generation
-        reply = await recorder.call("session.mutate", params)
-        res = reply.get("result") or {}
-        if isinstance(res.get("revision"), int):
-            recorder.revision = res["revision"]
-        if isinstance(res.get("execution_generation"), int):
-            recorder.execution_generation = res["execution_generation"]
+    elif isinstance(step, ExportChat):
+        await recorder.call(
+            "session.export",
+            {"profile": PROFILE, "session_id": recorder.session_id, "format": "md", "redact": True},
+        )
+    elif isinstance(step, (MutateSession, Rpc)):
+        await step.run(recorder)
     elif isinstance(step, ModelOptions):
         await recorder.call(
             "model.options",
@@ -1157,6 +1274,7 @@ async def run_step(step, recorder, port, restart_fn=None):
             {"profile": PROFILE, "session_id": recorder.session_id, "display_projection": True},
         )
         res = resumed.get("result") or {}
+        recorder.display_messages = res.get("display_messages")
         if isinstance(res.get("revision"), int):
             recorder.revision = res["revision"]
         if isinstance(res.get("execution_generation"), int):
@@ -1184,6 +1302,7 @@ async def run_step(step, recorder, port, restart_fn=None):
         await recorder.call(
             "clarify.respond",
             {
+                "profile": PROFILE,
                 "session_id": recorder.session_id,
                 "execution_generation": gen,
                 "prompt_id": payload["prompt_id"],
@@ -1244,17 +1363,18 @@ async def run_step(step, recorder, port, restart_fn=None):
             "session.transcript",
             {"profile": PROFILE, "session_id": recorder.session_id},
         )
-    elif isinstance(step, Rpc):
-        recorder.muted = not step.recorded
-        await recorder.call(step.method, step.params)
-        recorder.muted = False
 
 
 async def record(port, out, scenario, restart_fn=None):
-    socket = await websockets.connect(f"ws://127.0.0.1:{port}/api/ws?token={TOKEN}", origin=None)
-    recorder = Recorder(socket, out)
+    url = f"ws://127.0.0.1:{port}/api/ws?token={TOKEN}"
+    async with ready_gateway(url, TURN_TIMEOUT_SECONDS) as (socket, ready):
+        recorder = Recorder(socket, out)
+        await recorder.handshake(ready=recorder.receive(ready))
+        return await run_scenario(recorder, port, scenario, restart_fn)
+
+
+async def run_scenario(recorder, port, scenario, restart_fn):
     try:
-        await recorder.handshake()
         await recorder.call("runtime.describe", {})
         await recorder.call("profiles.list", {})
         if scenario.create_bot_chat:
@@ -1327,6 +1447,13 @@ def prepare_hermes_home(home, provider, extra_config, extra_files=None):
     return hermes_home, managed
 
 
+async def wait_for_gateway(port):
+    url = f"ws://127.0.0.1:{port}/api/ws?token={TOKEN}"
+    async with ready_gateway(url, TURN_TIMEOUT_SECONDS) as (_, frame):
+        if json.loads(frame)["params"]["type"] != "gateway.ready":
+            raise RuntimeError("expected gateway.ready before starting the client")
+
+
 def serve_scenario(scenario):
     with tempfile.TemporaryDirectory() as home, FakeLLMServer(scenario.provider) as provider:
         hermes_home, managed = prepare_hermes_home(home, provider, scenario.extra_config, scenario.extra_files)
@@ -1336,6 +1463,8 @@ def serve_scenario(scenario):
             if scenario.seed_on_serve:
                 with open(os.devnull, "w") as sink:
                     asyncio.run(record(port, sink, scenario))
+            else:
+                asyncio.run(wait_for_gateway(port))
             print(
                 json.dumps({"port": port, "token": TOKEN, "model": MODEL_ID}),
                 flush=True,

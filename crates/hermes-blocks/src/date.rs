@@ -1,82 +1,82 @@
-const GAP_SECONDS: i64 = 15 * 60;
-const SECONDS_PER_DAY: i64 = 86_400;
-const SECONDS_PER_HOUR: i64 = 3_600;
-const SECONDS_PER_MINUTE: i64 = 60;
-const HOURS_HALF_DAY: i64 = 12;
-const DAYS_IN_WEEK: i64 = 7;
-const DAYS_PER_ERA: i64 = 146_097;
-const UNIX_EPOCH_SHIFT: i64 = 719_468;
+use jiff::Timestamp;
+use jiff::tz::{Offset, TimeZone};
 
-const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
-struct CivilDate {
-    year: i64,
-    month: usize,
-    day: u32,
+pub fn scheduled_time(value: &str, zone: &TimeZone) -> String {
+    match value.parse::<Timestamp>() {
+        Ok(time) => zone
+            .to_datetime(time)
+            .strftime("%b %-d, %Y · %-I:%M %p")
+            .to_string(),
+        Err(_) => value.to_owned(),
+    }
 }
 
 pub fn separator_before(
-    prev_unix: Option<i64>,
-    this_unix: i64,
-    now_unix: i64,
-    utc_offset: i64,
+    previous: Option<i64>,
+    current: i64,
+    now: i64,
+    offset: i64,
 ) -> Option<String> {
-    let this_local = this_unix + utc_offset;
-    let this_day = this_local.div_euclid(SECONDS_PER_DAY);
-    if let Some(prev) = prev_unix {
-        let prev_day = (prev + utc_offset).div_euclid(SECONDS_PER_DAY);
-        if (this_unix - prev).abs() < GAP_SECONDS && this_day == prev_day {
-            return None;
+    let zone = TimeZone::fixed(Offset::from_seconds(offset.try_into().ok()?).ok()?);
+    separator_in(previous, current, now, &zone)
+}
+
+pub fn separator_in(
+    previous: Option<i64>,
+    current: i64,
+    now: i64,
+    zone: &TimeZone,
+) -> Option<String> {
+    let local = |seconds| {
+        Timestamp::from_second(seconds)
+            .ok()
+            .map(|ts| zone.to_datetime(ts))
+    };
+    let message = local(current)?;
+    if let Some(previous) = previous
+        && current.abs_diff(previous) < 15 * 60
+        && local(previous).is_some_and(|prev| prev.date() == message.date())
+    {
+        return None;
+    }
+    let today = local(now)?.date();
+    let format = if message.date() == today {
+        "%-I:%M %p"
+    } else if message.date().tomorrow().ok() == Some(today) {
+        "Yesterday %-I:%M %p"
+    } else if message.year() == today.year() {
+        "%a, %b %-d %-I:%M %p"
+    } else {
+        "%b %-d, %Y %-I:%M %p"
+    };
+    Some(message.strftime(format).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_timestamp_uses_its_own_offset() {
+        let zone = TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+        let spring = "2026-03-08T07:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_second();
+        let fall = "2026-11-01T06:00Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_second();
+        for (at, expected) in [
+            (spring - 60, "1:59 AM"),
+            (spring, "3:00 AM"),
+            (fall - 60, "1:59 AM"),
+            (fall, "1:00 AM"),
+        ] {
+            assert_eq!(
+                separator_in(None, at, at + 3600, &zone).as_deref(),
+                Some(expected)
+            );
         }
     }
-
-    let now_day = (now_unix + utc_offset).div_euclid(SECONDS_PER_DAY);
-    let time = format_time(this_local);
-    if this_day == now_day {
-        return Some(time);
-    }
-    if this_day == now_day - 1 {
-        return Some(format!("Yesterday {time}"));
-    }
-
-    let this_date = civil_from_days(this_day);
-    let now_date = civil_from_days(now_day);
-    let month = MONTHS[this_date.month - 1];
-    if this_date.year == now_date.year {
-        let weekday = WEEKDAYS[this_day.rem_euclid(DAYS_IN_WEEK) as usize];
-        return Some(format!("{weekday}, {month} {} {time}", this_date.day));
-    }
-    Some(format!(
-        "{month} {}, {} {time}",
-        this_date.day, this_date.year
-    ))
-}
-
-fn format_time(local_unix: i64) -> String {
-    let sec = local_unix.rem_euclid(SECONDS_PER_DAY);
-    let hour24 = sec / SECONDS_PER_HOUR;
-    let minute = (sec % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE;
-    let suffix = if hour24 >= HOURS_HALF_DAY { "PM" } else { "AM" };
-    let hour12 = match hour24 % HOURS_HALF_DAY {
-        0 => HOURS_HALF_DAY,
-        h => h,
-    };
-    format!("{hour12}:{minute:02} {suffix}")
-}
-
-fn civil_from_days(days_since_epoch: i64) -> CivilDate {
-    let z = days_since_epoch + UNIX_EPOCH_SHIFT;
-    let era = z.div_euclid(DAYS_PER_ERA);
-    let doe = z - era * DAYS_PER_ERA;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as usize;
-    let year = if month <= 2 { y + 1 } else { y };
-    CivilDate { year, month, day }
 }

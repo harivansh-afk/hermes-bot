@@ -1,0 +1,171 @@
+[
+  {
+    "method": "POST",
+    "target": "/api/cron/jobs?profile=default",
+    "body": {
+      "name": "Digest",
+      "schedule": "0 9 * * *",
+      "prompt": "Write a digest.\nInclude links."
+    },
+    "result": {
+      "id": "da7b1656c94d",
+      "name": "Digest",
+      "prompt": "Write a digest.\nInclude links.",
+      "skills": [],
+      "skill": null,
+      "model": null,
+      "provider": null,
+      "base_url": null,
+      "script": null,
+      "no_agent": false,
+      "monitor_script": null,
+      "monitor_url": null,
+      "monitor_state": null,
+      "context_from": null,
+      "schedule": {
+        "kind": "cron",
+        "expr": "0 9 * * *",
+        "display": "0 9 * * *"
+      },
+      "schedule_display": "0 9 * * *",
+      "repeat": {
+        "times": null,
+        "completed": 0
+      },
+      "enabled": true,
+      "state": "scheduled",
+      "paused_at": null,
+      "paused_reason": null,
+      "created_at": "2026-12-12T02:50:04.426278+00:00",
+      "next_run_at": "2026-12-12T09:00:00+00:00",
+      "last_run_at": null,
+      "last_status": null,
+      "last_error": null,
+      "last_delivery_error": null,
+      "last_delivery_unverified": null,
+      "last_failure": null,
+      "failure_streak": 0,
+      "deliver": "local",
+      "origin": null,
+      "enabled_toolsets": null,
+      "workdir": null,
+      "profile": "default",
+      "profile_name": "default",
+      "hermes_home": "/tmp/opencode/tmpkyxvwx01/.hermes",
+      "is_default_profile": true,
+      "scheduler_heartbeat_age_s": null
+    }
+  },
+  {
+    "method": "GET",
+    "target": "/api/cron/jobs/da7b1656c94d?profile=default",
+    "body": null,
+    "result": {
+      "id": "da7b1656c94d",
+      "name": "Digest",
+      "prompt": "Write a digest.\nInclude links.",
+      "skills": [],
+      "skill": null,
+      "model": null,
+      "provider": null,
+      "base_url": null,
+      "script": null,
+      "no_agent": false,
+      "monitor_script": null,
+      "monitor_url": null,
+      "monitor_state": null,
+      "context_from": null,
+      "schedule": {
+        "kind": "cron",
+        "expr": "0 9 * * *",
+        "display": "0 9 * * *"
+      },
+      "schedule_display": "0 9 * * *",
+      "repeat": {
+        "times": null,
+        "completed": 0
+      },
+      "enabled": true,
+      "state": "scheduled",
+      "paused_at": null,
+      "paused_reason": null,
+      "created_at": "2026-12-12T02:50:04.426278+00:00",
+      "next_run_at": "2026-12-12T09:00:00+00:00",
+      "last_run_at": null,
+      "last_status": null,
+      "last_error": null,
+      "last_delivery_error": null,
+      "last_delivery_unverified": null,
+      "last_failure": null,
+      "failure_streak": 0,
+      "deliver": "local",
+      "origin": null,
+      "enabled_toolsets": null,
+      "workdir": null,
+      "profile": "default",
+      "profile_name": "default",
+      "hermes_home": "/tmp/opencode/tmpkyxvwx01/.hermes",
+      "is_default_profile": true,
+      "scheduler_heartbeat_age_s": null
+    }
+  },
+  {
+    "method": "PUT",
+    "target": "/api/cron/jobs/da7b1656c94d?profile=default",
+    "body": {
+      "updates": {
+        "name": "Evening digest",
+        "schedule": "0 17 * * *",
+        "prompt": "Summarize today."
+      }
+    },
+    "result": {
+      "id": "da7b1656c94d",
+      "name": "Evening digest",
+      "prompt": "Summarize today.",
+      "skills": [],
+      "skill": null,
+      "model": null,
+      "provider": null,
+      "base_url": null,
+      "script": null,
+      "no_agent": false,
+      "monitor_script": null,
+      "monitor_url": null,
+      "monitor_state": null,
+      "context_from": null,
+      "schedule": {
+        "kind": "cron",
+        "expr": "0 17 * * *",
+        "display": "0 17 * * *"
+      },
+      "schedule_display": "0 17 * * *",
+      "repeat": {
+        "times": null,
+        "completed": 0
+      },
+      "enabled": true,
+      "state": "scheduled",
+      "paused_at": null,
+      "paused_reason": null,
+      "created_at": "2026-12-12T02:50:04.426278+00:00",
+      "next_run_at": "2026-12-12T17:00:00+00:00",
+      "last_run_at": null,
+      "last_status": null,
+      "last_error": null,
+      "last_delivery_error": null,
+      "last_delivery_unverified": null,
+      "last_failure": null,
+      "failure_streak": 0,
+      "deliver": "local",
+      "origin": null,
+      "enabled_toolsets": null,
+      "workdir": null,
+      "profile": "default",
+      "profile_name": "default",
+      "hermes_home": "/tmp/opencode/tmpkyxvwx01/.hermes",
+      "is_default_profile": true,
+      "scheduler_heartbeat_age_s": null
+    }
+  }
+]

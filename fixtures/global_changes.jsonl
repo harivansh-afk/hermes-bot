@@ -1,0 +1,2 @@
+{"dir": "in", "frame": {"jsonrpc": "2.0", "method": "event", "params": {"type": "skills.changed", "session_id": "", "payload": {}}}}
+{"dir": "in", "frame": {"jsonrpc": "2.0", "method": "event", "params": {"type": "session.reclaimed", "session_id": "", "payload": {"session_id": "45da75a1", "stored_session_id": "20261212_032540_cb7a36", "reason": "idle_timeout"}}}}

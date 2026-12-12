@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -20,11 +20,12 @@ use hermes_blocks::{
     separator_before, split,
 };
 use hermes_core::{
-    Activity, ActivityLine, Reaction, ReactionTarget, Row, RowBody, RowId, Step, THINKING_PHRASE,
-    close_open_markdown, plain_text, working_phrase,
+    Activity, ActivityLine, History, Reaction, ReactionTarget, Row, RowBody, RowId, Step,
+    THINKING_PHRASE, close_open_markdown, plain_text, working_phrase,
 };
 
 use crate::avatar::Avatar;
+use crate::blocks::find::{Marks, Selection};
 use crate::blocks::{
     self, BlockRenderContext, CodeKey, MermaidCache, MermaidEntry, OpenFileHandler, OpenUrlHandler,
 };
@@ -35,15 +36,17 @@ use crate::surface::PopoverSurface as _;
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, BotAccent, Palette};
 
-pub type AnswerHandler = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
+pub type AnswerHandler = Rc<dyn Fn(&str, &str, &mut Window, &mut App) -> bool>;
 pub type ReactHandler = Rc<dyn Fn(ReactionTarget, Option<String>, &mut Window, &mut App)>;
 pub type ReplyHandler = Rc<dyn Fn(RowId, String, &mut Window, &mut App)>;
+pub(crate) type BranchHandler = Rc<dyn Fn(RowId, u64, &mut Window, &mut App)>;
 
 const QUICK_REACTIONS: [&str; 6] = ["👍", "👎", "❤️", "😂", "🎉", "👀"];
 const COPY_FLASH_DURATION: Duration = Duration::from_millis(2000);
 
 #[derive(Clone, PartialEq, Eq)]
 enum ItemKey {
+    History,
     Date(String),
     Unread,
     Message(RowId),
@@ -53,6 +56,7 @@ enum ItemKey {
 }
 
 enum DisplayItem {
+    History,
     DateSeparator(String),
     UnreadDivider,
     Message {
@@ -76,7 +80,6 @@ struct MessageChrome<'a> {
     row_id: RowId,
     index: usize,
     align_end: bool,
-    markdown: &'a str,
     reactions: &'a [Reaction],
     bubble: AnyElement,
     above: Option<AnyElement>,
@@ -92,10 +95,16 @@ struct SystemPill<'a> {
     palette: Palette,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum MessageMenu {
+    Actions,
+    Reactions,
+}
+
 struct ContextMenu {
     row_id: RowId,
     position: Point<Pixels>,
-    markdown: String,
+    kind: MessageMenu,
 }
 
 #[derive(Clone, Copy)]
@@ -113,10 +122,19 @@ struct BubbleTheme {
     appearance: Appearance,
 }
 
+pub(crate) struct ScrollAnchor {
+    key: ItemKey,
+    before: usize,
+    offset: ListOffset,
+}
+
 pub struct Transcript {
-    rows: Vec<Row>,
+    pub(crate) history: History,
+    pub(crate) load_older: Option<Rc<dyn Fn()>>,
+    rows: Rc<Vec<Row>>,
     items: Vec<DisplayItem>,
     item_keys: Vec<ItemKey>,
+    found: Option<Selection>,
     appearance: Appearance,
     bot_color: Color,
     bot_identity: Identity,
@@ -125,14 +143,18 @@ pub struct Transcript {
     bottom_inset: f32,
     now_unix: i64,
     utc_offset: i64,
+    pub(crate) zone: Option<hermes_blocks::TimeZone>,
     list_state: ListState,
     seen_rows: HashSet<RowId>,
     entering_rows: HashMap<RowId, TransitionState<f32>>,
     pending_enter: HashSet<RowId>,
     chat: usize,
     on_answer: Option<AnswerHandler>,
+    pub(crate) on_batch: Option<crate::cards::AnswerBatchHandler>,
     on_react: Option<ReactHandler>,
     on_reply: Option<ReplyHandler>,
+    branch_points: BTreeMap<RowId, u64>,
+    on_branch: Option<BranchHandler>,
     on_open_url: Option<OpenUrlHandler>,
     on_open_file: Option<OpenFileHandler>,
     activity: Activity,
@@ -148,14 +170,20 @@ pub struct Transcript {
     expanded_code: HashSet<CodeKey>,
     copied_code: Option<CodeKey>,
     hovered_row: Option<RowId>,
-    react_picker_row: Option<RowId>,
     context_menu: Option<ContextMenu>,
     mermaid_cache: MermaidCache,
     mermaid_modal: Option<(u64, String)>,
-    pane_origin: Rc<RefCell<Point<Pixels>>>,
 }
 
 impl Transcript {
+    pub(crate) fn dismiss_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        let dismissed = self.mermaid_modal.take().is_some() || self.context_menu.take().is_some();
+        if dismissed {
+            cx.notify();
+        }
+        dismissed
+    }
+
     pub fn new(
         rows: &[Row],
         appearance: Appearance,
@@ -176,9 +204,12 @@ impl Transcript {
         let mut rig = AvatarRig::new(bot_identity);
         rig.set_state(AvatarState::Thinking);
         let mut this = Self {
-            rows: filtered,
+            history: History::Complete,
+            load_older: None,
+            rows: Rc::new(filtered),
             items: Vec::new(),
             item_keys: Vec::new(),
+            found: None,
             appearance,
             bot_color,
             bot_identity,
@@ -187,14 +218,18 @@ impl Transcript {
             bottom_inset: tokens::COMPOSER_COLLAPSED_HEIGHT + tokens::COMPOSER_BOTTOM_INSET,
             now_unix: 0,
             utc_offset: 0,
+            zone: None,
             list_state,
             seen_rows,
             entering_rows: HashMap::new(),
             pending_enter: HashSet::new(),
             chat: 0,
             on_answer: None,
+            on_batch: None,
             on_react: None,
             on_reply: None,
+            branch_points: BTreeMap::new(),
+            on_branch: None,
             on_open_url: None,
             on_open_file: None,
             activity: Activity::Idle,
@@ -210,11 +245,9 @@ impl Transcript {
             expanded_code: HashSet::new(),
             copied_code: None,
             hovered_row: None,
-            react_picker_row: None,
             context_menu: None,
             mermaid_cache: MermaidCache::default(),
             mermaid_modal: None,
-            pane_origin: Rc::new(RefCell::new(Point::default())),
         };
         (this.items, this.item_keys) = this.build_items();
         this.list_state.reset(this.items.len());
@@ -222,8 +255,14 @@ impl Transcript {
         this
     }
 
-    pub fn show(&mut self, rows: &[Row], cx: &mut Context<Self>) {
-        self.rows = filter_step_rows(rows);
+    pub(crate) fn rows(&self) -> &Rc<Vec<Row>> {
+        &self.rows
+    }
+
+    pub(crate) fn show(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) {
+        self.branch_points.clear();
+        self.on_branch = None;
+        self.rows = Rc::new(rows);
         self.seen_rows = self.rows.iter().map(|row| row.id).collect();
         self.entering_rows.clear();
         self.pending_enter.clear();
@@ -233,7 +272,6 @@ impl Transcript {
         self.expanded_code.clear();
         self.copied_code = None;
         self.hovered_row = None;
-        self.react_picker_row = None;
         self.context_menu = None;
         self.mermaid_modal = None;
         self.chat += 1;
@@ -243,50 +281,59 @@ impl Transcript {
         cx.notify();
     }
 
-    pub fn set_rows(&mut self, rows: &[Row], cx: &mut Context<Self>) {
-        let filtered = filter_step_rows(rows);
+    pub(crate) fn set_rows(&mut self, filtered: Vec<Row>, cx: &mut Context<Self>) {
         let old_len = self.rows.len();
-        let sent = filtered.len() > old_len
+        let prepended = self
+            .rows
+            .first()
+            .and_then(|first| filtered.iter().position(|row| row.id == first.id))
+            .unwrap_or_default();
+        let anchor = if prepended > 0 { self.anchor() } else { None };
+        let sent = filtered.len() > old_len + prepended
             && matches!(
                 filtered.last().map(|row| &row.body),
                 Some(RowBody::User { .. })
             );
-        let history = old_len == 0 && filtered.len() > 1;
-        let replaces_working = self.activity_visible();
-        let shown_submissions: HashSet<&str> = self
+        let history = prepended > 0 || (old_len == 0 && filtered.len() > 1);
+        self.track_entering_rows(&filtered, history);
+        let same_first = self
             .rows
-            .iter()
-            .filter_map(|row| match &row.body {
-                RowBody::User { submission_id, .. } if !submission_id.is_empty() => {
-                    Some(submission_id.as_str())
-                }
-                _ => None,
-            })
-            .collect();
-        for row in &filtered {
+            .first()
+            .zip(filtered.first())
+            .is_some_and(|(old, new)| old.id == new.id);
+        self.rows = Rc::new(filtered);
+        if let Some(menu) = &self.context_menu
+            && self.message_text(menu.row_id).is_none()
+        {
+            self.context_menu = None;
+        }
+        self.sync_items();
+        if let Some(anchor) = anchor {
+            self.restore_anchor(anchor);
+        } else if !same_first || sent {
+            self.list_state.set_follow_mode(FollowMode::Tail);
+        }
+        cx.notify();
+    }
+
+    fn track_entering_rows(&mut self, filtered: &[Row], history: bool) {
+        let replaces_working = self.activity_visible();
+        for row in filtered {
+            if !self.seen_rows.insert(row.id) || history {
+                continue;
+            }
             let in_place = match &row.body {
                 RowBody::User { submission_id, .. } => {
-                    shown_submissions.contains(submission_id.as_str())
+                    !submission_id.is_empty() && self.rows.iter().rev().any(|old|
+                        matches!(&old.body, RowBody::User { submission_id: id, .. } if id == submission_id))
                 }
                 RowBody::Assistant { .. } => replaces_working,
                 _ => false,
             };
-            if self.seen_rows.insert(row.id) && !history && !in_place {
+            if !in_place {
                 self.pending_enter.insert(row.id);
             }
         }
-        let common_rows = self
-            .rows
-            .iter()
-            .zip(&filtered)
-            .take_while(|(old, new)| old.id == new.id)
-            .count();
-        self.rows = filtered;
-        self.sync_items();
-        if common_rows == 0 || sent {
-            self.list_state.set_follow_mode(FollowMode::Tail);
-        }
-        cx.notify();
     }
 
     pub fn set_activity(&mut self, activity: &Activity, cx: &mut Context<Self>) {
@@ -318,6 +365,12 @@ impl Transcript {
         if self.steps_open {
             self.remeasure_activity_item();
         }
+        cx.notify();
+    }
+
+    pub fn set_time_zone(&mut self, zone: hermes_blocks::TimeZone, cx: &mut Context<Self>) {
+        self.zone = Some(zone);
+        self.sync_items();
         cx.notify();
     }
 
@@ -411,6 +464,31 @@ impl Transcript {
         self.on_reply = Some(handler);
     }
 
+    pub(crate) fn set_branch_points(
+        &mut self,
+        points: Option<&BTreeMap<RowId, u64>>,
+        cx: &mut Context<Self>,
+        bind: impl FnOnce() -> Option<BranchHandler>,
+    ) {
+        if let Some(menu) = &self.context_menu
+            && self.branch_points.get(&menu.row_id) != points.and_then(|ids| ids.get(&menu.row_id))
+        {
+            self.context_menu = None;
+            cx.notify();
+        }
+        match points {
+            Some(ids) if ids != &self.branch_points => {
+                self.branch_points.clone_from(ids);
+                self.on_branch = bind();
+            }
+            None => {
+                self.branch_points.clear();
+                self.on_branch = None;
+            }
+            _ => {}
+        }
+    }
+
     pub fn set_on_open_url(&mut self, handler: OpenUrlHandler) {
         self.on_open_url = Some(handler);
     }
@@ -423,8 +501,73 @@ impl Transcript {
         &self.list_state
     }
 
+    pub(crate) fn reveal_match(&mut self, selection: Option<Selection>, cx: &mut Context<Self>) {
+        if self.found.as_ref().map(|hit| &hit.query) != selection.as_ref().map(|hit| &hit.query) {
+            self.list_state.remeasure();
+        }
+        self.found = selection;
+        if let Some(hit) = &self.found
+            && let Some(item_ix) = self
+                .item_keys
+                .iter()
+                .position(|key| *key == ItemKey::Message(hit.row))
+        {
+            self.list_state.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: -px(tokens::HEADER_BLOCK_PAD + tokens::HEADER_PILL_HEIGHT),
+            });
+        }
+        cx.notify();
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
-        self.rows.is_empty() && !self.activity_visible()
+        self.rows.is_empty() && !self.activity_visible() && self.history == History::Complete
+    }
+
+    pub(crate) fn anchor(&self) -> Option<ScrollAnchor> {
+        if self.list_state.is_following_tail() {
+            return None;
+        }
+        let offset = self.list_state.logical_scroll_top();
+        let (index, key) = self
+            .item_keys
+            .iter()
+            .enumerate()
+            .skip(offset.item_ix)
+            .find(|(_, key)| {
+                !matches!(key, ItemKey::History | ItemKey::Date(_) | ItemKey::Unread)
+            })?;
+        Some(ScrollAnchor {
+            key: key.clone(),
+            before: index - offset.item_ix,
+            offset,
+        })
+    }
+
+    pub(crate) fn restore_anchor(&self, mut anchor: ScrollAnchor) {
+        if let Some(index) = self.item_keys.iter().position(|key| *key == anchor.key) {
+            anchor.offset.item_ix = index.saturating_sub(anchor.before);
+        }
+        self.list_state.scroll_to(anchor.offset);
+    }
+
+    pub(crate) fn set_history(
+        &mut self,
+        state: History,
+        load: Option<Rc<dyn Fn()>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.load_older = load;
+        if self.history == state {
+            return;
+        }
+        let anchor = self.anchor();
+        self.history = state;
+        self.sync_items();
+        if let Some(anchor) = anchor {
+            self.restore_anchor(anchor);
+        }
+        cx.notify();
     }
 
     fn reset_activity_rig(&mut self) {
@@ -435,13 +578,17 @@ impl Transcript {
     }
 
     fn build_items(&self) -> (Vec<DisplayItem>, Vec<ItemKey>) {
-        let items = build_display_items(
+        let mut items = build_display_items(
             &self.rows,
             self.now_unix,
             self.utc_offset,
+            self.zone.as_ref(),
             self.unread_first,
             self.activity_visible(),
         );
+        if self.history != History::Complete {
+            items.insert(0, DisplayItem::History);
+        }
         let keys = items
             .iter()
             .map(|item| item_key(&self.rows, item))
@@ -499,16 +646,6 @@ impl Transcript {
         cx.notify();
     }
 
-    fn last_row_streaming(&self) -> bool {
-        matches!(
-            self.rows.last().map(|row| &row.body),
-            Some(RowBody::Assistant {
-                streaming: true,
-                ..
-            })
-        )
-    }
-
     fn effective_activity_label(&self) -> Option<String> {
         if let Some(line) = &self.activity_line {
             return Some(non_empty_or_thinking(&line.label));
@@ -517,7 +654,15 @@ impl Transcript {
     }
 
     fn activity_visible(&self) -> bool {
-        self.effective_activity_label().is_some() && !self.last_row_streaming()
+        !matches!(
+            self.rows.last().map(|row| &row.body),
+            Some(
+                RowBody::Assistant {
+                    streaming: true,
+                    ..
+                } | RowBody::Ask { settled: false, .. }
+            )
+        ) && self.effective_activity_label().is_some()
     }
 
     fn toggle_steps(&mut self, cx: &mut Context<Self>) {
@@ -617,7 +762,6 @@ impl Transcript {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.react_picker_row = None;
         self.context_menu = None;
         if let Some(handler) = self.on_react.clone() {
             handler(ReactionTarget::Row(row_id), emoji, window, cx);
@@ -625,17 +769,20 @@ impl Transcript {
         cx.notify();
     }
 
-    fn emit_reply(
-        &mut self,
-        row_id: RowId,
-        markdown: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn message_text(&self, row_id: RowId) -> Option<&str> {
+        match &self.rows.iter().rev().find(|row| row.id == row_id)?.body {
+            RowBody::Assistant { text, .. } => Some(text.trim_matches(['\r', '\n'])),
+            RowBody::User { text, .. } => Some(text),
+            _ => None,
+        }
+    }
+
+    fn emit_reply(&mut self, row_id: RowId, window: &mut Window, cx: &mut Context<Self>) {
         self.context_menu = None;
-        let quote = plain_text(markdown);
-        if let Some(handler) = self.on_reply.clone() {
-            handler(row_id, quote, window, cx);
+        if let Some(handler) = &self.on_reply
+            && let Some(markdown) = self.message_text(row_id)
+        {
+            handler(row_id, plain_text(markdown), window, cx);
         }
         cx.notify();
     }
@@ -652,6 +799,7 @@ impl Transcript {
         let max_w = self.bubble_max_width();
 
         let (body, gap, rise) = match self.items.get(index) {
+            Some(DisplayItem::History) => (self.history_button(palette), 0.0, 0.0),
             Some(DisplayItem::DateSeparator(label)) => {
                 (render_date_separator(label, palette), 0.0, 0.0)
             }
@@ -766,6 +914,7 @@ impl Transcript {
         let mermaid_entity = cx.entity();
         BlockRenderContext {
             row_id,
+            find: Marks::new(self.found.as_ref(), row_id),
             appearance: self.appearance,
             bot_color: self.bot_color,
             card_max_w: tokens::TABLE_CARD_MAX_WIDTH.min(
@@ -811,12 +960,39 @@ impl Transcript {
         blocks::render_blocks(blocks_list, &self.mermaid_cache, &ctx)
     }
 
-    fn turn_elapsed(&self) -> Option<String> {
-        let started = self.rows.iter().rev().find_map(|row| match row.body {
-            RowBody::User { .. } => row.at_unix,
-            _ => None,
-        })?;
-        Some(format_elapsed((self.now_unix - started).max(0)))
+    fn history_button(&self, palette: Palette) -> AnyElement {
+        let label = match self.history {
+            History::Loading => "Loading messages…",
+            History::Failed => "Couldn’t load messages · Retry",
+            History::Older => "Load older messages",
+            History::Complete => unreachable!(),
+        };
+        let loading = self.history == History::Loading;
+        div()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("load-older")
+                    .test_support()
+                    .role(if loading { Role::Status } else { Role::Button })
+                    .aria_label(label)
+                    .text_size(px(tokens::FONT_SIZE_SM))
+                    .text_color(rgb(palette.text_primary))
+                    .p(px(8.0))
+                    .rounded(px(tokens::RADIUS_SM))
+                    .child(label)
+                    .when_some(
+                        self.load_older.clone().filter(|_| !loading),
+                        |button, load| {
+                            button
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgba(palette.bg_hover)))
+                                .on_click(move |_, _, _| load())
+                        },
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_activity_item(
@@ -846,17 +1022,6 @@ impl Transcript {
                     rgb(palette.bg_pane),
                 )),
             );
-        let elapsed = self.turn_elapsed().map(|elapsed| {
-            let text = format!("\u{a0}·\u{a0}{elapsed}");
-            div()
-                .id("transcript-working-elapsed")
-                .test_support()
-                .role(Role::Label)
-                .aria_label(text.clone())
-                .flex_shrink_0()
-                .text_color(rgba(palette.text_tertiary))
-                .child(text)
-        });
         let step_list_el = (self.steps_open && !self.steps.is_empty()).then(|| {
             let entity = cx.entity();
             let on_toggle = Rc::new(move |step_idx: usize, _: &mut Window, cx: &mut App| {
@@ -898,14 +1063,7 @@ impl Transcript {
                             .flex_shrink_0()
                             .child(avatar_view),
                     )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .flex_row()
-                            .child(status)
-                            .children(elapsed),
-                    ),
+                    .child(status),
             )
             .children(step_list_el)
             .into_any_element()
@@ -1079,27 +1237,37 @@ impl Transcript {
             RowBody::Assistant {
                 text, streaming, ..
             } => self.render_assistant_body(&row, text, *streaming, args, cx),
-            RowBody::Failed { text } => render_failed_row(text, max_w, palette).into_any_element(),
+            RowBody::Failed { text } => render_failed_row(
+                text,
+                max_w,
+                palette,
+                Marks::new(self.found.as_ref(), row.id),
+            )
+            .into_any_element(),
             RowBody::Routine { .. } | RowBody::Relay { .. } => div().into_any_element(),
             RowBody::Ask {
                 prompt_id,
+                attempt,
                 question,
                 settled,
                 answer,
                 ..
-            } => crate::cards::render_ask_row(crate::cards::AskRowProps {
-                row_id: row.id,
-                prompt_id,
-                question,
-                settled: *settled,
-                answer: answer.as_deref(),
-                max_w,
-                appearance: self.appearance,
-                on_answer: self.on_answer.clone(),
-                transcript_id: cx.entity_id(),
-            }),
+            } => div()
+                .id(SharedString::from(format!("answer-{:?}-{attempt}", row.id)))
+                .child(crate::cards::render_ask_row(crate::cards::AskRowProps {
+                    row_id: row.id,
+                    prompt_id,
+                    question,
+                    settled: *settled,
+                    answer: answer.as_deref(),
+                    max_w: tokens::chat_column_width(self.pane_width),
+                    appearance: self.appearance,
+                    on_answer: self.on_answer.clone(),
+                    on_batch: self.on_batch.clone(),
+                }))
+                .into_any_element(),
             RowBody::Subagent { id, title, status } => crate::cards::render_subagent_row(
-                row.id,
+                (row.id, Marks::new(self.found.as_ref(), row.id)),
                 id,
                 title,
                 *status,
@@ -1131,9 +1299,12 @@ impl Transcript {
                     row_id: row.id,
                     index: args.index,
                     align_end: true,
-                    markdown: text,
                     reactions: &row.reactions,
-                    bubble: render_emoji_bubble("transcript-user", text),
+                    bubble: render_emoji_bubble(
+                        "transcript-user",
+                        text,
+                        Marks::new(self.found.as_ref(), row.id),
+                    ),
                     above: None,
                     palette: args.palette,
                 },
@@ -1158,14 +1329,20 @@ impl Transcript {
                 .children(inner)
                 .into_any_element()
         } else {
-            render_user_bubble(text, args.corners, args.max_w, args.palette, args.accent)
+            render_user_bubble(
+                text,
+                args.corners,
+                args.max_w,
+                args.palette,
+                args.accent,
+                Marks::new(self.found.as_ref(), row.id),
+            )
         };
         self.wrap_message_chrome(
             MessageChrome {
                 row_id: row.id,
                 index: args.index,
                 align_end: true,
-                markdown: text,
                 reactions: &row.reactions,
                 bubble,
                 above: att_el,
@@ -1189,9 +1366,12 @@ impl Transcript {
                     row_id: row.id,
                     index: args.index,
                     align_end: false,
-                    markdown: text,
                     reactions: &row.reactions,
-                    bubble: render_emoji_bubble("transcript-assistant", text),
+                    bubble: render_emoji_bubble(
+                        "transcript-assistant",
+                        text,
+                        Marks::new(self.found.as_ref(), row.id),
+                    ),
                     above: None,
                     palette: args.palette,
                 },
@@ -1244,7 +1424,6 @@ impl Transcript {
                 row_id: row.id,
                 index: args.index,
                 align_end: false,
-                markdown: text,
                 reactions: &row.reactions,
                 bubble,
                 above: None,
@@ -1258,14 +1437,10 @@ impl Transcript {
         let row_id = chrome.row_id;
         let align_end = chrome.align_end;
         let palette = chrome.palette;
-        let show_tray = self.hovered_row == Some(row_id) || self.react_picker_row == Some(row_id);
-        let picker_open = self.react_picker_row == Some(row_id);
-        let tray = show_tray
-            .then(|| self.render_hover_tray(row_id, chrome.markdown, align_end, palette, cx));
-        let picker = picker_open.then(|| self.render_react_picker(row_id, align_end, palette, cx));
+        let tray = (self.hovered_row == Some(row_id))
+            .then(|| self.render_hover_tray(row_id, align_end, palette, cx));
         let reaction_chips = (!chrome.reactions.is_empty())
             .then(|| self.render_reactions(row_id, chrome.reactions, align_end, palette, cx));
-        let md_for_ctx = chrome.markdown.to_owned();
 
         let main_line = if align_end {
             div()
@@ -1312,14 +1487,13 @@ impl Transcript {
                     this.context_menu = Some(ContextMenu {
                         row_id,
                         position: event.position,
-                        markdown: md_for_ctx.clone(),
+                        kind: MessageMenu::Actions,
                     });
                     cx.notify();
                 }),
             )
             .children(chrome.above)
             .child(main_line)
-            .children(picker)
             .children(reaction_chips)
             .into_any_element()
     }
@@ -1327,13 +1501,10 @@ impl Transcript {
     fn render_hover_tray(
         &self,
         row_id: RowId,
-        markdown: &str,
         align_end: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let reply_md = markdown.to_owned();
-        let menu_md = markdown.to_owned();
         let glyph = |kind: Icon| {
             icon(
                 kind,
@@ -1349,7 +1520,7 @@ impl Transcript {
             glyph(Icon::Reply),
             palette,
             cx.listener(move |this, _, window, cx| {
-                this.emit_reply(row_id, &reply_md, window, cx);
+                this.emit_reply(row_id, window, cx);
             }),
         );
         let more = tray_button(
@@ -1361,7 +1532,7 @@ impl Transcript {
                 this.context_menu = Some(ContextMenu {
                     row_id,
                     position: event.position(),
-                    markdown: menu_md.clone(),
+                    kind: MessageMenu::Actions,
                 });
                 cx.notify();
             }),
@@ -1374,12 +1545,12 @@ impl Transcript {
                 "Add reaction",
                 glyph(Icon::Smile),
                 palette,
-                cx.listener(move |this, _, _, cx| {
-                    this.react_picker_row = if this.react_picker_row == Some(row_id) {
-                        None
-                    } else {
-                        Some(row_id)
-                    };
+                cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    this.context_menu = Some(ContextMenu {
+                        row_id,
+                        position: event.position(),
+                        kind: MessageMenu::Reactions,
+                    });
                     cx.notify();
                 }),
             );
@@ -1401,7 +1572,6 @@ impl Transcript {
     fn render_react_picker(
         &self,
         row_id: RowId,
-        align_end: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1438,7 +1608,6 @@ impl Transcript {
             .flex()
             .flex_row()
             .items_center()
-            .when(align_end, |d| d.justify_end())
             .gap(px(2.0))
             .children(buttons)
             .popover_enter("reactions-enter")
@@ -1509,20 +1678,28 @@ impl Transcript {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let origin = *self.pane_origin.borrow();
-        let rel_x = (f32::from(menu.position.x - origin.x)).clamp(
-            8.0,
-            (self.pane_width - tokens::CTX_MENU_WIDTH - 8.0).max(8.0),
-        );
-        let rel_y = f32::from(menu.position.y - origin.y).max(8.0);
+        let viewport = self.list_state.viewport_bounds();
+        let margin = px(8.);
+        let width = px(tokens::CTX_MENU_WIDTH).min(viewport.size.width - margin * 2.);
+        let left = (menu.position.x - viewport.left())
+            .clamp(margin, (viewport.size.width - width - margin).max(margin));
         let row_id = menu.row_id;
-        let plain = plain_text(&menu.markdown);
-        let reply_md = menu.markdown.clone();
-
+        let (height, content) = match menu.kind {
+            MessageMenu::Reactions => (px(38.), self.render_react_picker(row_id, palette, cx)),
+            MessageMenu::Actions => self.message_actions(row_id, palette, cx),
+        };
+        let bottom = viewport.size.height - px(self.bottom_inset) - margin;
+        let pointer = menu.position.y - viewport.top();
+        let top = if pointer + height <= bottom {
+            pointer
+        } else {
+            pointer - height
+        };
         div()
             .id("message-context-backdrop")
             .absolute()
             .inset_0()
+            .occlude()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -1532,45 +1709,84 @@ impl Transcript {
             )
             .child(
                 div()
-                    .id("message-context-menu")
-                    .test_support()
-                    .role(Role::Menu)
-                    .aria_label("Message actions")
-                    .occlude()
                     .absolute()
-                    .left(px(rel_x))
-                    .top(px(rel_y))
-                    .w(px(tokens::CTX_MENU_WIDTH))
-                    .rounded(px(tokens::RADIUS_OVERLAY))
-                    .popover_surface(palette)
-                    .p(px(tokens::MENU_PAD))
-                    .flex()
-                    .flex_col()
-                    .gap(px(tokens::HOVER_TRAY_BTN_GAP))
+                    .left(left)
+                    .top(top.clamp(margin, (bottom - height).max(margin)))
+                    .w(width)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(context_menu_row(
-                        "ctx-reply",
-                        "Reply",
-                        Icon::Reply,
+                    .child(content),
+            )
+            .into_any_element()
+    }
+
+    fn message_actions(
+        &self,
+        row_id: RowId,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> (Pixels, AnyElement) {
+        let branch = self
+            .branch_points
+            .get(&row_id)
+            .copied()
+            .zip(self.on_branch.clone());
+        let count = if branch.is_some() { 3.0 } else { 2.0 };
+        let height = tokens::MENU_PAD * 2.0
+            + count * tokens::MENU_ROW_HEIGHT
+            + (count - 1.0) * tokens::HOVER_TRAY_BTN_GAP;
+        (
+            px(height + 2.),
+            div()
+                .id("message-context-menu")
+                .test_support()
+                .role(Role::Menu)
+                .aria_label("Message actions")
+                .occlude()
+                .w_full()
+                .rounded(px(tokens::RADIUS_OVERLAY))
+                .popover_surface(palette)
+                .p(px(tokens::MENU_PAD))
+                .flex()
+                .flex_col()
+                .gap(px(tokens::HOVER_TRAY_BTN_GAP))
+                .child(context_menu_row(
+                    "ctx-reply",
+                    "Reply",
+                    Icon::Reply,
+                    palette,
+                    cx.listener(move |this, _, window, cx| {
+                        this.emit_reply(row_id, window, cx);
+                    }),
+                ))
+                .child(context_menu_row(
+                    "ctx-copy",
+                    "Copy",
+                    Icon::Copy,
+                    palette,
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(text) = this.message_text(row_id) {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+                        }
+                        this.context_menu = None;
+                        cx.notify();
+                    }),
+                ))
+                .when_some(branch, |menu, (server_id, handler)| {
+                    menu.child(context_menu_row(
+                        "ctx-branch",
+                        "Branch from here",
+                        Icon::Chat,
                         palette,
                         cx.listener(move |this, _, window, cx| {
-                            this.emit_reply(row_id, &reply_md, window, cx);
-                        }),
-                    ))
-                    .child(context_menu_row(
-                        "ctx-copy",
-                        "Copy",
-                        Icon::Copy,
-                        palette,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(plain.clone()));
                             this.context_menu = None;
+                            handler(row_id, server_id, window, cx);
                             cx.notify();
                         }),
                     ))
-                    .popover_enter("message-menu-enter"),
-            )
-            .into_any_element()
+                })
+                .popover_enter("message-menu-enter")
+                .into_any_element(),
+        )
     }
 }
 
@@ -1667,19 +1883,6 @@ impl Render for Transcript {
             )
         });
 
-        let origin_tracker = self.pane_origin.clone();
-        let origin_probe = canvas(
-            move |bounds, _, _| {
-                *origin_tracker.borrow_mut() = bounds.origin;
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .w(px(1.0))
-        .h(px(1.0));
-
         div()
             .id("transcript")
             .test_support()
@@ -1687,7 +1890,6 @@ impl Render for Transcript {
             .flex_1()
             .min_h_0()
             .w_full()
-            .child(origin_probe)
             .child(
                 div()
                     .id(("transcript-chat", self.chat))
@@ -1701,7 +1903,7 @@ impl Render for Transcript {
     }
 }
 
-fn render_emoji_bubble(id: &'static str, text: &str) -> AnyElement {
+fn render_emoji_bubble(id: &'static str, text: &str, marks: Marks) -> AnyElement {
     div()
         .id(id)
         .test_support()
@@ -1709,7 +1911,7 @@ fn render_emoji_bubble(id: &'static str, text: &str) -> AnyElement {
         .aria_label(text.trim().to_owned())
         .text_size(px(tokens::FONT_SIZE_EMOJI))
         .line_height(px(tokens::LINE_HEIGHT_EMOJI))
-        .child(text.trim().to_owned())
+        .child(marks.text(text.trim()))
         .into_any_element()
 }
 
@@ -1719,6 +1921,7 @@ fn render_user_bubble(
     max_w: f32,
     palette: Palette,
     accent: BotAccent,
+    marks: Marks,
 ) -> AnyElement {
     div()
         .id("transcript-user")
@@ -1738,7 +1941,7 @@ fn render_user_bubble(
         .text_size(px(tokens::FONT_SIZE_LG))
         .line_height(px(tokens::LINE_HEIGHT_LG))
         .text_color(rgb(palette.text_on_primary))
-        .child(text.to_owned())
+        .child(marks.text(text))
         .into_any_element()
 }
 
@@ -1892,7 +2095,7 @@ fn render_delivered_card(
         )
 }
 
-fn render_failed_row(text: &str, max_w: f32, palette: Palette) -> impl IntoElement {
+fn render_failed_row(text: &str, max_w: f32, palette: Palette, marks: Marks) -> impl IntoElement {
     div().w_full().flex().flex_row().child(
         div()
             .id("transcript-failed")
@@ -1909,7 +2112,7 @@ fn render_failed_row(text: &str, max_w: f32, palette: Palette) -> impl IntoEleme
             .text_size(px(tokens::FONT_SIZE_LG))
             .line_height(px(tokens::LINE_HEIGHT_LG))
             .text_color(rgb(palette.danger_text))
-            .child(text.to_owned()),
+            .child(marks.text(text)),
     )
 }
 
@@ -1924,6 +2127,7 @@ fn build_display_items(
     rows: &[Row],
     now_unix: i64,
     utc_offset: i64,
+    zone: Option<&hermes_blocks::TimeZone>,
     unread_first: Option<RowId>,
     activity_visible: bool,
 ) -> Vec<DisplayItem> {
@@ -1939,7 +2143,11 @@ fn build_display_items(
     for (raw, chrome) in raw_rows.into_iter().zip(chromes) {
         let first_idx = raw.first_row_index();
         if let Some(ts) = rows[first_idx].at_unix {
-            if let Some(label) = separator_before(prev_unix, ts, now_unix, utc_offset) {
+            let label = match zone {
+                Some(zone) => hermes_blocks::separator_in(prev_unix, ts, now_unix, zone),
+                None => separator_before(prev_unix, ts, now_unix, utc_offset),
+            };
+            if let Some(label) = label {
                 items.push(DisplayItem::DateSeparator(label));
             }
             prev_unix = Some(ts);
@@ -2090,6 +2298,7 @@ fn classify_for_grouping(rows: &[Row], item: &RawDisplayRow) -> (BlockSender, Bl
 
 fn item_key(rows: &[Row], item: &DisplayItem) -> ItemKey {
     match item {
+        DisplayItem::History => ItemKey::History,
         DisplayItem::DateSeparator(label) => ItemKey::Date(label.clone()),
         DisplayItem::UnreadDivider => ItemKey::Unread,
         DisplayItem::Message { row_idx, .. } => ItemKey::Message(rows[*row_idx].id),
@@ -2185,14 +2394,6 @@ fn band_highlights(
             })
         })
         .collect()
-}
-
-fn format_elapsed(seconds: i64) -> String {
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m", seconds / 60),
-        _ => format!("{}h", seconds / 3600),
-    }
 }
 
 fn render_date_separator(label: &str, palette: Palette) -> AnyElement {

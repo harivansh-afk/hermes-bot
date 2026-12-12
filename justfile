@@ -1,3 +1,5 @@
+set positional-arguments
+
 lock := if os() == "linux" { "flock /tmp/hb-cargo.lock " } else { "" }
 
 [private]
@@ -11,15 +13,15 @@ build:
     nix build .#hermes-bot
 
 render *args:
-    {{lock}}nix develop -c bash -c 'eval "$preCheck" && cargo test -p hermes-ui --test render -- {{args}}'
+    {{lock}}nix develop -c bash -c 'eval "$preCheck" && cargo test -p hermes-ui --test render -- "$@"' _ "$@"
 
-test-changed:
-    {{lock}}nix develop -c bash -c 'eval "$preCheck" && ci/test-changed.sh'
+test-changed *args:
+    {{lock}}nix develop -c bash -c 'eval "$preCheck" && ci/test-changed.sh "$@"' _ "$@"
 
+[macos]
+dev:
+    nix develop .#hermes-bot -c cargo run --locked --bin hermes-bot
+
+[macos]
 app:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    out=$(nix build .#hermes-bot --no-link --print-out-paths)
-    rm -rf /Applications/Hermes.app
-    cp -R "$out/Applications/Hermes.app" /Applications/
-    chmod -R u+w /Applications/Hermes.app
+    bash ci/install-app.sh

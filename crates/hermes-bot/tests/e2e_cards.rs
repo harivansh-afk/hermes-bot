@@ -122,8 +122,9 @@ fn test_clarify_batch_e2e(cx: &mut HeadlessAppContext, base_cache: &Path) {
             .is_some_and(|p| p.label() == Some("Question 1 of 2"))
     });
     cx.update_window(handle, |_, window, cx| {
-        window.click(("card-batch-choice", 0usize), cx);
-        window.click("card-batch-next", cx);
+        assert_eq!(window.find("card-batch-skip-all").label(), Some("Skip all"));
+        window.click(("card-batch-choice", 1usize), cx);
+        window.click("card-batch-skip", cx);
     })
     .expect("window is open");
     wait_until(cx, handle, "clarify batch step 2", |window| {
@@ -134,6 +135,30 @@ fn test_clarify_batch_e2e(cx: &mut HeadlessAppContext, base_cache: &Path) {
     });
     cx.update_window(handle, |_, window, cx| {
         window.click(("card-batch-choice", 1usize), cx);
+        window.click("card-batch-back", cx);
+    })
+    .expect("window is open");
+    wait_until(cx, handle, "skipped color cleared", |window| {
+        window.find("card-batch-progress").label() == Some("Question 1 of 2")
+            && window.find(("card-batch-choice", 1usize)).selected() != Some(true)
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("card-batch-input", cx);
+        window.input("custom", cx);
+        window.press("escape", cx);
+    })
+    .expect("window is open");
+    wait_until(cx, handle, "escape preserves size", |window| {
+        window.find("card-batch-progress").label() == Some("Question 2 of 2")
+            && window.find(("card-batch-choice", 1usize)).selected() == Some(true)
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("card-batch-back", cx);
+        window.render_frame(cx);
+        assert_ne!(window.find("card-batch-input").value(), Some("custom"));
+        window.click(("card-batch-choice", 0usize), cx);
+        window.click("card-batch-next", cx);
+        window.render_frame(cx);
         window.click("card-batch-submit", cx);
     })
     .expect("window is open");
@@ -159,6 +184,10 @@ fn test_masked_secret_e2e(cx: &mut HeadlessAppContext, base_cache: &Path) {
         window.try_find("card-masked-cancel").is_some()
     });
     cx.update_window(handle, |_, window, cx| {
+        window.click("card-masked-input", cx);
+        window.input(SECRET_CANARY, cx);
+        window.click("card-masked-reveal", cx);
+        assert_eq!(window.find("card-masked-input").value(), None);
         window.click("card-masked-cancel", cx);
     })
     .expect("window is open");

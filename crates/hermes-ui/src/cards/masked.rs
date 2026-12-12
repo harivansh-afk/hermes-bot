@@ -33,10 +33,16 @@ pub(crate) struct MaskedCard {
     pub on_answer: Option<AnswerHandler>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MaskedAction {
+    Cancel,
+    Submit,
+}
+
 struct MaskedState {
     input: Entity<InputState>,
     revealed: bool,
-    skipped: bool,
+    outcome: Option<MaskedAction>,
     reveal_handle: FocusHandle,
     cancel_handle: FocusHandle,
     submit_handle: FocusHandle,
@@ -80,7 +86,7 @@ impl MaskedState {
         Self {
             input,
             revealed: false,
-            skipped: false,
+            outcome: None,
             reveal_handle: cx.focus_handle(),
             cancel_handle: cx.focus_handle(),
             submit_handle: cx.focus_handle(),
@@ -109,15 +115,14 @@ impl MaskedState {
         cx.notify();
     }
 
-    fn take_and_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) -> String {
-        let value = self.input.read(cx).value().to_string();
+    fn finish(&mut self, action: MaskedAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.outcome = Some(action);
         self.revealed = false;
         self.input.update(cx, |state, cx| {
-            state.clean(window, cx);
+            state.set_value("", window, cx);
             state.set_masked(true, window, cx);
         });
         cx.notify();
-        value
     }
 }
 
@@ -127,7 +132,7 @@ impl RenderOnce for MaskedCard {
         let kind = self.kind;
         let appearance = self.appearance;
         let state = window.use_keyed_state(
-            SharedString::from(format!("card-masked-{:?}", self.row_id)),
+            SharedString::from(format!("card-masked-{:?}-{}", self.row_id, self.prompt_id)),
             cx,
             |window, cx| MaskedState::new(kind, appearance, window, cx),
         );
@@ -138,7 +143,7 @@ impl RenderOnce for MaskedCard {
             return render_settled_masked(
                 self.kind,
                 title,
-                state.read(cx).skipped,
+                state.read(cx).outcome == Some(MaskedAction::Cancel),
                 self.max_w,
                 palette,
             );
@@ -162,8 +167,18 @@ impl RenderOnce for MaskedCard {
             self.appearance,
             window,
         );
-        let cancel_action = make_masked_cancel(&state, &self.prompt_id, &self.on_answer);
-        let submit_action = make_masked_submit(&state, &self.prompt_id, &self.on_answer);
+        let cancel_action = masked_action(
+            &state,
+            &self.prompt_id,
+            &self.on_answer,
+            MaskedAction::Cancel,
+        );
+        let submit_action = masked_action(
+            &state,
+            &self.prompt_id,
+            &self.on_answer,
+            MaskedAction::Submit,
+        );
         let cancel_btn = pill_button(
             PillSpec {
                 id: "card-masked-cancel".into(),
@@ -394,43 +409,31 @@ fn render_reveal_button(
         .into_any_element()
 }
 
-fn make_masked_cancel(
+fn masked_action(
     state: &Entity<MaskedState>,
     prompt_id: &str,
     on_answer: &Option<AnswerHandler>,
+    action: MaskedAction,
 ) -> PillAction {
     let state = state.clone();
     let prompt_id = prompt_id.to_owned();
     let on_answer = on_answer.clone();
     Rc::new(move |window, cx| {
-        state.update(cx, |s, cx| {
-            let _ = s.take_and_clear(window, cx);
-            s.skipped = true;
-        });
-        if let Some(handler) = &on_answer {
-            handler(&prompt_id, "", window, cx);
-        }
-    })
-}
-
-fn make_masked_submit(
-    state: &Entity<MaskedState>,
-    prompt_id: &str,
-    on_answer: &Option<AnswerHandler>,
-) -> PillAction {
-    let state = state.clone();
-    let prompt_id = prompt_id.to_owned();
-    let on_answer = on_answer.clone();
-    Rc::new(move |window, cx| {
-        let value = state.update(cx, |s, cx| {
-            s.skipped = false;
-            s.take_and_clear(window, cx)
-        });
-        if value.is_empty() {
+        let s = state.read(cx);
+        if s.outcome.is_some()
+            || (action == MaskedAction::Submit && s.input.read(cx).value().is_empty())
+        {
             return;
         }
-        if let Some(handler) = &on_answer {
-            handler(&prompt_id, &value, window, cx);
+        let value = match action {
+            MaskedAction::Submit => s.input.read(cx).value(),
+            MaskedAction::Cancel => "".into(),
+        };
+        if on_answer
+            .as_ref()
+            .is_some_and(|send| send(&prompt_id, &value, window, cx))
+        {
+            state.update(cx, |s, cx| s.finish(action, window, cx));
         }
     })
 }

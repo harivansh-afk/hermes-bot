@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -11,7 +11,7 @@ use hermes_cache::{Cache, SavedPrefs};
 use hermes_core::{Activity, Client, Effect, Input, Row, SavedRoster, Tag};
 use hermes_net::{Command, Endpoint};
 use hermes_proto::{CallId, ConnState, Output, Reply, RpcError};
-use hermes_ui::{BotLook, BotWindow, ConnectView, WindowState, tokens};
+use hermes_ui::{BotWindow, ConnectView, WindowState, tokens};
 
 use crate::wire_palette::{self, PaletteWire};
 
@@ -20,6 +20,8 @@ use crate::wire_chrome::{self, UnreadTracker};
 use crate::wire_details::{self, HttpEvent};
 
 use crate::wire_sidebar::{self, SidebarWiring};
+
+mod chat_copy;
 
 const COMMAND_CAPACITY: usize = 256;
 const OUTPUT_CAPACITY: usize = 1024;
@@ -39,6 +41,7 @@ pub struct Account {
 
 #[derive(Clone)]
 pub struct Setup {
+    pub support_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub seed: u64,
     pub account: Account,
@@ -87,16 +90,19 @@ struct Shell {
     setup: Setup,
     commands: Sender<Command>,
     asks: Sender<Input>,
-    signed_out: bool,
+    closed: bool,
     awaiting: Vec<Awaiting>,
     view: Entity<BotWindow>,
     window: AnyWindowHandle,
     started: Instant,
     saved: SavedRoster,
     busy: bool,
+    stream_pending: bool,
     unread: UnreadTracker,
     palette: PaletteWire,
-    details_profile: Rc<RefCell<Option<String>>>,
+    uploads: wire_details::Uploads,
+    next_routine_poll: Duration,
+    routine_requests: Sender<wire_details::HttpRequest>,
     sidebar: SidebarWiring,
 }
 
@@ -146,9 +152,8 @@ fn show(
     setup: Setup,
     cx: &mut App,
 ) -> Task<Result<AnyWindowHandle>> {
-    let cache = Cache::open(&setup.cache_dir).ok();
+    let cache = Cache::open_with_support(&setup.cache_dir, &setup.support_dir).ok();
     let mut client = Client::new(setup.seed);
-    crate::wire_cards::configure_client(&mut client);
     if let Some(roster) = cache.as_ref().and_then(Cache::roster) {
         client.restore(roster);
     }
@@ -171,6 +176,7 @@ fn show(
         })
         .detach();
     let (ask, asked) = bounded::<Input>(COMMAND_CAPACITY);
+    let uploads = wire_details::Uploads::new(ask.clone());
     let http = wire_details::spawn_worker(endpoint_rx, ask.clone(), cx);
     let initial_drafts = cache.as_ref().map(Cache::drafts).unwrap_or_default();
 
@@ -192,26 +198,25 @@ fn show(
         .background_executor()
         .spawn(write(cache.clone(), pending));
     let (sign_out, signed_out) = bounded::<()>(1);
-    let (sidebar_tx, sidebar_rx) = bounded::<BotLook>(COMMAND_CAPACITY);
     let opening = gpui_kit::open_window(window_options(), cx, {
         let ask = ask.clone();
         let pref_saves = saves.clone();
         let wire_commands = commands.clone();
         let draft_saves = saves.clone();
         let http_requests = http.requests.clone();
-        let details_profile = http.active_profile.clone();
-        let sidebar_tx = sidebar_tx.clone();
+        let uploads = uploads.clone();
         move |window, cx| {
             cx.new(|cx| {
                 let send = ask.clone();
                 let mut view = BotWindow::new(
                     state,
-                    move |text, _, _| {
-                        let _ = send.try_send(Input::Send(text));
-                    },
+                    move |draft, window, cx| dispatch(&send, Input::Submit(draft), window, cx),
                     window,
                     cx,
                 );
+                view.transcript().update(cx, |transcript, cx| {
+                    transcript.set_time_zone(jiff::tz::TimeZone::system(), cx);
+                });
                 wire(&mut view, &ask, sign_out, cx);
                 let save_cb = Rc::new(move |prefs| {
                     let _ = pref_saves.try_send(Save::Prefs(prefs));
@@ -227,17 +232,19 @@ fn show(
                     cx,
                 );
                 view.set_drafts(initial_drafts, window, cx);
+                uploads.wire(&mut view, cx);
                 wire_details::wire(
                     &mut view,
                     &ask,
                     &http_requests,
-                    &details_profile,
+                    uploads,
                     move |drafts| {
                         let _ = draft_saves.try_send(Save::Drafts(drafts));
                     },
                     cx,
                 );
-                wire_sidebar::wire(&mut view, &ask, &sidebar_tx, &http_requests);
+                wire_sidebar::wire(&mut view, &ask, &http_requests);
+                chat_copy::wire(&mut view, ask.clone());
                 view
             })
         }
@@ -259,27 +266,22 @@ fn show(
             setup,
             commands,
             asks: ask,
-            signed_out: false,
+            closed: false,
             awaiting: Vec::new(),
             view,
             window: handle,
             started: Instant::now(),
             saved,
             busy: false,
+            stream_pending: false,
             unread: UnreadTracker::default(),
             palette: PaletteWire::default(),
-            details_profile: http.active_profile,
+            uploads,
+            next_routine_poll: Duration::ZERO,
+            routine_requests: http.requests,
             sidebar: SidebarWiring::default(),
         });
-        run(
-            &shell,
-            outputs,
-            asked,
-            signed_out,
-            http.events,
-            sidebar_rx,
-            cx,
-        );
+        run(&shell, outputs, asked, signed_out, http.events, cx);
         Ok(handle)
     })
 }
@@ -306,6 +308,25 @@ async fn write(cache: Option<Cache>, pending: Receiver<Save>) {
     }
 }
 
+pub(crate) fn dispatch<T>(
+    sender: &Sender<T>,
+    action: T,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    if sender.try_send(action).is_ok() {
+        return true;
+    }
+    drop(window.prompt(
+        PromptLevel::Warning,
+        "Hermes could not accept this action. Please try again.",
+        None,
+        &["OK"],
+        cx,
+    ));
+    false
+}
+
 fn wire(
     view: &mut BotWindow,
     ask: &Sender<Input>,
@@ -313,33 +334,38 @@ fn wire(
     cx: &mut Context<BotWindow>,
 ) {
     let select = ask.clone();
-    view.set_on_select(Rc::new(move |profile, _, _| {
-        let _ = select.try_send(Input::Select(profile.to_owned()));
+    view.set_on_select(Rc::new(move |profile, window, cx| {
+        dispatch(&select, Input::Select(profile.to_owned()), window, cx);
     }));
     let interrupt = ask.clone();
+    let queue = ask.clone();
+    view.set_on_queue(Rc::new(move |action, window, cx| {
+        dispatch(&queue, Input::Queue(action), window, cx);
+    }));
     view.set_on_interrupt(
-        Rc::new(move |_, _| {
-            let _ = interrupt.try_send(Input::Interrupt);
+        Rc::new(move |window, cx| {
+            dispatch(&interrupt, Input::Interrupt, window, cx);
         }),
         cx,
     );
     let answer = ask.clone();
     view.set_on_answer(
-        Rc::new(move |prompt_id, choice, _, _| {
-            let _ = answer.try_send(Input::Answer {
-                prompt_id: prompt_id.to_owned(),
-                choice: choice.to_owned(),
-            });
+        Rc::new(move |prompt_id, choice, window, cx| {
+            dispatch(
+                &answer,
+                Input::Answer {
+                    prompt_id: prompt_id.to_owned(),
+                    choice: choice.to_owned(),
+                },
+                window,
+                cx,
+            )
         }),
         cx,
     );
     crate::wire_cards::wire_window(view, ask, cx);
     view.set_on_sign_out(Rc::new(move |_, _| {
         let _ = sign_out.try_send(());
-    }));
-    let inspect = ask.clone();
-    view.set_on_inspect(Rc::new(move |_, _| {
-        let _ = inspect.try_send(Input::Inspect);
     }));
     wire_chrome::wire_handlers(view, ask, cx);
 }
@@ -350,9 +376,17 @@ fn run(
     asked: Receiver<Input>,
     signed_out: Receiver<()>,
     http_events: Receiver<HttpEvent>,
-    sidebar_events: Receiver<BotLook>,
     cx: &mut AsyncApp,
 ) {
+    let weak = shell.downgrade();
+    let closed = cx.update(|cx| {
+        let id = shell.read(cx).window.window_id();
+        cx.on_window_closed(move |cx, window| {
+            if window == id {
+                let _ = weak.update(cx, |shell, _| shell.shutdown());
+            }
+        })
+    });
     cx.spawn({
         let shell = shell.clone();
         async move |cx| {
@@ -372,10 +406,10 @@ fn run(
     })
     .detach();
     cx.spawn({
-        let shell = shell.clone();
+        let shell = shell.downgrade();
         async move |cx| {
             if signed_out.recv().await.is_ok() {
-                shell.update(cx, |shell, cx| shell.sign_out(cx));
+                let _ = shell.update(cx, |shell, cx| shell.sign_out(cx));
             }
         }
     })
@@ -392,15 +426,7 @@ fn run(
     cx.spawn({
         let shell = shell.clone();
         async move |cx| {
-            while let Ok(look) = sidebar_events.recv().await {
-                shell.update(cx, |shell, _| shell.sidebar.set_pending_look(look));
-            }
-        }
-    })
-    .detach();
-    cx.spawn({
-        let shell = shell.clone();
-        async move |cx| {
+            let _closed = closed;
             while let Some(frame) = shell.update(cx, |shell, cx| shell.tick(cx)) {
                 cx.background_executor().timer(frame).await;
             }
@@ -412,14 +438,19 @@ fn run(
 impl Shell {
     fn output(&mut self, output: Output, cx: &mut Context<Self>) {
         match output {
-            Output::State(state) => self.input(Input::Conn(state), cx),
+            Output::Capabilities(caps) => {
+                self.client.set_clarify_batch(caps.canonical_clarify_batch)
+            }
+            Output::State(state) => {
+                if state != ConnState::Ready {
+                    self.client.set_clarify_batch(false);
+                }
+                self.input(Input::Conn(state), cx);
+            }
             Output::Event(envelope) => self.input(Input::Event(envelope), cx),
             Output::Reply { call_id, reply } => self.reply(call_id, reply, cx),
             Output::ServerRequest { id, method, params } => {
-                self.input(
-                    crate::wire_cards::server_request_input(id, method, params),
-                    cx,
-                );
+                self.input(Input::ServerRequest { id, method, params }, cx);
             }
             Output::Open | Output::Send(_) | Output::Close | Output::RetryAfter { .. } => {}
         }
@@ -443,11 +474,14 @@ impl Shell {
     }
 
     fn input(&mut self, input: Input, cx: &mut Context<Self>) {
+        let streaming = matches!(&input, Input::Event(frame) if matches!(frame.event,
+            hermes_proto::Event::MessageDelta(_) | hermes_proto::Event::ThinkingDelta(_)));
         if let Input::Select(profile) = &input
             && let Some(rows) = self.cache.as_ref().and_then(|cache| cache.chat(profile))
         {
             self.client.restore_chat(profile, rows);
         }
+        self.uploads.observe(&input);
         let mut effects = wire_chrome::step_client(&mut self.client, input);
         while !effects.is_empty() {
             let mut refused = Vec::new();
@@ -456,8 +490,51 @@ impl Shell {
             }
             effects = refused;
         }
+        self.uploads.sync(&self.client, cx);
         crate::wire_cards::drain_server_replies(&mut self.client, &self.commands);
-        self.present(cx);
+        for request in self.client.take_routine_edits() {
+            let ticket = request.ticket;
+            if self
+                .routine_requests
+                .try_send(wire_details::HttpRequest::EditRoutine(request))
+                .is_err()
+            {
+                let _ = self.client.step(
+                    Input::RoutineEdited {
+                        ticket,
+                        result: Err("Hermes is busy. Try again."),
+                    },
+                    now_unix(),
+                );
+            }
+        }
+        for request in self.client.take_routine_http() {
+            if self
+                .routine_requests
+                .try_send(wire_details::HttpRequest::Routine(request.clone()))
+                .is_err()
+            {
+                let _ = self
+                    .client
+                    .step(wire_details::routine_failed(request), now_unix());
+            }
+        }
+        if !streaming {
+            self.present(cx);
+        } else if !self.stream_pending {
+            self.stream_pending = true;
+            cx.spawn(async move |shell, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+                let _ = shell.update(cx, |shell, cx| {
+                    if shell.stream_pending && !shell.closed {
+                        shell.present(cx);
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     fn perform(&mut self, effect: Effect) -> Vec<Effect> {
@@ -484,6 +561,7 @@ impl Shell {
     }
 
     fn present(&mut self, cx: &mut Context<Self>) {
+        self.stream_pending = false;
         let bots = self.client.bots();
         let rows = self.client.rows_without_steps();
         let link = self.client.link();
@@ -498,18 +576,46 @@ impl Shell {
         self.sidebar.on_present(&self.client, &self.asks);
         let view = self.view.clone();
         let _ = cx.update_window(self.window, |_, window, cx| {
+            if let Some(message) = self.client.take_model_error() {
+                drop(window.prompt(PromptLevel::Warning, &message, None, &["OK"], cx));
+            }
+            if let Some(result) = self.client.take_chat_copy() {
+                chat_copy::present(result, window, cx);
+            }
             view.update(cx, |view, cx| {
+                if let Some(accepted) = self.client.take_submission_result() {
+                    view.finish_submission(accepted, window, cx);
+                }
                 view.set_bots(&bots, cx);
                 view.set_selected(selected, window, cx);
                 view.set_chats(&chats, cx);
                 view.sync_preview(|profile| self.client.chats(profile), cx);
                 view.set_selected_chat(selected_chat, window, cx);
-                view.set_rows(&rows, cx);
+                view.set_conversation(self.client.active_session(), self.client.inspection(), cx);
                 view.set_link(link, window, cx);
                 view.set_routines(self.client.routines(), cx);
+                if let Some(result) = self.client.take_routine_edit_result() {
+                    view.routine_edited(result, window, cx);
+                }
                 view.set_creation(self.client.creation(), window, cx);
                 wire_chrome::present_chrome(&self.client, &mut self.unread, &rows, view, cx);
-                wire_details::present(&self.client, &self.details_profile, view, cx);
+                let load = self.client.selected().zip(self.client.selected_chat()).map(
+                    |(profile, session_id)| {
+                        let ask = self.asks.clone();
+                        let input = Input::LoadOlder {
+                            profile: profile.into(),
+                            session_id: session_id.into(),
+                        };
+                        Rc::new(move || {
+                            let _ = ask.try_send(input.clone());
+                        }) as Rc<dyn Fn()>
+                    },
+                );
+                view.present_history(rows, self.client.history(), load, cx);
+                view.set_branch_points(self.client.branch_points(), cx);
+                view.set_queue(self.client.queue_items(), cx);
+                wire_details::present(&self.client, view, cx);
+                self.uploads.present(&self.client, view, cx);
             });
         });
         self.palette
@@ -535,16 +641,23 @@ impl Shell {
         let view = self.view.clone();
         let _ = cx.update_window(self.window, |_, _, cx| {
             view.update(cx, |view, cx| {
-                wire_details::apply_event(event, &mut self.client, view, cx);
+                wire_details::apply_event(event, view, cx);
             });
         });
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
-        if self.signed_out {
+        if self.closed {
             return None;
         }
-        let avatar_t = self.started.elapsed().as_secs_f32();
+        let elapsed = self.started.elapsed();
+        if elapsed >= self.next_routine_poll {
+            self.next_routine_poll = elapsed + Duration::from_secs(2);
+            if self.client.routines_to_poll() {
+                self.input(Input::PollRoutines, cx);
+            }
+        }
+        let avatar_t = elapsed.as_secs_f32();
         self.view.update(cx, |view, cx| {
             view.set_clock(now_unix(), utc_offset(), avatar_t, cx);
             wire_chrome::tick_if_running(&mut self.client, self.busy, view, cx);
@@ -552,11 +665,17 @@ impl Shell {
         Some(if self.busy { ACTIVE_FRAME } else { IDLE_FRAME })
     }
 
-    fn sign_out(&mut self, cx: &mut Context<Self>) {
-        self.signed_out = true;
+    fn shutdown(&mut self) {
+        self.closed = true;
+        self.uploads.clear();
+        self.routine_requests.close();
         self.commands.close();
         self.asks.close();
         self.saves.close();
+    }
+
+    fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.shutdown();
         let cache = self.cache.take();
         let writer = self.writer.take();
         let setup = self.setup.clone();
@@ -598,7 +717,7 @@ pub fn window_options() -> WindowOptions {
             px(tokens::WINDOW_MIN_HEIGHT),
         )),
         titlebar: Some(TitlebarOptions {
-            title: Some("Hermes Bot".into()),
+            title: Some("Hermes".into()),
             appears_transparent: true,
             traffic_light_position: Some(point(
                 px(tokens::TRAFFIC_LIGHT_X),

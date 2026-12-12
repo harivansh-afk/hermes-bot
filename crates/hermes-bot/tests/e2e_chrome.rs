@@ -82,7 +82,13 @@ fn main() {
 
     wait_until(&mut cx, handle, "the fenced code reply", |window| {
         frames.push(frame(window));
-        window.try_find("block-code").is_some() && window.try_find("transcript-working").is_none()
+        window.try_find("block-code").is_some()
+            && window.try_find("composer-stop").is_none()
+            && window.try_find("transcript-working").is_none()
+            && window
+                .find_all("transcript-assistant")
+                .iter()
+                .any(|row| row.label().is_some_and(|text| text.ends_with("\n```")))
     });
     assert_turn_in_place(&frames);
 
@@ -105,6 +111,17 @@ fn main() {
 
     let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
     assert_eq!(copied.as_deref(), Some(EXPECTED_CODE));
+    cx.update_window(handle, |_, window, cx| {
+        window.right_click("transcript-assistant", cx);
+        window.render_frame(cx);
+        window.click("ctx-copy", cx);
+    })
+    .unwrap();
+    let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(
+        copied.unwrap(),
+        format!("Done running the command:\n\n```rust\n{EXPECTED_CODE}\n```")
+    );
 
     send(&mut cx, handle, "write a long reply");
     wait_until(&mut cx, handle, "the long reply", |window| {
@@ -115,6 +132,7 @@ fn main() {
                 .and_then(|bubble| bubble.label())
                 .is_some_and(|label| label.ends_with(LONG_REPLY_END))
     });
+    copy_long_reply(&mut cx, handle);
     page_keys(&mut cx, handle);
 
     screenshot(&mut cx, handle, "e2e-chrome.png");
@@ -144,6 +162,7 @@ fn main() {
             landed.is_some()
         },
     );
+    copy_long_reply(&mut cx, fresh);
     for _ in 0..20 {
         cx.update_window(fresh, |_, window, cx| {
             window.render_frame(cx);
@@ -157,6 +176,36 @@ fn main() {
 }
 
 const LONG_REPLY_END: &str = "Paragraph 80 of the long reply.";
+
+fn copy_long_reply(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| {
+        let viewport = window.find("transcript").bounds();
+        let position = viewport.center();
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Right,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+        let menu = window.find("message-context-menu").bounds();
+        assert!(viewport.contains(&menu.center()));
+        window.click("ctx-copy", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let expected = (1..=80)
+        .map(|n| format!("Paragraph {n} of the long reply."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some(expected.as_str()));
+}
 
 fn long_reply_top(window: &Window) -> Option<Pixels> {
     window

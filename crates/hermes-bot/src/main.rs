@@ -28,6 +28,7 @@ fn main() {
             .detach();
             let host = saved_server(&support).and_then(|server| Endpoint::host_of(&server).ok());
             let setup = Setup {
+                support_dir: support.clone(),
                 cache_dir,
                 seed: seed(),
                 account: Account {

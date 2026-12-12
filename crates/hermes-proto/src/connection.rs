@@ -54,6 +54,7 @@ pub enum Output {
         millis: u64,
     },
     State(ConnState),
+    Capabilities(crate::call::ClientCapabilitiesReply),
     Event(Box<Envelope>),
     Reply {
         call_id: CallId,
@@ -118,7 +119,7 @@ impl Connection {
     pub fn step(&mut self, input: Input, now_millis: u64, random: f64) -> Vec<Output> {
         match input {
             Input::Opened => self.on_opened(now_millis),
-            Input::Text(text) => self.on_text(&text, now_millis),
+            Input::Text(text) => self.on_text(&text, now_millis, random),
             Input::Closed => self.on_closed(now_millis, random),
             Input::Refused => self.wait_to_retry(ConnState::Refused, now_millis, random),
             Input::Tick => self.on_tick(now_millis, random),
@@ -145,14 +146,14 @@ impl Connection {
         vec![Output::State(ConnState::Handshaking)]
     }
 
-    fn on_text(&mut self, text: &str, now_millis: u64) -> Vec<Output> {
+    fn on_text(&mut self, text: &str, now_millis: u64, random: f64) -> Vec<Output> {
         self.last_inbound_millis = now_millis;
         let Ok(inbound) = decode(text) else {
             return Vec::new();
         };
         match inbound {
             Inbound::Event(env) => self.on_event(env),
-            Inbound::Reply { id, outcome } => self.on_reply(&id, outcome),
+            Inbound::Reply { id, outcome } => self.on_reply(&id, outcome, random),
             Inbound::ServerRequest { id, method, params } => {
                 vec![Output::ServerRequest { id, method, params }]
             }
@@ -193,9 +194,9 @@ impl Connection {
         out
     }
 
-    fn on_reply(&mut self, id: &str, outcome: Result<Value, RpcError>) -> Vec<Output> {
+    fn on_reply(&mut self, id: &str, outcome: Result<Value, RpcError>, random: f64) -> Vec<Output> {
         if let Some(internal) = self.pending_internal.remove(id) {
-            return self.on_internal_reply(internal, outcome);
+            return self.on_internal_reply(internal, outcome, random);
         }
         let Some((call_id, kind)) = self.pending_calls.remove(id) else {
             return Vec::new();
@@ -208,9 +209,10 @@ impl Connection {
         &mut self,
         internal: InternalCall,
         outcome: Result<Value, RpcError>,
+        random: f64,
     ) -> Vec<Output> {
-        match internal {
-            InternalCall::Ping => Vec::new(),
+        let kind = match internal {
+            InternalCall::Ping => return Vec::new(),
             InternalCall::HandshakeHello => {
                 if let Err(err) = &outcome
                     && err.code == RPC_ERR_METHOD_NOT_FOUND
@@ -223,19 +225,29 @@ impl Connection {
                         .insert(wire_id.clone(), InternalCall::HandshakeCapabilities);
                     return vec![Output::Send(encode(&wire_id, &call))];
                 }
-                self.finish_handshake()
+                CallKind::ClientHello
             }
-            InternalCall::HandshakeCapabilities => self.finish_handshake(),
-        }
-    }
-
-    fn finish_handshake(&mut self) -> Vec<Output> {
-        if self.state != ConnState::Handshaking {
-            return Vec::new();
-        }
+            InternalCall::HandshakeCapabilities => CallKind::ClientCapabilities,
+        };
+        let capabilities = match outcome.and_then(|value| decode_reply(kind, value)) {
+            Ok(Reply::ClientHello(reply)) => reply.capabilities_result,
+            Ok(Reply::ClientCapabilities(reply)) => reply,
+            _ => {
+                let mut out = vec![Output::Close];
+                out.extend(self.wait_to_retry(
+                    ConnState::Refused,
+                    self.last_inbound_millis,
+                    random,
+                ));
+                return out;
+            }
+        };
         self.state = ConnState::Ready;
         self.backoff_attempt = 0;
-        vec![Output::State(ConnState::Ready)]
+        vec![
+            Output::Capabilities(capabilities),
+            Output::State(ConnState::Ready),
+        ]
     }
 
     fn on_send(&mut self, call: Call) -> Vec<Output> {
@@ -382,13 +394,17 @@ mod tests {
         ApprovalRespondParams, ClarifyRespondParams, CommandsCatalogParams, CronAction,
         CronListParams, CronManageParams, CronSubmitParams, FileAttachParams,
         ImageAttachBytesParams, McpServersStatusParams, MessageReactParams, ModelOptionsParams,
-        ProfilesConfigureParams, ProfilesCreateParams, PromptAttachment, PromptSubmitParams,
-        SessionCreateChatParams, SessionCreateParams, SessionEventsSinceParams,
-        SessionInterruptParams, SessionListParams, SessionMutateParams, SessionResumeParams,
-        SessionScope, SessionTranscriptParams, SubmitPromptParams,
+        ProfilesConfigureParams, ProfilesCreateParams, SessionCreateChatParams,
+        SessionCreateParams, SessionEventsSinceParams, SessionInterruptParams, SessionListParams,
+        SessionMutateParams, SessionResumeParams, SessionScope, SessionTranscriptParams,
     };
 
-    const FIXTURES: [(&str, &str); 21] = [
+    const FIXTURES: [(&str, &str); 24] = [
+        (
+            "inspector",
+            include_str!("../../../fixtures/inspector.jsonl"),
+        ),
+        ("inbox", include_str!("../../../fixtures/inbox.jsonl")),
         ("text", include_str!("../../../fixtures/text.jsonl")),
         (
             "reasoning",
@@ -413,6 +429,10 @@ mod tests {
         ("error", include_str!("../../../fixtures/error.jsonl")),
         ("admin", include_str!("../../../fixtures/admin.jsonl")),
         ("chats", include_str!("../../../fixtures/chats.jsonl")),
+        (
+            "chat_copy",
+            include_str!("../../../fixtures/chat_copy.jsonl"),
+        ),
         ("models", include_str!("../../../fixtures/models.jsonl")),
         (
             "profile_look",
@@ -454,6 +474,41 @@ mod tests {
         frame: Value,
     }
 
+    #[test]
+    fn routine_receipts_round_trip_through_status_and_cancellation() {
+        let rows = parse_fixture(include_str!("../../../fixtures/routine_tracking.jsonl"));
+        let mut terminal = false;
+        let mut stopped = false;
+        let mut receipt = None;
+        for row in rows {
+            let frame = row.frame;
+            if let Some(id) = frame["result"]["admission_id"].as_str() {
+                receipt = Some(crate::CronSubmitReply {
+                    session_id: req_str(&frame["result"]["session_id"]),
+                    admission_id: id.to_owned(),
+                });
+            } else if frame["method"] == "cron.status" || frame["method"] == "cron.cancel" {
+                let target = receipt.clone().expect("submit receipt");
+                let call = if frame["method"] == "cron.status" {
+                    Call::CronStatus(target)
+                } else {
+                    Call::CronCancel(target)
+                };
+                assert_eq!(call.params(), frame["params"]);
+                assert_eq!(call.method(), frame["method"]);
+            } else if frame["result"]["status"].is_string() {
+                let kind = Call::CronStatus(receipt.clone().unwrap()).kind();
+                let reply = crate::call::decode_reply(kind, frame["result"].clone()).unwrap();
+                terminal |= matches!(reply, crate::Reply::CronStatus(r) if r.status == "terminal" && r.result.is_some());
+            } else if frame["result"]["ok"].is_boolean() {
+                let kind = Call::CronCancel(receipt.clone().unwrap()).kind();
+                let reply = crate::call::decode_reply(kind, frame["result"].clone()).unwrap();
+                stopped |= matches!(reply, crate::Reply::CronCancel { ok: true });
+            }
+        }
+        assert!(terminal && stopped);
+    }
+
     fn parse_fixture(body: &str) -> Vec<RecordedRow> {
         body.lines()
             .filter(|line| !line.trim().is_empty())
@@ -464,7 +519,22 @@ mod tests {
     fn call_from_recorded(frame: &Value) -> Call {
         let method = frame["method"].as_str().unwrap();
         let params = &frame["params"];
+        let parent = || crate::SessionRead {
+            profile: req_str(&params["profile"]),
+            session_id: req_str(&params["session_id"]),
+        };
         match method {
+            "session.info" => Call::SessionInfo(parent()),
+            "session.stats" => Call::SessionStats(parent()),
+            "session.context_breakdown" => Call::ContextBreakdown(parent()),
+            "subagent.list" => Call::SubagentList(parent()),
+            "subagent.tail" => Call::SubagentTail {
+                parent: parent(),
+                subagent_id: req_str(&params["subagent_id"]),
+            },
+            "profiles.describe" => Call::ProfilesDescribe {
+                name: req_str(&params["name"]),
+            },
             "client.hello" => Call::ClientHello(ClientHelloParams {
                 capabilities: ClientCapabilitiesParams {
                     server_requests: params["capabilities"]["server_requests"].as_bool().unwrap(),
@@ -478,6 +548,16 @@ mod tests {
                 server_requests: params["server_requests"].as_bool().unwrap(),
             }),
             "gateway.ping" => Call::GatewayPing,
+            "inbox.list" => Call::InboxList {
+                profile: req_str(&params["profile"]),
+            },
+            "inbox.read" => Call::InboxRead {
+                target: crate::SessionRead {
+                    profile: req_str(&params["profile"]),
+                    session_id: req_str(&params["session_id"]),
+                },
+                read: params["read"].as_bool().unwrap(),
+            },
             "runtime.describe" => Call::RuntimeDescribe,
             "profiles.list" => Call::ProfilesList,
             "profiles.create" => Call::ProfilesCreate(ProfilesCreateParams {
@@ -521,6 +601,7 @@ mod tests {
             }),
             "plugins.list" => Call::PluginsList,
             "session.list" => Call::SessionList(SessionListParams {
+                cursor: opt_str(&params["cursor"]),
                 profile: req_str(&params["profile"]),
                 scope: match params["scope"].as_str().unwrap() {
                     "live" => SessionScope::Live,
@@ -551,6 +632,7 @@ mod tests {
                 profile: req_str(&params["profile"]),
                 session_id: req_str(&params["session_id"]),
                 display_projection: params["display_projection"].as_bool().unwrap(),
+                omit_messages: params["omit_messages"].as_bool(),
             }),
             "session.events.since" => Call::SessionEventsSince(SessionEventsSinceParams {
                 profile: req_str(&params["profile"]),
@@ -559,17 +641,23 @@ mod tests {
                 replay_epoch: opt_str(&params["replay_epoch"]),
             }),
             "session.interrupt" => Call::SessionInterrupt(SessionInterruptParams {
+                hold_queue: params["hold_queue"].as_bool().unwrap_or(false),
                 profile: req_str(&params["profile"]),
                 session_id: req_str(&params["session_id"]),
                 execution_generation: params["execution_generation"].as_u64().unwrap(),
             }),
             "session.transcript" => Call::SessionTranscript(SessionTranscriptParams {
+                subagent_id: opt_str(&params["subagent_id"]),
                 profile: req_str(&params["profile"]),
                 session_id: req_str(&params["session_id"]),
                 cursor: opt_str(&params["cursor"]),
                 limit: params["limit"].as_u64(),
                 order: opt_str(&params["order"]),
             }),
+            "session.export" => Call::SessionExport {
+                profile: req_str(&params["profile"]),
+                session_id: req_str(&params["session_id"]),
+            },
             "session.mutate" => Call::SessionMutate(SessionMutateParams {
                 profile: req_str(&params["profile"]),
                 session_id: req_str(&params["session_id"]),
@@ -584,37 +672,8 @@ mod tests {
                 session_id: opt_str(&params["session_id"]),
                 explicit_only: params["explicit_only"].as_bool().unwrap_or(false),
             }),
-            "prompt.submit"
-                if params.get("attachments").is_some() || params.get("clarify_batch").is_some() =>
-            {
-                let attachments = params
-                    .get("attachments")
-                    .and_then(Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .map(|item| PromptAttachment {
-                                path: req_str(&item["path"]),
-                                mime: req_str(&item["mime"]),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                Call::SubmitPrompt(SubmitPromptParams {
-                    profile: req_str(&params["profile"]),
-                    session_id: req_str(&params["session_id"]),
-                    text: req_str(&params["text"]),
-                    submission_id: req_str(&params["submission_id"]),
-                    attachments,
-                    clarify_batch: params["clarify_batch"].as_bool().unwrap_or(false),
-                })
-            }
-            "prompt.submit" => Call::PromptSubmit(PromptSubmitParams {
-                profile: req_str(&params["profile"]),
-                session_id: req_str(&params["session_id"]),
-                text: req_str(&params["text"]),
-                submission_id: req_str(&params["submission_id"]),
-            }),
+            "prompt.submit" => Call::PromptSubmit(serde_json::from_value(params.clone()).unwrap()),
+            "clarify.lock" => Call::ClarifyLock(serde_json::from_value(params.clone()).unwrap()),
             "approval.respond" => Call::ApprovalRespond(ApprovalRespondParams {
                 profile: req_str(&params["profile"]),
                 session_id: req_str(&params["session_id"]),
@@ -623,6 +682,7 @@ mod tests {
                 choice: req_str(&params["choice"]),
             }),
             "clarify.respond" => Call::ClarifyRespond(ClarifyRespondParams {
+                profile: req_str(&params["profile"]),
                 session_id: req_str(&params["session_id"]),
                 execution_generation: params["execution_generation"].as_u64().unwrap(),
                 prompt_id: req_str(&params["prompt_id"]),
@@ -744,10 +804,26 @@ mod tests {
         serde_json::from_str(sent).unwrap()
     }
 
+    fn match_handshake(conn: &mut Connection, mut sent: Value, frame: &Value, now: u64) -> String {
+        if frame["method"] == "client.capabilities" && sent["method"] == "client.hello" {
+            let unsupported = json!({"jsonrpc":"2.0","id":sent["id"],"error":{"code":-32601,"message":"unknown method"}});
+            sent = extract_sent_json(&conn.step(Input::Text(unsupported.to_string()), now, 0.5));
+        }
+        assert_eq!(sent["method"], frame["method"]);
+        if frame["method"] == "client.hello"
+            && frame["params"]["watermarks"]
+                .as_object()
+                .is_some_and(|w| w.is_empty())
+        {
+            assert_eq!(sent["params"], frame["params"]);
+        }
+        sent["id"].as_str().unwrap().to_owned()
+    }
+
     fn drive_recording(name: &str, rows: &[RecordedRow]) {
         let mut conn = Connection::new();
         let mut id_map: BTreeMap<String, String> = BTreeMap::new();
-        let mut pending_handshake: Option<(String, Value)> = None;
+        let mut pending_handshake = None;
         let mut now = 1_000_u64;
         let mut typed_replies = 0_usize;
         conn.step(Input::Opened, now, 0.5);
@@ -768,16 +844,8 @@ mod tests {
                     assert_eq!(extract_sent_json(&outs), row.frame, "{name}: srq reply");
                     continue;
                 }
-                if let Some((hs_id, hs_sent)) = pending_handshake.take() {
-                    if row.frame["method"] == "client.hello"
-                        && row.frame["params"]["watermarks"]
-                            .as_object()
-                            .is_some_and(|w| w.is_empty())
-                    {
-                        assert_eq!(hs_sent["method"], row.frame["method"], "{name}: hs method");
-                        assert_eq!(hs_sent["params"], row.frame["params"], "{name}: hs params");
-                    }
-                    id_map.insert(rec_id, hs_id);
+                if let Some(sent) = pending_handshake.take() {
+                    id_map.insert(rec_id, match_handshake(&mut conn, sent, &row.frame, now));
                     continue;
                 }
                 let call = call_from_recorded(&row.frame);
@@ -800,8 +868,7 @@ mod tests {
             if is_ready {
                 let sent = extract_sent_json(&outs);
                 assert_eq!(sent["method"], "client.hello", "{name}: handshake method");
-                let wire_id = sent["id"].as_str().unwrap().to_owned();
-                pending_handshake = Some((wire_id, sent));
+                pending_handshake = Some(sent);
             }
             typed_replies += count_replies(name, &outs, is_error_frame);
         }
@@ -845,6 +912,32 @@ mod tests {
         for (name, body) in FIXTURES {
             let rows = parse_fixture(body);
             drive_recording(name, &rows);
+        }
+    }
+
+    #[test]
+    fn rejected_or_malformed_negotiation_closes_without_becoming_ready() {
+        for resumed in [true, false] {
+            for mut reply in [
+                json!({"error":{"code":4001,"message":"refused"}}),
+                json!({"result":null}),
+            ] {
+                let mut conn = Connection::new();
+                conn.step(Input::Opened, 0, 0.5);
+                let ready = json!({"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"replay_epoch":"e","resumed_handshake":resumed,"heartbeat":true}}});
+                let sent = conn.step(Input::Text(ready.to_string()), 0, 0.5);
+                reply["id"] = extract_sent_json(&sent)["id"].clone();
+                reply["jsonrpc"] = json!("2.0");
+                let outputs = conn.step(Input::Text(reply.to_string()), 10, 0.5);
+                assert!(matches!(
+                    outputs.as_slice(),
+                    [
+                        Output::Close,
+                        Output::State(ConnState::Refused),
+                        Output::RetryAfter { .. }
+                    ]
+                ));
+            }
         }
     }
 

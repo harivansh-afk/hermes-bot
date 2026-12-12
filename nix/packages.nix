@@ -1,13 +1,27 @@
-{ hermes-agent, pkgs }:
+{ pkgs }:
 let
   inherit (pkgs) lib;
   inherit (lib.importTOML ../Cargo.toml) workspace;
+  crates = builtins.attrNames (builtins.readDir ../crates);
+  testPaths = lib.concatMap (
+    name:
+    let
+      manifest = lib.importTOML ../crates/${name}/Cargo.toml;
+    in
+    map (test: "crates/${name}/${test.path or "tests/${test.name}.rs"}") (manifest.test or [ ])
+  ) crates;
   toolchain = pkgs.rust-bin.stable."1.100.1".default;
   rustPlatform = pkgs.makeRustPlatform {
     cargo = toolchain;
     rustc = toolchain;
   };
-  hermes = hermes-agent.packages.${pkgs.stdenv.hostPlatform.system}.minimal;
+  avatar = lib.fileset.toSource {
+    root = ../crates/hermes-avatar;
+    fileset = lib.fileset.unions [
+      ../crates/hermes-avatar/src
+      ../crates/hermes-avatar/examples/dock_icon.rs
+    ];
+  };
   icon =
     pkgs.runCommand "hermes-bot.icns"
       {
@@ -18,7 +32,7 @@ let
         ];
       }
       ''
-        avatar=${../crates/hermes-avatar}
+        avatar=${avatar}
         rustc --edition 2024 -O --crate-type rlib --crate-name hermes_avatar "$avatar/src/lib.rs" --out-dir .
         rustc --edition 2024 -O --extern hermes_avatar=libhermes_avatar.rlib "$avatar/examples/dock_icon.rs" -o dock_icon
         for size in 16 32 48 128 256 512 1024; do
@@ -29,8 +43,9 @@ let
       '';
   infoPlist = pkgs.writeText "Info.plist" (
     lib.generators.toPlist { escape = true; } {
-      CFBundleName = "Hermes Bot";
-      CFBundleDisplayName = "Hermes Bot";
+      CFBundleName = "Hermes";
+      CFBundleDisplayName = "Hermes";
+      LSMinimumSystemVersion = "14.0";
       CFBundleIdentifier = "sh.harivan.hermes-bot";
       CFBundleExecutable = "hermes-bot";
       CFBundleIconFile = "hermes-bot";
@@ -50,14 +65,18 @@ in
       fileset = lib.fileset.unions [
         ../Cargo.toml
         ../Cargo.lock
-        ../rustfmt.toml
-        ../clippy.toml
-        ../deny.toml
-        ../crates
-        ../fixtures
+        (lib.fileset.fileFilter (file: file.name == "Cargo.toml") ../crates)
+        (lib.fileset.unions (map (name: ../crates/${name}/src) crates))
+        ../crates/hermes-ui/assets
       ];
     };
     cargoLock.lockFile = ../Cargo.lock;
+    buildType = "app";
+    checkType = "release";
+    postPatch = lib.concatMapStrings (path: ''
+      mkdir -p ${lib.escapeShellArg (dirOf path)}
+      touch ${lib.escapeShellArg path}
+    '') testPaths;
     nativeBuildInputs = [ pkgs.pkg-config ];
     buildInputs =
       lib.optionals pkgs.stdenv.hostPlatform.isLinux [
@@ -68,19 +87,7 @@ in
         pkgs.wayland
       ]
       ++ lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.apple-sdk_26 ];
-    cargoTestFlags = [
-      "--"
-      "--nocapture"
-    ];
-    preCheck = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-      export LD_LIBRARY_PATH=${lib.makeLibraryPath [ pkgs.vulkan-loader ]}
-      export FONTCONFIG_FILE=${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}
-      export VK_DRIVER_FILES=${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json
-      export HERMES_BIN=${hermes}/bin/hermes
-      export HERMES_PYTHON=${hermes.hermesVenv}/bin/python3
-      export HERMES_SRC=${hermes-agent}
-      export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
-    '';
+    doCheck = false;
     postInstall = lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
       app="$out/Applications/Hermes.app/Contents"
       mkdir -p "$app/MacOS" "$app/Resources"

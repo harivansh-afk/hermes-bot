@@ -53,6 +53,7 @@ pub struct BotSummary {
     pub section: Option<String>,
     pub description: String,
     pub model: String,
+    pub provider: String,
     pub is_default: bool,
     pub look_shape: String,
     pub look_color: String,
@@ -69,7 +70,7 @@ pub struct ChatSummary {
     pub last_active_unix: Option<i64>,
     pub pinned: bool,
     pub unread: bool,
-    pub running: bool,
+    pub activity: Activity,
     pub is_bot_chat: bool,
     pub model: String,
     pub source: String,
@@ -85,11 +86,27 @@ impl ChatSummary {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ModelChoice {
-    pub label: String,
     pub model: String,
     pub provider: String,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum ModelCatalog {
+    #[default]
+    Loading,
+    Ready(Vec<ModelChoice>),
+    Failed,
+}
+
+impl ModelCatalog {
+    pub fn choices(&self) -> &[ModelChoice] {
+        match self {
+            Self::Ready(choices) => choices,
+            Self::Loading | Self::Failed => &[],
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +172,28 @@ pub struct Routine {
     pub last_run: Option<String>,
     pub last_status: Option<String>,
     pub prompt_preview: String,
+    pub execution: RoutineExecution,
+    pub notice: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum RoutineExecution {
+    #[default]
+    Idle,
+    Starting,
+    Active {
+        receipt: RoutineReceipt,
+        status: String,
+        stopping: bool,
+    },
+    Finished(String),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoutineReceipt {
+    Admission(hermes_proto::CronSubmitReply),
+    Scheduler(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

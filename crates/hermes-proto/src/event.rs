@@ -18,12 +18,15 @@ pub struct Envelope {
 pub enum Event {
     GatewayReady(GatewayReady),
     SessionInfo(SessionInfo),
+    SessionUsage(SessionUsage),
     SessionUpdated(SessionUpdated),
     SessionTitle(SessionTitle),
     AgentStep(AgentStep),
     MessageStart(MessageStart),
     MessageDelta(MessageDelta),
+    MessageInterim(MessageInterim),
     MessageComplete(MessageComplete),
+    QueueCancelled(String),
     ThinkingDelta(ThinkingDelta),
     ToolGenerating(ToolGenerating),
     ToolStart(ToolStart),
@@ -37,6 +40,8 @@ pub enum Event {
     Subagent(SubagentEvent),
     MessageReaction(MessageReactionEvent),
     CronChanged,
+    SkillsChanged,
+    SessionReclaimed(String),
     SessionReplayGap(SessionReplayGap),
     SessionsChanged(SessionsChanged),
     AgentPrint(AgentPrint),
@@ -58,9 +63,26 @@ pub struct SessionInfo {
     pub revision: Option<u64>,
     pub execution_generation: Option<u64>,
     pub pending: Option<Vec<PendingPrompt>>,
+    pub queue_held: Option<bool>,
     pub title: Option<String>,
     pub model: Option<String>,
     pub provider: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SessionUsage {
+    pub usage: Option<TokenUsage>,
+    pub context_tokens: Option<u64>,
+    pub context_length: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TokenUsage {
+    pub model: String,
+    pub input: u64,
+    pub output: u64,
+    pub total: u64,
+    pub context_estimated: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -202,9 +224,13 @@ pub struct SudoRequest {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct PendingPrompt {
     pub admission_id: String,
+    pub status: String,
+    #[serde(default)]
+    pub steering: bool,
     pub input_id: String,
     pub sequence: u64,
     pub text: String,
+    #[serde(default)]
     pub controls: Vec<String>,
 }
 
@@ -227,11 +253,27 @@ pub struct MessageDelta {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct MessageInterim {
+    pub turn_id: String,
+    pub segment: u64,
+    pub text: String,
+    pub already_streamed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct MessageComplete {
     pub text: String,
     pub reasoning: Option<String>,
     pub status: String,
     pub outcome: String,
+    pub persisted_turn: Option<PersistedTurn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PersistedTurn {
+    pub submission_id: Option<String>,
+    pub user_row_id: Option<u64>,
+    pub final_assistant_row_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -379,11 +421,18 @@ impl Event {
         match kind.as_str() {
             "gateway.ready" => typed(payload).map(Self::GatewayReady),
             "session.info" => typed(payload).map(Self::SessionInfo),
+            "session.usage" => typed(payload).map(Self::SessionUsage),
             "session.updated" => typed(payload).map(Self::SessionUpdated),
             "session.title" => typed(payload).map(Self::SessionTitle),
             "agent.step" => typed(payload).map(Self::AgentStep),
             "message.start" => typed(payload).map(Self::MessageStart),
             "message.delta" => typed(payload).map(Self::MessageDelta),
+            "message.interim" => typed(payload).map(Self::MessageInterim),
+            "message.complete"
+                if payload["outcome"] == "cancelled" && payload["status"].is_null() =>
+            {
+                typed(payload["admission_id"].clone()).map(Self::QueueCancelled)
+            }
             "message.complete" => typed(payload).map(Self::MessageComplete),
             "thinking.delta" => typed(payload).map(Self::ThinkingDelta),
             "tool.generating" => typed(payload).map(Self::ToolGenerating),
@@ -404,6 +453,10 @@ fn extra_event(kind: String, payload: Value) -> serde_json::Result<Event> {
         "todo.updated" => typed(payload).map(Event::TodoUpdated),
         "message.reaction" => typed(payload).map(Event::MessageReaction),
         "cron.changed" => Ok(Event::CronChanged),
+        "skills.changed" => Ok(Event::SkillsChanged),
+        "session.reclaimed" => {
+            typed(payload["stored_session_id"].clone()).map(Event::SessionReclaimed)
+        }
         "session.replay_gap" => typed(payload).map(Event::SessionReplayGap),
         "sessions.changed" => typed(payload).map(Event::SessionsChanged),
         "agent.print" => typed(payload).map(Event::AgentPrint),

@@ -65,7 +65,7 @@ fn verify_model_picker(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, htt
             && window
                 .try_find("inspector-model-button")
                 .and_then(|el| el.label().map(str::to_owned))
-                .is_some_and(|label| label == "a1" || label == "alpha-1")
+                .is_some_and(|label| label == "alpha-1")
     });
     click(cx, handle, "inspector-close");
 
@@ -167,49 +167,94 @@ fn verify_details_routines_skills_and_tools(cx: &mut HeadlessAppContext, handle:
         window.try_find("routine-dialog").is_some()
     });
     click(cx, handle, "routine-dialog-run");
-    let deadline = std::time::Instant::now() + support::STEP_TIMEOUT;
-    loop {
-        click(cx, handle, "routine-dialog-close");
-        wait_until(cx, handle, "routine dialog closed", |window| {
-            window.try_find("routine-dialog").is_none()
-        });
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        click(cx, handle, ("inspector-routine", 0usize));
-        wait_until(cx, handle, "routine dialog reopened", |window| {
-            window.try_find("routine-dialog").is_some()
-                && window.try_find("routine-dialog-runs-loading").is_none()
-        });
-        let has_run = cx
-            .update_window(handle, |_, window, _| {
-                window
+    wait_until(
+        cx,
+        handle,
+        "routine run and automatic history refresh",
+        |window| {
+            window
+                .try_find("routine-dialog-result")
+                .is_some_and(|result| result.label() == Some("Routine run finished."))
+                && window
                     .try_find(("routine-run-row", 0usize))
-                    .and_then(|el| el.label().map(str::to_owned))
-                    .is_some_and(|label| !label.contains("Running"))
-            })
-            .expect("window is open");
-        if has_run {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for routine run row"
-        );
-    }
+                    .is_some_and(|el| el.label().is_some_and(|label| !label.contains("Running")))
+        },
+    );
     click(cx, handle, "routine-dialog-close");
+    verify_routine_editor(cx, handle);
     click(cx, handle, "inspector-close");
 }
 
-fn verify_image_attachment(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
-    let image_path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e-attach.png");
-    std::fs::write(&image_path, PNG_1X1).expect("write test png");
+fn verify_routine_editor(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
+    click(cx, handle, "inspector-new-routine");
+    wait_until(cx, handle, "new routine", |window| {
+        window.try_find("routine-name").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        for (field, value) in [
+            ("routine-name", "Evening summary"),
+            ("routine-schedule", "0 17"),
+            ("routine-prompt", "List today's highlights."),
+        ] {
+            window.click(field, cx);
+            window.input(value, cx);
+        }
+        window.click("routine-editor-save", cx);
+    })
+    .expect("window is open");
+    wait_until(cx, handle, "rejected routine retains draft", |window| {
+        window.try_find("routine-editor-error").is_some()
+            && window.find("routine-name").value() == Some("Evening summary")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("routine-schedule", cx);
+        window.input(" * * *", cx);
+        window.click("routine-editor-save", cx);
+    })
+    .expect("window is open");
+    let row = |window: &Window, name: &str| {
+        (0..2usize).find(|index| {
+            window
+                .try_find(("inspector-routine", *index))
+                .is_some_and(|row| row.label().is_some_and(|label| label.starts_with(name)))
+        })
+    };
+    wait_until(cx, handle, "routine created", |window| {
+        window.try_find("routine-editor").is_none() && row(window, "Evening summary").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        let index = row(window, "Evening summary").unwrap();
+        window.click(("inspector-routine", index), cx);
+    })
+    .expect("window is open");
+    wait_until(cx, handle, "routine detail", |window| {
+        window.try_find("routine-dialog-edit").is_some()
+    });
+    click(cx, handle, "routine-dialog-edit");
+    wait_until(cx, handle, "routine loaded", |window| {
+        window
+            .try_find("routine-prompt")
+            .is_some_and(|field| field.value() == Some("List today's highlights."))
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.input(" revised", cx);
+        window.click("routine-editor-save", cx);
+    })
+    .expect("window is open");
+    wait_until(cx, handle, "routine updated", |window| {
+        window.try_find("routine-editor").is_none()
+            && row(window, "Evening summary revised").is_some()
+    });
+}
 
+fn verify_image_attachment(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
             ImageFormat::Png,
             PNG_1X1.to_vec(),
         )));
         window.click("composer-input", cx);
-        window.press("cmd-v", cx);
+        window.dispatch_action(Box::new(gpui_kit::base::input::Paste), cx);
     })
     .expect("window is open");
 

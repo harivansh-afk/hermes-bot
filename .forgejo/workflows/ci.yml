@@ -9,9 +9,18 @@ on:
 jobs:
   check:
     runs-on: spark
-    timeout-minutes: 60
+    timeout-minutes: 120
+    env:
+      NIX_CONFIG: |
+        max-jobs = 1
+        cores = 4
     steps:
       - uses: actions/checkout@v4
-      - run: nix flake check -L
-      - run: nix flake check -L --system aarch64-darwin
-      - run: nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#cargo-deny -c cargo deny check advisories
+        with:
+          fetch-depth: 0
+      - if: github.event_name == 'push'
+        run: bash ci/check.sh
+      - if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash ci/test-changed.sh --ci

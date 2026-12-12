@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -14,33 +15,32 @@ use gpui_kit::{
 use hermes_avatar::{Color, Identity, pose};
 use hermes_core::{
     Activity, ActivityLine, Attachment, Attention, BotSummary, ChatSummary, Creation, Link,
-    McpServer, ModelChoice, ModelConfirm, Routine, Row, RowId, SlashCommand, Step,
+    McpServer, ModelCatalog, ModelChoice, ModelConfirm, Routine, Row, RowId, SlashCommand, Step,
 };
 
 use crate::avatar::Avatar;
 use crate::avatar_editor::{AvatarEditor, bot_identity, bot_look};
 use crate::blocks::{OpenFileHandler, OpenUrlHandler};
 use crate::cards::AnswerBatchHandler;
-use crate::composer::{
-    Composer, DetachHandler, InterruptHandler, PasteImageHandler, PathsHandler,
-    SendAttachmentsHandler,
-};
+use crate::composer::{Composer, DetachHandler, InterruptHandler, PasteImageHandler, PathsHandler};
 use crate::context_menu::{
-    BotAction, BotActionHandler, ChatMenuCallbacks, ConfirmSpec, ContextMenuState, NamePrompt,
-    NamePromptConfig, NameSubmitHandler, ServerMenuCallbacks, build_bot_menu, build_chat_menu,
-    build_section_menu, build_server_menu, confirm_dialog, context_menu_overlay,
+    BotAction, BotActionHandler, ChatMenuCallbacks, ConfirmSpec, ContextMenuState, MenuAnchor,
+    NamePrompt, NamePromptConfig, NameSubmitHandler, ServerMenuCallbacks, build_bot_menu,
+    build_chat_menu, build_section_menu, build_server_menu, confirm_dialog, context_menu_overlay,
 };
 use crate::form::field_editor_style;
 use crate::header::{ChatHeader, chat_header};
 use crate::inspector::{
-    DetailsCallbacks, DetailsPanel, DetailsTab, SkillItem, StringHandler, inspector,
+    Conversation, DetailsCallbacks, DetailsPanel, DetailsTab, SessionInspector, SkillItem,
+    StringHandler, inspector,
 };
 use crate::model_menu::{ChooseModelHandler, ModelMenu, ModelState, PickModelHandler};
 use crate::motion::WindowPrefs;
 use crate::new_bot::{CreateBotHandler, NewBot, NewBotConfig};
 use crate::palette::{CommandPalette, PaletteAction, PaletteChoice, PaletteSpec};
 use crate::routine_dialog::{
-    RoutineActionHandler, RoutineDialog, RoutineDialogHandlers, RoutineRunItem,
+    RoutineAction, RoutineActionHandler, RoutineDialog, RoutineDialogHandlers, RoutineIntent,
+    RoutineRunItem,
 };
 use crate::settings::{
     AccentMode, SendKey, SettingsModal, SettingsModalSpec, SettingsTab, ThemeMode, UserPrefs,
@@ -60,6 +60,13 @@ use crate::sidebar::{
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 use crate::transcript::{AnswerHandler, ReactHandler, ReplyHandler, Transcript};
+
+mod file_preview;
+pub use file_preview::FilePreview;
+mod routine_editor;
+mod search;
+
+mod queue;
 
 actions!(hermes_ui, [ToggleSidebar]);
 
@@ -96,11 +103,24 @@ enum ResizeDrag {
 
 struct RailPreview {
     profile: String,
-    anchor_y: Pixels,
     chats: Vec<ChatSummary>,
 }
 
+type MediaLoader = Rc<
+    dyn Fn(
+        &str,
+        &mut Window,
+        &mut App,
+    ) -> Option<Result<std::sync::Arc<RenderImage>, ImageCacheError>>,
+>;
+type AttachmentTarget = Rc<RefCell<Option<((String, String), usize)>>>;
+type SkillContentHandler = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
+
+type ChatCopyHandler = Rc<dyn Fn(&str, &str, hermes_core::ChatCopy, &mut Window, &mut App)>;
+
 pub struct BotWindow {
+    attachment_target: AttachmentTarget,
+    media_loader: Option<MediaLoader>,
     bots: Vec<BotSummary>,
     selected: Option<String>,
     shown: Option<String>,
@@ -116,6 +136,8 @@ pub struct BotWindow {
     details_motion: TransitionState<f32>,
     inspector_open: bool,
     routines: Option<Vec<Routine>>,
+    routine_error: Option<String>,
+    inbox: Option<hermes_core::Inbox>,
     creation: Creation,
     new_bot: Option<Entity<NewBot>>,
     transcript: Entity<Transcript>,
@@ -123,7 +145,8 @@ pub struct BotWindow {
     focus_handle: FocusHandle,
     on_select: Option<SelectBotHandler>,
     on_create: Option<CreateBotHandler>,
-    on_inspect: Option<ClickHandler>,
+    on_inspect: Option<StringHandler>,
+    on_inspect_session: Option<SessionInspector>,
     on_sign_out: Option<ClickHandler>,
     on_prefs: Option<PrefsHandler>,
     on_reply: Option<ReplyHandler>,
@@ -131,31 +154,38 @@ pub struct BotWindow {
     user_prefs: UserPrefs,
     chats: Vec<ChatSummary>,
     selected_chat: Option<String>,
+    visits: Vec<(String, String)>,
+    visit: usize,
     server_version: Option<String>,
     palette: Option<Entity<CommandPalette>>,
+    palette_focus: Option<FocusHandle>,
+    history_search: Option<crate::HistorySearch>,
+    find: Option<search::Find>,
     shortcuts: Option<Entity<ShortcutsSheet>>,
     settings_modal: Option<Entity<SettingsModal>>,
+    file_preview: Option<file_preview::Dialog>,
     on_user_prefs: Option<UserPrefsHandler>,
     on_toggle_details: Option<ClickHandler>,
     on_reconnect: Option<ClickHandler>,
-    rows: Vec<Row>,
     drafts: BTreeMap<String, String>,
+    draft_replies: BTreeMap<String, String>,
     details_tab: DetailsTab,
+    reveal_skills: bool,
     skills: Option<Vec<SkillItem>>,
     expanded_skill: Option<String>,
     skill_contents: BTreeMap<String, String>,
     other_skills_open: bool,
     mcp_servers: Option<Vec<McpServer>>,
     steps: Vec<Step>,
+    conversation: Conversation,
+    expanded_child: Option<String>,
     routine_runs: BTreeMap<String, Vec<RoutineRunItem>>,
     routine_dialog: Option<Entity<RoutineDialog>>,
+    routine_editor: Option<routine_editor::Editor>,
+    on_edit_routine: Option<Rc<dyn Fn(hermes_core::RoutineEditRequest) -> bool>>,
     name_editor: Option<(Entity<InputState>, Subscription)>,
-    on_pause_routine: Option<RoutineActionHandler>,
-    on_resume_routine: Option<RoutineActionHandler>,
-    on_delete_routine: Option<RoutineActionHandler>,
-    on_run_routine: Option<RoutineActionHandler>,
-    on_load_routine_runs: Option<RoutineActionHandler>,
-    on_load_skill_content: Option<StringHandler>,
+    on_routine: Option<RoutineActionHandler>,
+    on_load_skill_content: Option<SkillContentHandler>,
     on_open_file: Option<StringHandler>,
     on_drafts: Option<DraftsHandler>,
     on_drop_paths: Option<PathsHandler>,
@@ -167,20 +197,23 @@ pub struct BotWindow {
     rail_timer: Option<Task<()>>,
     rail_target: Option<(String, RailPart)>,
     context_menu: Option<ContextMenuState>,
+    menu_focus: Option<FocusHandle>,
     model: ModelState,
     confirm: Option<ConfirmSpec>,
     name_prompt: Option<Entity<NamePrompt>>,
+    queue: queue::QueueBar,
     inline_rename: Option<(InlineRenameTarget, Entity<InputState>, Subscription)>,
     avatar_editor: Option<Entity<AvatarEditor>>,
     drop_hover: Option<DropTarget>,
     sidebar_actions: SidebarActions,
+    on_chat_copy: Option<ChatCopyHandler>,
     _subscriptions: [Subscription; 2],
 }
 
 impl BotWindow {
     pub fn new(
         state: WindowState,
-        on_send: impl Fn(String, &mut Window, &mut App) + 'static,
+        on_send: impl Fn(hermes_core::Submission, &mut Window, &mut App) -> bool + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -203,6 +236,7 @@ impl BotWindow {
         let composer_entity = cx.entity();
         let composer = cx.new(|cx| {
             let mut composer = Composer::new(placeholder, appearance, on_send, window, cx);
+            composer.set_owner(state.selected.clone(), None);
             composer.set_running(running, cx);
             composer.set_bot_color(bot_color, cx);
             composer.set_on_draft_change(Rc::new(move |text, window, cx| {
@@ -240,6 +274,8 @@ impl BotWindow {
             details_motion,
             inspector_open: false,
             routines: None,
+            routine_error: None,
+            inbox: None,
             creation: Creation::Idle,
             new_bot: None,
             transcript,
@@ -248,6 +284,7 @@ impl BotWindow {
             on_select: None,
             on_create: None,
             on_inspect: None,
+            on_inspect_session: None,
             on_sign_out: None,
             on_prefs: None,
             on_reply: None,
@@ -255,32 +292,41 @@ impl BotWindow {
             user_prefs: UserPrefs::default(),
             chats: Vec::new(),
             selected_chat: None,
+            visits: Vec::new(),
+            visit: 0,
             server_version: None,
             palette: None,
+            palette_focus: None,
+            history_search: None,
+            find: None,
             shortcuts: None,
             settings_modal: None,
+            file_preview: None,
             on_user_prefs: None,
             on_toggle_details: None,
             on_reconnect: None,
-            rows: state.rows,
             drafts: BTreeMap::new(),
+            draft_replies: BTreeMap::new(),
             details_tab: DetailsTab::Activity,
+            reveal_skills: false,
             skills: None,
             expanded_skill: None,
             skill_contents: BTreeMap::new(),
             other_skills_open: false,
             mcp_servers: None,
             steps: Vec::new(),
+            conversation: Conversation::default(),
+            expanded_child: None,
             routine_runs: BTreeMap::new(),
             routine_dialog: None,
+            routine_editor: None,
+            on_edit_routine: None,
             name_editor: None,
-            on_pause_routine: None,
-            on_resume_routine: None,
-            on_delete_routine: None,
-            on_run_routine: None,
-            on_load_routine_runs: None,
+            on_routine: None,
             on_load_skill_content: None,
             on_open_file: None,
+            attachment_target: Rc::default(),
+            media_loader: None,
             on_drafts: None,
             on_drop_paths: None,
             shown_chat: None,
@@ -291,16 +337,19 @@ impl BotWindow {
             rail_timer: None,
             rail_target: None,
             context_menu: None,
+            menu_focus: None,
             model: ModelState {
                 current: bot_model,
                 ..ModelState::default()
             },
             confirm: None,
             name_prompt: None,
+            queue: Default::default(),
             inline_rename: None,
             avatar_editor: None,
             drop_hover: None,
             sidebar_actions: SidebarActions::default(),
+            on_chat_copy: None,
             _subscriptions: [appearance_changed, bounds_changed],
         }
     }
@@ -341,10 +390,53 @@ impl BotWindow {
             .update(cx, |transcript, _| transcript.set_on_open_file(handler));
     }
 
+    pub fn set_media_loader(&mut self, loader: MediaLoader) {
+        self.media_loader = Some(loader);
+    }
+
+    pub(crate) fn media_loader(window: &Window, cx: &App) -> Option<MediaLoader> {
+        let root = window.root::<base::Root>()??;
+        let view = root.read(cx).view().clone().downcast::<Self>().ok()?;
+        view.read(cx).media_loader.clone()
+    }
+
+    pub fn attachment_target(&self) -> AttachmentTarget {
+        self.attachment_target.clone()
+    }
+
+    pub fn set_uploads(&self, uploads: Vec<hermes_core::UploadChip>, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.set_uploads(uploads, cx));
+    }
+
     pub fn set_activity_line(&mut self, line: Option<ActivityLine>, cx: &mut Context<Self>) {
         self.transcript
             .update(cx, |transcript, cx| transcript.set_activity_line(line, cx));
-        cx.notify();
+    }
+
+    pub fn set_conversation(
+        &mut self,
+        session: Option<&hermes_core::Session>,
+        inspection: Option<&std::sync::Arc<hermes_core::Inspection>>,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.conversation.running;
+        let running = session.map(hermes_core::Session::is_running);
+        self.conversation.running = running;
+        let changed = match (&self.conversation.inspection, inspection) {
+            (Some(old), Some(new)) => !std::sync::Arc::ptr_eq(old, new),
+            (None, None) => false,
+            _ => true,
+        };
+        if changed {
+            self.conversation.inspection = inspection.cloned();
+        }
+        if previous != running && (previous.is_none() || running == Some(false)) {
+            self.refresh_session();
+        }
+        if self.conversation.update(session) || changed || previous != running {
+            cx.notify();
+        }
     }
 
     pub fn set_steps(&mut self, steps: &[Step], cx: &mut Context<Self>) {
@@ -361,7 +453,6 @@ impl BotWindow {
     pub fn set_unread_first(&mut self, id: Option<RowId>, cx: &mut Context<Self>) {
         self.transcript
             .update(cx, |transcript, cx| transcript.set_unread_first(id, cx));
-        cx.notify();
     }
 
     fn apply_reply_quote(
@@ -382,7 +473,8 @@ impl BotWindow {
     }
 
     pub fn set_on_answer_batch(&mut self, handler: AnswerBatchHandler, cx: &mut Context<Self>) {
-        crate::cards::set_batch_handler(self.transcript.entity_id(), handler, cx);
+        self.transcript
+            .update(cx, |transcript, _| transcript.on_batch = Some(handler));
     }
 
     pub fn set_on_interrupt(&mut self, handler: InterruptHandler, cx: &mut Context<Self>) {
@@ -398,8 +490,35 @@ impl BotWindow {
         self.on_create = Some(handler);
     }
 
-    pub fn set_on_inspect(&mut self, handler: ClickHandler) {
+    pub fn shows_profile(&self, profile: &str) -> bool {
+        self.selected.as_deref() == Some(profile)
+    }
+
+    pub fn set_on_inspect(&mut self, handler: StringHandler) {
         self.on_inspect = Some(handler);
+    }
+
+    pub fn set_on_inspect_session(&mut self, handler: SessionInspector) {
+        self.on_inspect_session = Some(handler);
+    }
+
+    fn request_inspection(&mut self, child: Option<String>) {
+        let (Some(profile), Some(handler)) = (self.selected.clone(), &self.on_inspect_session)
+        else {
+            return;
+        };
+        let owner = hermes_core::InspectTarget {
+            profile,
+            session_id: self.selected_chat.clone(),
+        };
+        self.conversation.failed = self.link != Link::Online || !handler(owner, child);
+    }
+
+    fn refresh_session(&mut self) {
+        if self.inspector_open && self.details_tab == DetailsTab::Session {
+            self.expanded_child = None;
+            self.request_inspection(None);
+        }
     }
 
     pub fn set_on_sign_out(&mut self, handler: ClickHandler) {
@@ -420,6 +539,26 @@ impl BotWindow {
 
     pub fn set_on_reconnect(&mut self, handler: ClickHandler) {
         self.on_reconnect = Some(handler);
+    }
+
+    pub fn set_on_chat_copy(&mut self, handler: ChatCopyHandler) {
+        self.on_chat_copy = Some(handler);
+    }
+
+    pub fn set_branch_points(&self, points: Option<&BTreeMap<RowId, u64>>, cx: &mut Context<Self>) {
+        let owner = self.shown.as_ref().zip(self.shown_chat.as_ref());
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.set_branch_points(points, cx, || {
+                let (profile, session) = owner?;
+                let handler = self.on_chat_copy.clone()?;
+                let profile = profile.clone();
+                let session = session.clone();
+                Some(Rc::new(move |row, server_id, window, cx| {
+                    let action = hermes_core::ChatCopy::BranchAt { row, server_id };
+                    handler(&profile, &session, action, window, cx);
+                }))
+            });
+        });
     }
 
     pub fn set_sidebar_actions(&mut self, actions: SidebarActions) {
@@ -492,6 +631,7 @@ impl BotWindow {
             return;
         }
         self.chats = chats.to_vec();
+        self.sync_active_bot(cx);
         self.sync_overlays(cx);
         cx.notify();
     }
@@ -518,9 +658,12 @@ impl BotWindow {
         );
         let on_close = Self::handler(cx, |this, window, cx| this.close_palette(window, cx));
         let on_exited = Self::handler(cx, |this, window, cx| this.finish_close_palette(window, cx));
+        self.palette_focus = window.focused(cx);
         let spec = PaletteSpec {
+            profile: self.selected.clone(),
+            search: self.history_search.clone(),
             bots: sidebar_bots(&self.bots),
-            chats: self.chats.clone(),
+            chats: listed_chats(&self.chats, self.selected.as_deref(), &self.drafts).into_owned(),
             theme_mode: self.user_prefs.theme,
             appearance: self.appearance,
             on_choose,
@@ -547,7 +690,11 @@ impl BotWindow {
         if self.palette.take().is_none() {
             return;
         }
-        self.restore_focus(window, cx);
+        let focus = self
+            .palette_focus
+            .take()
+            .unwrap_or_else(|| self.focus_handle.clone());
+        window.focus(&focus, cx);
         cx.notify();
     }
 
@@ -737,8 +884,11 @@ impl BotWindow {
         if cx.stop_active_drag(window) {
             self.drop_hover = None;
             cx.notify();
-        } else if self.context_menu.take().is_some()
+        } else if self.context_menu.is_some() {
+            self.close_menu(window, cx);
+        } else if self.file_preview.take().is_some()
             || self.confirm.take().is_some()
+            || self.model.menu.take().is_some()
             || self.name_prompt.take().is_some()
             || self.avatar_editor.take().is_some()
             || self.inline_rename.take().is_some()
@@ -751,6 +901,8 @@ impl BotWindow {
             self.close_shortcuts(window, cx);
         } else if self.settings_modal.is_some() {
             self.close_settings_modal(window, cx);
+        } else if self.routine_editor.is_some() {
+            self.close_routine_editor(window, cx);
         } else if self.routine_dialog.is_some() {
             self.routine_dialog = None;
             self.restore_focus(window, cx);
@@ -762,6 +914,10 @@ impl BotWindow {
         } else if self.rail_preview.is_some() || self.rail_timer.is_some() {
             self.close_preview();
             cx.notify();
+        } else if self.transcript.update(cx, Transcript::dismiss_overlay) {
+            cx.notify();
+        } else if self.find.is_some() {
+            self.close_find(window, cx);
         } else if self.inspector_open {
             self.close_inspector(cx);
         } else {
@@ -794,12 +950,26 @@ impl BotWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_palette(window, cx);
+        if matches!(choice, PaletteChoice::Message { .. }) {
+            self.finish_close_palette(window, cx);
+        } else {
+            self.close_palette(window, cx);
+        }
         match choice {
             PaletteChoice::Bot(profile) => self.select(&profile, window, cx),
-            PaletteChoice::Chat(chat_id) => {
-                if let Some(profile) = self.selected.clone() {
-                    self.select_bot_and_chat(&profile, Some(&chat_id), window, cx);
+            PaletteChoice::Chat { profile, session } => {
+                self.select_bot_and_chat(&profile, Some(&session), window, cx);
+            }
+            PaletteChoice::Message {
+                profile,
+                session,
+                query,
+                snippet,
+            } => {
+                if self.selected.as_ref() == Some(&profile) {
+                    self.close_find(window, cx);
+                    self.select_bot_and_chat(&profile, Some(&session), window, cx);
+                    self.open_find(query, snippet, window, cx);
                 }
             }
             PaletteChoice::Action(action) => self.run_palette_action(action, window, cx),
@@ -839,10 +1009,11 @@ impl BotWindow {
         }
         if let Some(palette) = &self.palette {
             let bots = sidebar_bots(&self.bots);
-            let chats = self.chats.clone();
+            let chats =
+                listed_chats(&self.chats, self.selected.as_deref(), &self.drafts).into_owned();
             let theme_mode = self.user_prefs.theme;
             palette.update(cx, |palette, cx| {
-                palette.set_data(bots, chats, theme_mode, cx);
+                palette.set_data(bots, chats, theme_mode, self.selected.clone(), cx);
             });
         }
     }
@@ -886,6 +1057,9 @@ impl BotWindow {
     }
 
     pub fn set_bots(&mut self, bots: &[BotSummary], cx: &mut Context<Self>) {
+        if self.bots == bots {
+            return;
+        }
         self.bots = bots.to_vec();
         self.sync_active_bot(cx);
         self.sync_overlays(cx);
@@ -899,18 +1073,46 @@ impl BotWindow {
         avatar_t: f32,
         cx: &mut Context<Self>,
     ) {
+        let refresh = self.now_unix / 60 != now_unix / 60
+            || self.utc_offset != utc_offset
+            || !matches!(
+                self.conversation_activity(),
+                Activity::Idle | Activity::Blocked
+            );
         self.now_unix = now_unix;
         self.utc_offset = utc_offset;
         self.avatar_t = avatar_t;
         self.transcript.update(cx, |transcript, cx| {
             transcript.set_clock(now_unix, utc_offset, avatar_t, cx)
         });
-        cx.notify();
+        if refresh {
+            cx.notify();
+        }
     }
 
     pub fn set_rows(&mut self, rows: &[Row], cx: &mut Context<Self>) {
-        self.rows = rows.to_vec();
+        self.present_rows(rows.to_vec(), cx);
+    }
+
+    pub fn present_rows(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) {
+        self.update_rows(rows, false, cx);
+    }
+
+    fn update_rows(&mut self, mut rows: Vec<Row>, history_changed: bool, cx: &mut Context<Self>) {
         let same_chat = self.shown == self.selected && self.shown_chat == self.selected_chat;
+        rows.retain(|row| {
+            !matches!(
+                row.body,
+                hermes_core::RowBody::Tools { .. } | hermes_core::RowBody::Reasoning { .. }
+            )
+        });
+        if same_chat && self.transcript.read(cx).rows().as_slice() == rows {
+            if history_changed {
+                self.refresh_find(cx);
+                cx.notify();
+            }
+            return;
+        }
         self.shown.clone_from(&self.selected);
         self.shown_chat.clone_from(&self.selected_chat);
         self.transcript.update(cx, |transcript, cx| {
@@ -920,6 +1122,7 @@ impl BotWindow {
                 transcript.show(rows, cx);
             }
         });
+        self.refresh_find(cx);
         cx.notify();
     }
 
@@ -933,6 +1136,20 @@ impl BotWindow {
         }
         self.sync_overlays(cx);
         cx.notify();
+    }
+
+    pub fn set_inbox(&mut self, inbox: Option<&hermes_core::Inbox>, cx: &mut Context<Self>) {
+        if self.inbox.as_ref() != inbox {
+            self.inbox = inbox.cloned();
+            cx.notify();
+        }
+    }
+
+    pub fn set_routine_error(&mut self, error: Option<&str>, cx: &mut Context<Self>) {
+        if self.routine_error.as_deref() != error {
+            self.routine_error = error.map(str::to_owned);
+            cx.notify();
+        }
     }
 
     pub fn set_routines(&mut self, routines: Option<&[Routine]>, cx: &mut Context<Self>) {
@@ -980,7 +1197,7 @@ impl BotWindow {
         if self.on_create.is_none() {
             return;
         }
-        let pending = matches!(self.creation, Creation::Pending { .. });
+        let creation = self.creation.clone();
         let on_create = self.on_create.clone();
         let on_close = Self::handler(cx, |this, window, cx| this.close_new_bot(window, cx));
         let on_exited = Self::handler(cx, |this, window, cx| this.finish_close_new_bot(window, cx));
@@ -988,7 +1205,7 @@ impl BotWindow {
         self.new_bot = Some(cx.new(|cx| {
             NewBot::new(
                 NewBotConfig {
-                    pending,
+                    creation,
                     appearance,
                     on_create,
                     on_close,
@@ -1010,22 +1227,29 @@ impl BotWindow {
         if self.selected == selected {
             return;
         }
+        self.close_find(window, cx);
         self.save_current_draft(cx);
         self.selected = selected;
         self.selected_chat = None;
+        self.chats.clear();
+        self.sync_overlays(cx);
+        self.clear_chat_state(cx);
         let placeholder = composer_placeholder(&self.bots, self.selected.as_deref());
         self.composer.update(cx, |composer, cx| {
             composer.set_placeholder(placeholder, window, cx);
             composer.close_popups(cx);
         });
-        self.model.menu = None;
         self.restore_current_draft(window, cx);
         self.routines = None;
+        self.inbox = None;
+        self.routine_runs.clear();
+        self.skill_contents.clear();
         self.skills = None;
         self.expanded_skill = None;
         self.mcp_servers = None;
         self.name_editor = None;
         self.routine_dialog = None;
+        self.routine_editor = None;
         self.sync_active_bot(cx);
         self.refresh_details(window, cx);
         cx.notify();
@@ -1044,7 +1268,7 @@ impl BotWindow {
         if let Some(palette) = &self.palette {
             palette.update(cx, |palette, cx| palette.set_appearance(appearance, cx));
         }
-        if let Some((menu, _)) = &self.model.menu {
+        if let Some(menu) = &self.model.menu {
             menu.update(cx, |menu, cx| menu.set_appearance(appearance, cx));
         }
         if let Some(sheet) = &self.shortcuts {
@@ -1055,6 +1279,9 @@ impl BotWindow {
         }
         if let Some(dialog) = &self.routine_dialog {
             dialog.update(cx, |dialog, cx| dialog.set_appearance(appearance, cx));
+        }
+        if let Some(editor) = &self.routine_editor {
+            editor.set_appearance(appearance, cx);
         }
         if let Some((editor, _)) = &self.name_editor {
             editor.update(cx, |input, cx| {
@@ -1109,10 +1336,67 @@ impl BotWindow {
         if self.selected_chat == chat_id {
             return;
         }
+        self.close_find(window, cx);
         self.save_current_draft(cx);
         self.selected_chat = chat_id;
+        if let (Some(profile), Some(id)) = (&self.selected, &self.selected_chat)
+            && self
+                .visits
+                .get(self.visit)
+                .is_none_or(|(p, s)| p != profile || s != id)
+        {
+            self.visits.truncate(self.visit + 1);
+            if self.visits.len() == 100 {
+                self.visits.remove(0);
+            }
+            self.visit = self.visits.len();
+            self.visits.push((profile.clone(), id.clone()));
+        }
+        self.clear_chat_state(cx);
+        self.sync_active_bot(cx);
         self.restore_current_draft(window, cx);
         cx.notify();
+    }
+
+    fn navigate(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let mut index = self.visit;
+        while let Some(next) = index.checked_add_signed(delta)
+            && let Some((profile, id)) = self.visits.get(next)
+        {
+            index = next;
+            if !self.bots.iter().any(|bot| &bot.profile == profile)
+                || (self.selected.as_ref() == Some(profile)
+                    && !self.chats.iter().any(|chat| &chat.id == id))
+            {
+                continue;
+            }
+            self.visit = next;
+            let (profile, id) = self.visits[next].clone();
+            self.select_bot_and_chat(&profile, Some(&id), window, cx);
+            return;
+        }
+    }
+
+    fn clear_chat_state(&mut self, cx: &mut Context<Self>) {
+        self.model.menu = None;
+        self.model.models = ModelCatalog::default();
+        self.file_preview = None;
+        self.set_queue(Vec::new(), cx);
+        *self.attachment_target.borrow_mut() = self
+            .selected
+            .clone()
+            .zip(self.selected_chat.clone())
+            .map(|owner| (owner, tokens::COMPOSER_MAX_ATTACHMENTS));
+        self.set_uploads(Vec::new(), cx);
+        self.conversation = Conversation::default();
+        self.expanded_child = None;
+        self.set_reply(None, cx);
+        self.set_steps(&[], cx);
+        self.set_activity_line(None, cx);
+        self.set_attachments(&[], cx);
+        self.set_unread_first(None, cx);
+        self.composer
+            .update(cx, |composer, cx| composer.close_popups(cx));
     }
 
     pub fn set_reply(&mut self, reply: Option<String>, cx: &mut Context<Self>) {
@@ -1133,9 +1417,12 @@ impl BotWindow {
         self.record_draft(text, window, cx);
     }
 
-    pub fn set_models(&mut self, models: &[ModelChoice], cx: &mut Context<Self>) {
-        self.model.models = models.to_vec();
-        if let Some((menu, _)) = &self.model.menu {
+    pub fn set_models(&mut self, models: &ModelCatalog, cx: &mut Context<Self>) {
+        if &self.model.models == models {
+            return;
+        }
+        self.model.models.clone_from(models);
+        if let Some(menu) = &self.model.menu {
             menu.update(cx, |menu, cx| menu.set_models(models, cx));
         }
         cx.notify();
@@ -1152,25 +1439,24 @@ impl BotWindow {
         let Some(on_pick) = self.model.on_pick.clone() else {
             return;
         };
-        let label = self.model.label(&confirm.model);
+        let title = format!("Use {}?", confirm.model);
         let choice = ModelChoice {
-            label: label.clone(),
             model: confirm.model,
             provider: confirm.provider,
         };
         let profile = confirm.profile;
         self.confirm = Some(ConfirmSpec {
-            title: format!("Use {label}?").into(),
+            title: title.into(),
             body: confirm.message.into(),
-            confirm_label: "Use model".into(),
+            confirm_label: "Use model",
             danger: false,
             on_confirm: Rc::new(move |window, cx| on_pick(&profile, &choice, true, window, cx)),
         });
         cx.notify();
     }
 
-    fn set_current_model(&mut self, model: String, cx: &mut Context<Self>) {
-        if let Some((menu, _)) = &self.model.menu {
+    fn set_current_model(&mut self, model: ModelChoice, cx: &mut Context<Self>) {
+        if let Some(menu) = &self.model.menu {
             menu.update(cx, |menu, cx| menu.set_current_model(model.clone(), cx));
         }
         self.model.current = model;
@@ -1198,12 +1484,17 @@ impl BotWindow {
             this.restore_focus(window, cx);
             cx.notify();
         });
-        let models = self.model.models.clone();
-        let current = self.model.current.clone();
-        let appearance = self.appearance;
-        let menu = cx
-            .new(|cx| ModelMenu::new(models, current, appearance, on_choose, on_close, window, cx));
-        self.model.menu = Some((menu, anchor));
+        self.model.menu = Some(cx.new(|cx| {
+            ModelMenu::new(
+                &self.model,
+                anchor,
+                self.appearance,
+                on_choose,
+                on_close,
+                window,
+                cx,
+            )
+        }));
         cx.notify();
     }
 
@@ -1241,12 +1532,28 @@ impl BotWindow {
         cx.notify();
     }
 
+    pub fn routine_history_failed(&mut self, job: &str, message: String, cx: &mut Context<Self>) {
+        if let Some(dialog) = &self.routine_dialog
+            && dialog.read(cx).job_id() == job
+        {
+            dialog.update(cx, |d, cx| d.history_failed(message, cx));
+        }
+    }
+
     pub fn set_routine_runs(
         &mut self,
         job_id: String,
-        runs: Vec<RoutineRunItem>,
+        mut runs: Vec<RoutineRunItem>,
         cx: &mut Context<Self>,
     ) {
+        for run in &mut runs {
+            if let Some(at) = run.started_at
+                && let Some(stamp) =
+                    hermes_blocks::separator_before(None, at, self.now_unix, self.utc_offset)
+            {
+                run.status = format!("{stamp} · {}", run.status);
+            }
+        }
         self.routine_runs.insert(job_id.clone(), runs.clone());
         if let Some(dialog) = &self.routine_dialog
             && dialog.read(cx).job_id() == job_id
@@ -1254,15 +1561,6 @@ impl BotWindow {
             dialog.update(cx, |d, cx| d.set_runs(runs, cx));
         }
         cx.notify();
-    }
-
-    pub fn set_on_send_with_attachments(
-        &mut self,
-        handler: SendAttachmentsHandler,
-        cx: &mut Context<Self>,
-    ) {
-        self.composer
-            .update(cx, |c, _| c.set_on_send_with_attachments(handler));
     }
 
     pub fn set_on_open_models(&mut self, handler: ClickHandler) {
@@ -1301,32 +1599,11 @@ impl BotWindow {
             .update(cx, |c, _| c.set_on_drop_paths(handler));
     }
 
-    pub fn set_on_open_commands(&mut self, handler: ClickHandler, cx: &mut Context<Self>) {
-        self.composer
-            .update(cx, |c, _| c.set_on_open_commands(handler));
+    pub fn set_on_routine(&mut self, handler: RoutineActionHandler) {
+        self.on_routine = Some(handler);
     }
 
-    pub fn set_on_pause_routine(&mut self, handler: RoutineActionHandler) {
-        self.on_pause_routine = Some(handler);
-    }
-
-    pub fn set_on_resume_routine(&mut self, handler: RoutineActionHandler) {
-        self.on_resume_routine = Some(handler);
-    }
-
-    pub fn set_on_delete_routine(&mut self, handler: RoutineActionHandler) {
-        self.on_delete_routine = Some(handler);
-    }
-
-    pub fn set_on_run_routine(&mut self, handler: RoutineActionHandler) {
-        self.on_run_routine = Some(handler);
-    }
-
-    pub fn set_on_load_routine_runs(&mut self, handler: RoutineActionHandler) {
-        self.on_load_routine_runs = Some(handler);
-    }
-
-    pub fn set_on_load_skill_content(&mut self, handler: StringHandler) {
+    pub fn set_on_load_skill_content(&mut self, handler: SkillContentHandler) {
         self.on_load_skill_content = Some(handler);
     }
 
@@ -1345,14 +1622,70 @@ impl BotWindow {
     }
 
     fn draft_key(&self) -> Option<String> {
-        self.selected_chat.clone().or_else(|| self.selected.clone())
+        Some(Self::draft_id(
+            self.selected.as_ref()?,
+            self.selected_chat.as_deref(),
+        ))
+    }
+
+    fn draft_id(profile: &str, session_id: Option<&str>) -> String {
+        match session_id {
+            Some(id) => format!("{profile}\0{id}"),
+            None => profile.to_owned(),
+        }
+    }
+
+    pub fn finish_submission(
+        &mut self,
+        accepted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sent) = self.composer.update(cx, Composer::take_pending) else {
+            return;
+        };
+        if !accepted {
+            return;
+        }
+        let key = Self::draft_id(&sent.profile, sent.session_id.as_deref());
+        let active = self.draft_key().as_ref() == Some(&key);
+        if active {
+            self.save_current_draft(cx);
+        }
+        let text = self
+            .drafts
+            .get(&key)
+            .map(String::as_str)
+            .unwrap_or_default();
+        if text != sent.text || self.draft_replies.get(&key) != sent.reply.as_ref() {
+            return;
+        }
+        self.draft_replies.remove(&key);
+        if self.drafts.remove(&key).is_some()
+            && let Some(handler) = &self.on_drafts
+        {
+            handler(&self.drafts, window, cx);
+        }
+        if active {
+            self.composer.update(cx, |composer, cx| {
+                composer.set_reply(None, cx);
+                composer.set_text("", window, cx);
+            });
+        }
+        cx.notify();
     }
 
     fn save_current_draft(&mut self, cx: &App) {
         let Some(key) = self.draft_key() else {
             return;
         };
-        let text = self.composer.read(cx).text(cx);
+        let composer = self.composer.read(cx);
+        if let Some(reply) = composer.reply() {
+            self.draft_replies.insert(key.clone(), reply.to_owned());
+        } else {
+            self.draft_replies.remove(&key);
+        }
+        let text = composer.text(cx);
         if text.is_empty() {
             self.drafts.remove(&key);
         } else {
@@ -1361,12 +1694,25 @@ impl BotWindow {
     }
 
     fn restore_current_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = &self.selected_chat
+            && let Some(key) = self.draft_key()
+            && !self.drafts.contains_key(&key)
+            && let Some(text) = self.drafts.remove(id)
+        {
+            self.drafts.insert(key, text);
+        }
         let text = self
             .draft_key()
             .and_then(|key| self.drafts.get(&key).cloned())
             .unwrap_or_default();
-        self.composer
-            .update(cx, |composer, cx| composer.set_text(&text, window, cx));
+        let reply = self
+            .draft_key()
+            .and_then(|key| self.draft_replies.remove(&key));
+        self.composer.update(cx, |composer, cx| {
+            composer.set_owner(self.selected.clone(), self.selected_chat.clone());
+            composer.set_reply(reply, cx);
+            composer.set_text(&text, window, cx);
+        });
     }
 
     fn record_draft(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1381,9 +1727,22 @@ impl BotWindow {
         if changed && let Some(handler) = self.on_drafts.clone() {
             handler(&self.drafts, window, cx);
         }
+        if changed
+            && self.chats.iter().any(|chat| {
+                Some(&chat.id) == self.selected_chat.as_ref() && chat.title.trim().is_empty()
+            })
+        {
+            cx.notify();
+        }
     }
 
-    fn open_routine_dialog(&mut self, job_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_routine_dialog(
+        &mut self,
+        job_id: &str,
+        action: RoutineAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(routine) = self
             .routines
             .as_deref()
@@ -1392,45 +1751,34 @@ impl BotWindow {
         else {
             return;
         };
-        if let Some(load) = self.on_load_routine_runs.clone() {
-            load(job_id, window, cx);
-        }
+        action(job_id, RoutineIntent::History, window, cx);
         let cached_runs = self.routine_runs.get(job_id).cloned();
         let entity = cx.entity();
         let handlers = RoutineDialogHandlers {
-            on_run: self
-                .on_run_routine
-                .clone()
-                .unwrap_or_else(|| Rc::new(|_, _, _| {})),
-            on_pause: self
-                .on_pause_routine
-                .clone()
-                .unwrap_or_else(|| Rc::new(|_, _, _| {})),
-            on_resume: self
-                .on_resume_routine
-                .clone()
-                .unwrap_or_else(|| Rc::new(|_, _, _| {})),
+            action,
             on_edit: Rc::new({
                 let entity = entity.clone();
-                move |name, window, cx| {
-                    let prompt = format!("Change the routine \"{name}\": ");
-                    entity.update(cx, |this, cx| this.prefill_composer(prompt, window, cx));
+                move |id, window, cx| {
+                    entity.update(cx, |this, cx| {
+                        this.open_routine_editor(Some(id), window, cx)
+                    });
                 }
             }),
-            on_delete: self
-                .on_delete_routine
-                .clone()
-                .unwrap_or_else(|| Rc::new(|_, _, _| {})),
             on_close: Self::handler(cx, |this, _, cx| {
                 this.routine_dialog = None;
                 cx.notify();
             }),
         };
         let appearance = self.appearance;
-        self.routine_dialog =
-            Some(cx.new(|cx| {
-                RoutineDialog::new(routine, cached_runs, appearance, handlers, window, cx)
-            }));
+        let zone = self
+            .transcript
+            .read(cx)
+            .zone
+            .clone()
+            .unwrap_or(hermes_blocks::TimeZone::UTC);
+        self.routine_dialog = Some(cx.new(|cx| {
+            RoutineDialog::new(routine, cached_runs, appearance, zone, handlers, window, cx)
+        }));
         cx.notify();
     }
 
@@ -1488,7 +1836,16 @@ impl BotWindow {
         }
     }
 
-    fn toggle_skill(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_skill(
+        &mut self,
+        profile: &str,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.shows_profile(profile) {
+            return;
+        }
         if self.expanded_skill.as_deref() == Some(name) {
             self.expanded_skill = None;
             cx.notify();
@@ -1498,20 +1855,49 @@ impl BotWindow {
         if !self.skill_contents.contains_key(name)
             && let Some(handler) = self.on_load_skill_content.clone()
         {
-            handler(name, window, cx);
+            handler(profile, name, window, cx);
         }
         cx.notify();
     }
 
     fn details_callbacks(
         &self,
+        profile: &str,
         close_details: ClickHandler,
         start_details_resize: crate::sidebar::DragStartHandler,
         reset_details: ClickHandler,
         cx: &mut Context<Self>,
     ) -> DetailsCallbacks {
         let entity = cx.entity();
+        let on_routine: RoutineAction = Rc::new({
+            let handler = self.on_routine.clone();
+            let profile = profile.to_owned();
+            move |id, intent, window, cx| {
+                if let Some(send) = &handler {
+                    send(&profile, id, intent, window, cx);
+                }
+            }
+        });
         DetailsCallbacks {
+            on_refresh_session: Self::handler(cx, |this, _, cx| {
+                this.refresh_session();
+                cx.notify();
+            }),
+            on_refresh_inbox: self.on_inspect.clone().map(|inspect| {
+                let profile = profile.to_owned();
+                Rc::new(move |window: &mut Window, cx: &mut App| inspect(&profile, window, cx))
+                    as ClickHandler
+            }),
+            on_mark_result: self.sidebar_actions.on_mark_chat_unread.clone(),
+            on_open_result: Rc::new({
+                let entity = entity.clone();
+                move |profile, sid, window, cx| {
+                    entity.update(cx, |this, cx| {
+                        this.close_inspector(cx);
+                        this.select_bot_and_chat(profile, Some(sid), window, cx);
+                    });
+                }
+            }),
             on_close: close_details,
             on_manage: Rc::new({
                 let entity = entity.clone();
@@ -1526,6 +1912,8 @@ impl BotWindow {
                 move |tab, _, cx| {
                     entity.update(cx, |this, cx| {
                         this.details_tab = tab;
+                        this.reveal_skills = false;
+                        this.refresh_session();
                         cx.notify();
                     });
                 }
@@ -1541,25 +1929,38 @@ impl BotWindow {
             }),
             on_open_routine: Rc::new({
                 let entity = entity.clone();
+                let profile = profile.to_owned();
+                let action = on_routine.clone();
                 move |job_id, window, cx| {
-                    entity.update(cx, |this, cx| this.open_routine_dialog(job_id, window, cx));
+                    entity.update(cx, |this, cx| {
+                        if this.shows_profile(&profile) {
+                            this.open_routine_dialog(job_id, action.clone(), window, cx);
+                        }
+                    });
                 }
             }),
-            on_pause_routine: self
-                .on_pause_routine
-                .clone()
-                .unwrap_or_else(|| Rc::new(|_, _, _| {})),
-            on_resume_routine: self
-                .on_resume_routine
-                .clone()
-                .unwrap_or_else(|| Rc::new(|_, _, _| {})),
+            on_routine,
             on_new_routine: Self::handler(cx, |this, window, cx| {
-                this.prefill_composer("Set up a routine: ", window, cx);
+                this.open_routine_editor(None, window, cx);
+            }),
+            on_toggle_child: Rc::new({
+                let entity = entity.clone();
+                move |id, _, cx| {
+                    entity.update(cx, |this, cx| {
+                        this.expanded_child =
+                            (this.expanded_child.as_deref() != Some(id)).then(|| id.to_owned());
+                        if this.expanded_child.is_some() {
+                            this.request_inspection(Some(id.to_owned()));
+                        }
+                        cx.notify();
+                    });
+                }
             }),
             on_toggle_skill: Rc::new({
                 let entity = entity.clone();
+                let profile = profile.to_owned();
                 move |name, window, cx| {
-                    entity.update(cx, |this, cx| this.toggle_skill(name, window, cx));
+                    entity.update(cx, |this, cx| this.toggle_skill(&profile, name, window, cx));
                 }
             }),
             on_toggle_other_skills: Self::handler(cx, |this, _, cx| {
@@ -1584,8 +1985,24 @@ impl BotWindow {
         self.bots.iter().find(|bot| bot.profile == profile)
     }
 
+    fn conversation_activity(&self) -> Activity {
+        match &self.selected_chat {
+            Some(id) => self
+                .chats
+                .iter()
+                .find(|chat| &chat.id == id)
+                .map_or(Activity::Idle, |chat| chat.activity.clone()),
+            None if self.chats.is_empty() => active_activity(&self.bots, self.selected.as_deref()),
+            None => self
+                .chats
+                .iter()
+                .find(|chat| chat.is_bot_chat)
+                .map_or(Activity::Idle, |chat| chat.activity.clone()),
+        }
+    }
+
     fn sync_active_bot(&mut self, cx: &mut Context<Self>) {
-        let activity = active_activity(&self.bots, self.selected.as_deref());
+        let activity = self.conversation_activity();
         let identity = active_bot_identity(&self.bots, self.selected.as_deref());
         let color = match self.user_prefs.accent {
             AccentMode::Bot => active_bot_color(&self.bots, self.selected.as_deref()),
@@ -1622,6 +2039,7 @@ impl BotWindow {
 
     fn toggle_inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.inspector_open = !self.inspector_open;
+        self.reveal_skills &= self.inspector_open;
         self.refresh_details(window, cx);
         cx.notify();
     }
@@ -1631,6 +2049,7 @@ impl BotWindow {
             return;
         }
         self.inspector_open = false;
+        self.reveal_skills = false;
         cx.notify();
     }
 
@@ -1699,19 +2118,22 @@ impl BotWindow {
     }
 
     fn effective_sidebar_width(&self, window_width: f32) -> f32 {
-        let auto_rail = window_width < self.prefs.sidebar_width + tokens::CHAT_MIN_WIDTH;
+        let available = window_width - tokens::CHAT_MIN_WIDTH;
+        let auto_rail = available < tokens::SIDEBAR_MIN_WIDTH;
         if self.prefs.sidebar_compact || auto_rail {
             tokens::SIDEBAR_RAIL_WIDTH
         } else {
-            self.prefs.sidebar_width
+            self.prefs.sidebar_width.min(available)
         }
     }
 
     fn refresh_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_session();
         if self.inspector_open
+            && let Some(profile) = self.selected.clone()
             && let Some(inspect) = self.on_inspect.clone()
         {
-            inspect(window, cx);
+            window.defer(cx, move |window, cx| inspect(&profile, window, cx));
         }
     }
 
@@ -1753,7 +2175,10 @@ impl BotWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let active_bot = self.active_bot().cloned();
+        let active_bot = self.active_bot().cloned().map(|mut bot| {
+            bot.activity = self.conversation_activity();
+            bot
+        });
         let details_policy = if self.drag == Some(ResizeDrag::Details) {
             Transition::new(Duration::ZERO)
         } else {
@@ -1776,7 +2201,8 @@ impl BotWindow {
         let details_w = self
             .prefs
             .details_width
-            .clamp(tokens::DETAILS_MIN_WIDTH, max_w);
+            .clamp(tokens::DETAILS_MIN_WIDTH, max_w)
+            .min((window_width - 2.0 * tokens::DETAILS_OVERLAY_INSET).max(0.0));
         let docked_take = if details_visible && details_docked {
             details_w * details_progress
         } else {
@@ -1785,7 +2211,8 @@ impl BotWindow {
         let chat_col_w = (window_width - animated_sidebar_w - docked_take).max(0.0);
         self.composer
             .update(cx, |composer, cx| composer.set_pane_width(chat_col_w, cx));
-        let composer_inset = self.composer.read(cx).height() + tokens::COMPOSER_BOTTOM_INSET;
+        let composer_inset =
+            self.composer.read(cx).height() + tokens::COMPOSER_BOTTOM_INSET + self.queue.height();
         self.transcript.update(cx, |transcript, cx| {
             transcript.set_pane_width(chat_col_w);
             transcript.set_bottom_inset(composer_inset, cx);
@@ -1827,20 +2254,32 @@ impl BotWindow {
             cx,
         );
         let details_panel = active_bot.as_ref().filter(|_| details_visible).map(|bot| {
-            let callbacks =
-                self.details_callbacks(close_details, start_details_resize, reset_details, cx);
+            let rows = self.transcript.read(cx).rows().clone();
+            let callbacks = self.details_callbacks(
+                &bot.profile,
+                close_details,
+                start_details_resize,
+                reset_details,
+                cx,
+            );
             inspector(
                 DetailsPanel {
                     bot,
                     routines: self.routines.as_deref(),
+                    routine_error: self.routine_error.as_deref(),
+                    inbox: self.inbox.as_ref(),
+                    clock: (self.now_unix, self.utc_offset),
                     skills: self.skills.as_deref(),
+                    reveal_skills: self.skills.is_some() && std::mem::take(&mut self.reveal_skills),
                     expanded_skill: self.expanded_skill.as_deref(),
                     skill_contents: &self.skill_contents,
                     other_skills_open: self.other_skills_open,
                     mcp_servers: self.mcp_servers.as_deref(),
                     steps: &self.steps,
-                    rows: &self.rows,
-                    model: self.model.label(&self.model.current),
+                    conversation: &self.conversation,
+                    expanded_child: self.expanded_child.as_deref(),
+                    rows: &rows,
+                    model: self.model.current.model.clone(),
                     tab: self.details_tab,
                     name_editor: self.name_editor.as_ref().map(|(e, _)| e),
                     avatar_t: self.avatar_t,
@@ -1869,6 +2308,7 @@ impl BotWindow {
                 link_banner(self.link, palette, self.on_reconnect.clone()),
                 |d, banner| d.child(banner),
             )
+            .children(self.render_find(palette, window, cx))
             .child(body)
             .child(
                 div()
@@ -1891,6 +2331,28 @@ impl BotWindow {
                         .bottom_0()
                         .left_0()
                         .right_0()
+                        .h(px(composer_inset))
+                        .bg(rgb(palette.bg_pane))
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .top(px(-tokens::TRANSCRIPT_END_GAP))
+                                .h(px(tokens::TRANSCRIPT_END_GAP))
+                                .child(crate::surface::vertical_fade(
+                                    palette.bg_pane,
+                                    crate::surface::Fade::Bottom,
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .when_some(self.queue_bar(palette, cx), |d, bar| d.child(bar))
                         .child(self.composer.clone()),
                 )
             })
@@ -1933,14 +2395,7 @@ impl BotWindow {
         }
     }
 
-    fn hover_rail(
-        &mut self,
-        profile: &str,
-        part: RailPart,
-        inside: bool,
-        anchor_y: Pixels,
-        cx: &mut Context<Self>,
-    ) {
+    fn hover_rail(&mut self, profile: &str, part: RailPart, inside: bool, cx: &mut Context<Self>) {
         let target = (profile.to_owned(), part);
         if self.context_menu.is_some() || (!inside && self.rail_target.as_ref() != Some(&target)) {
             return;
@@ -1966,7 +2421,6 @@ impl BotWindow {
                     }
                     RailPreview {
                         profile,
-                        anchor_y,
                         chats: Vec::new(),
                     }
                 });
@@ -2128,6 +2582,36 @@ impl BotWindow {
         cx.notify();
     }
 
+    fn focus_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu_focus = window.focused(cx);
+        self.restore_focus(window, cx);
+    }
+
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        if let Some(focus) = self.menu_focus.take() {
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn menu_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = &mut self.context_menu else {
+            return;
+        };
+        let key = event.keystroke.key.as_str();
+        if !matches!(key, "up" | "down" | "left" | "right" | "enter") {
+            return;
+        }
+        let action = menu.key(key);
+        cx.stop_propagation();
+        cx.notify();
+        if let Some(action) = action {
+            self.close_menu(window, cx);
+            window.defer(cx, move |window, cx| action(window, cx));
+        }
+    }
+
     fn open_bot_menu(
         &mut self,
         anchor: Bounds<Pixels>,
@@ -2135,29 +2619,26 @@ impl BotWindow {
         cx: &mut Context<Self>,
     ) {
         if let Some(bot) = self.active_bot().cloned() {
-            self.open_bot_context(bot, anchor.origin, false, window, cx);
-            if let Some(menu) = &mut self.context_menu {
-                menu.position = point(anchor.left(), anchor.bottom() + px(tokens::MENU_ANCHOR_GAP));
-            }
+            self.open_bot_context(bot, MenuAnchor::BelowLeft(anchor), false, window, cx);
         }
     }
 
     fn open_bot_context(
         &mut self,
         bot: BotSummary,
-        position: Point<Pixels>,
+        anchor: MenuAnchor,
         rail: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle, cx);
+        self.focus_menu(window, cx);
         let sections = self.existing_sections();
         let entity = cx.entity();
         let target = bot.clone();
         let on_action: BotActionHandler = Rc::new(move |action, window, cx| {
             Self::run_bot_action(&entity, &target, rail, action, window, cx);
         });
-        self.context_menu = Some(build_bot_menu(&bot, &sections, position, on_action));
+        self.context_menu = Some(build_bot_menu(&bot, &sections, anchor, on_action));
         cx.notify();
     }
 
@@ -2270,7 +2751,7 @@ impl BotWindow {
         self.confirm = Some(ConfirmSpec {
             title: format!("Delete {}?", bot.name).into(),
             body: "This removes the Bot and its chats from Hermes.".into(),
-            confirm_label: "Delete".into(),
+            confirm_label: "Delete",
             danger: true,
             on_confirm: Rc::new(move |window, cx| {
                 if let Some(h) = actions.on_delete_bot.clone() {
@@ -2281,6 +2762,32 @@ impl BotWindow {
         cx.notify();
     }
 
+    fn chat_copy_actions(
+        &self,
+        profile: &str,
+        chat: &ChatSummary,
+    ) -> Option<(ClickHandler, ClickHandler)> {
+        let handler = self.on_chat_copy.as_ref()?;
+        if self.link != Link::Online
+            || self.selected.as_deref() != Some(profile)
+            || self.selected_chat.as_ref() != Some(&chat.id)
+            || chat.activity != Activity::Idle
+            || !chat.is_chat()
+        {
+            return None;
+        }
+        let bind = |action| -> ClickHandler {
+            let handler = handler.clone();
+            let profile = profile.to_owned();
+            let id = chat.id.clone();
+            Rc::new(move |window, cx| handler(&profile, &id, action, window, cx))
+        };
+        Some((
+            bind(hermes_core::ChatCopy::Branch),
+            bind(hermes_core::ChatCopy::Export),
+        ))
+    }
+
     fn open_chat_context(
         &mut self,
         profile: String,
@@ -2289,7 +2796,7 @@ impl BotWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle, cx);
+        self.focus_menu(window, cx);
         let session_id = chat.id.clone();
         let current_title = chat.title.clone();
         let pinned = chat.pinned;
@@ -2354,7 +2861,7 @@ impl BotWindow {
                     this.confirm = Some(ConfirmSpec {
                         title: format!("Delete {label}?").into(),
                         body: "This chat will be permanently removed.".into(),
-                        confirm_label: "Delete".into(),
+                        confirm_label: "Delete",
                         danger: true,
                         on_confirm: Rc::new(move |window, cx| {
                             if let Some(h) = actions_confirm.on_delete_chat.clone() {
@@ -2371,6 +2878,7 @@ impl BotWindow {
             &chat,
             position,
             ChatMenuCallbacks {
+                copy: self.chat_copy_actions(&profile, &chat),
                 on_rename,
                 on_pin_toggle,
                 on_unread_toggle,
@@ -2387,7 +2895,7 @@ impl BotWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle, cx);
+        self.focus_menu(window, cx);
         let entity = cx.entity();
         let on_rename: ClickHandler = Rc::new({
             let entity = entity.clone();
@@ -2416,7 +2924,7 @@ impl BotWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle, cx);
+        self.focus_menu(window, cx);
         self.context_menu = Some(build_server_menu(
             anchor,
             ServerMenuCallbacks {
@@ -2530,10 +3038,8 @@ impl Render for BotWindow {
         });
         let on_rail_hover: RailHover = Rc::new({
             let entity = entity.clone();
-            move |profile, part, inside, window, cx| {
-                entity.update(cx, |this, cx| {
-                    this.hover_rail(profile, part, inside, window.mouse_position().y, cx)
-                });
+            move |profile, part, inside, _, cx| {
+                entity.update(cx, |this, cx| this.hover_rail(profile, part, inside, cx));
             }
         });
         let on_select_chat = Rc::new({
@@ -2553,7 +3059,7 @@ impl Render for BotWindow {
             let entity = entity.clone();
             move |bot: BotSummary, pos: Point<Pixels>, window: &mut Window, cx: &mut App| {
                 entity.update(cx, |this, cx| {
-                    this.open_bot_context(bot, pos, rail, window, cx)
+                    this.open_bot_context(bot, MenuAnchor::Pointer(pos), rail, window, cx)
                 });
             }
         });
@@ -2628,31 +3134,65 @@ impl Render for BotWindow {
             .as_ref()
             .map(|(target, input, _)| InlineRename { target, input });
 
+        let listed = listed_chats(&self.chats, self.selected.as_deref(), &self.drafts);
+        let rail_popover = self.rail_preview.as_ref().and_then(|preview| {
+            let bot = self
+                .bots
+                .iter()
+                .find(|bot| bot.profile == preview.profile)?;
+            let other;
+            let (chats, selected_chat) = if self.selected.as_ref() == Some(&preview.profile) {
+                (&listed, self.selected_chat.as_deref())
+            } else {
+                other = listed_chats(&preview.chats, Some(&preview.profile), &self.drafts);
+                (&other, None)
+            };
+            let panel = rail_chats_popover(
+                RailPopoverSpec {
+                    bot,
+                    on_hover: on_rail_hover.clone(),
+                    chats,
+                    selected_chat,
+                    palette,
+                    on_select_chat: on_select_chat.clone(),
+                    on_create_chat: on_create_chat.clone(),
+                    on_chat_context: on_chat_context.clone(),
+                    on_dismiss: Self::handler(cx, |this, _, cx| {
+                        this.close_preview();
+                        cx.notify();
+                    }),
+                },
+                window,
+                cx,
+            );
+            Some((bot.profile.as_str(), panel.into_any_element()))
+        });
         let side = sidebar(
             Sidebar {
                 bots: &self.bots,
                 selected: self.selected.as_deref(),
-                chats: &self.chats,
+                chats: &listed,
                 selected_chat: self.selected_chat.as_deref(),
                 server: &self.server,
                 appearance: self.appearance,
                 width: animated_sidebar_w,
                 rail,
+                rail_popover,
                 collapsed_sections: &self.collapsed_sections,
                 hidden_expanded: self.hidden_expanded,
                 inline_rename,
                 drop_hover: self.drop_hover.as_ref(),
                 avatars: &mut self.avatars,
                 on_select,
-                on_rail_hover: on_rail_hover.clone(),
-                on_select_chat: on_select_chat.clone(),
-                on_create_chat: on_create_chat.clone(),
+                on_rail_hover,
+                on_select_chat,
+                on_create_chat,
                 on_new_bot,
                 on_search,
                 on_server,
                 on_resize_start: on_sidebar_resize,
                 on_bot_context,
-                on_chat_context: on_chat_context.clone(),
+                on_chat_context,
                 on_section_context,
                 on_toggle_section,
                 on_toggle_hidden,
@@ -2673,74 +3213,23 @@ impl Render for BotWindow {
             cx,
         );
 
-        let rail_popover = self.rail_preview.as_ref().and_then(|preview| {
-            let bot = self
-                .bots
-                .iter()
-                .find(|bot| bot.profile == preview.profile)?;
-            let active = self.selected.as_ref() == Some(&preview.profile);
-            Some(
-                rail_chats_popover(
-                    RailPopoverSpec {
-                        bot,
-                        anchor_y: preview.anchor_y,
-                        on_hover: on_rail_hover,
-                        chats: if active { &self.chats } else { &preview.chats },
-                        selected_chat: if active {
-                            self.selected_chat.as_deref()
-                        } else {
-                            None
-                        },
-                        palette,
-                        on_select_chat,
-                        on_create_chat,
-                        on_chat_context,
-                        on_dismiss: Self::handler(cx, |this, _, cx| {
-                            this.close_preview();
-                            cx.notify();
-                        }),
-                    },
-                    window,
-                    cx,
-                )
-                .into_any_element(),
-            )
-        });
-        let model_menu_el = self.model.menu.clone().map(|(menu, anchor)| {
+        let model_menu_el = self.model.menu.clone().map(|menu| {
+            let placement = menu.read(cx).placement(window);
             let dismiss = Self::handler(cx, |this, window, cx| {
                 this.model.menu = None;
                 this.restore_focus(window, cx);
                 cx.notify();
             });
-            let anchor = Bounds {
-                origin: tokens::unzoom_point(anchor.origin),
-                size: tokens::unzoom_size(anchor.size),
-            };
-            let viewport_h = tokens::unzoom(window.viewport_size().height);
-            let below = f32::from(anchor.bottom()) + tokens::MENU_ANCHOR_GAP;
-            let fits_below =
-                below + tokens::MODEL_MENU_MAX_HEIGHT + tokens::MENU_VIEWPORT_MARGIN <= viewport_h;
-            let above = viewport_h - f32::from(anchor.top()) + tokens::MENU_ANCHOR_GAP;
             div()
                 .id("model-menu-backdrop")
                 .absolute()
                 .inset_0()
                 .occlude()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| dismiss(window, cx))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(f32::from(anchor.right()) - tokens::MODEL_MENU_WIDTH))
-                        .when(fits_below, |d| d.top(px(below)))
-                        .when(!fits_below, |d| d.bottom(px(above)))
-                        .child(menu),
-                )
+                .child(placement.child(menu))
         });
         let menu_el = self.context_menu.as_ref().map(|menu| {
-            let dismiss = Self::handler(cx, |this, _, cx| {
-                this.context_menu = None;
-                cx.notify();
-            });
+            let dismiss = Self::handler(cx, Self::close_menu);
             let entity = cx.entity();
             let on_submenu = Rc::new(
                 move |sub: Option<SharedString>, _: &mut Window, cx: &mut App| {
@@ -2749,17 +3238,14 @@ impl Render for BotWindow {
                             && m.open_submenu != sub
                         {
                             m.open_submenu = sub;
+                            m.cursor = None;
                             cx.notify();
                         }
                     });
                 },
             );
-            let menu = ContextMenuState {
-                position: tokens::unzoom_point(menu.position),
-                ..menu.clone()
-            };
-            let viewport = tokens::unzoom_size(window.viewport_size());
-            context_menu_overlay(&menu, viewport, palette, dismiss, on_submenu).into_any_element()
+            context_menu_overlay(menu, window.viewport_size(), palette, dismiss, on_submenu)
+                .into_any_element()
         });
         let confirm_el = self.confirm.clone().map(|spec| {
             let on_close = Self::handler(cx, |this, window, cx| {
@@ -2774,10 +3260,30 @@ impl Render for BotWindow {
             confirm_dialog(&spec, palette, on_close, window, cx).into_any_element()
         });
 
+        let routine_editor = self.routine_editor_view(window, cx);
+        let file_preview = self.file_preview_view(palette, window, cx);
         titlebar_drag(div().id("app-window"), window, cx)
             .test_support()
             .key_context("BotWindow")
+            .on_action(cx.listener(Self::find_action))
+            .on_action(cx.listener(Self::next_match))
+            .on_action(cx.listener(Self::previous_match))
+            .on_action(cx.listener(Self::previous_chat))
+            .on_action(cx.listener(Self::next_chat))
+            .on_action(
+                cx.listener(|this, _: &crate::shortcuts::GoBack, window, cx| {
+                    this.navigate(-1, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::shortcuts::GoForward, window, cx| {
+                    this.navigate(1, window, cx)
+                }),
+            )
+            .on_action(cx.listener(Self::toggle_read))
+            .on_action(cx.listener(Self::open_skills))
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::menu_key))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.toggle_sidebar(window, cx);
             }))
@@ -2893,7 +3399,6 @@ impl Render for BotWindow {
             .text_color(rgb(palette.text_primary))
             .child(side)
             .child(main)
-            .children(rail_popover)
             .children(menu_el)
             .children(model_menu_el)
             .children(self.new_bot.clone())
@@ -2901,9 +3406,11 @@ impl Render for BotWindow {
             .children(self.name_prompt.clone())
             .children(confirm_el)
             .children(self.routine_dialog.clone())
+            .children(routine_editor)
             .children(self.settings_modal.clone())
             .children(self.shortcuts.clone())
             .children(self.palette.clone())
+            .children(file_preview)
     }
 }
 
@@ -2915,6 +3422,44 @@ fn bind_keys_once(cx: &mut App) {
     bound.0 = true;
     let bindings = crate::shortcuts::key_bindings(cx);
     cx.bind_keys(bindings);
+}
+
+fn listed_chats<'a>(
+    chats: &'a [ChatSummary],
+    profile: Option<&str>,
+    drafts: &BTreeMap<String, String>,
+) -> std::borrow::Cow<'a, [ChatSummary]> {
+    if chats
+        .iter()
+        .all(|chat| chat.is_bot_chat || !chat.title.trim().is_empty())
+    {
+        return std::borrow::Cow::Borrowed(chats);
+    }
+    let mut listed = Vec::with_capacity(chats.len());
+    for chat in chats {
+        let mut row = chat.clone();
+        if !chat.is_bot_chat && chat.title.trim().is_empty() {
+            let draft = profile
+                .and_then(|p| drafts.get(&format!("{p}\0{}", chat.id)))
+                .or_else(|| drafts.get(&chat.id));
+            row.title = if !chat.preview.trim().is_empty() {
+                chat.preview
+                    .trim()
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            } else if draft.is_some_and(|text| !text.trim().is_empty()) {
+                "Draft".to_owned()
+            } else if chat.activity != Activity::Idle || chat.unread || chat.pinned {
+                "New chat".to_owned()
+            } else {
+                continue;
+            };
+        }
+        listed.push(row);
+    }
+    std::borrow::Cow::Owned(listed)
 }
 
 fn sidebar_bots(bots: &[BotSummary]) -> Vec<BotSummary> {
@@ -2975,10 +3520,14 @@ fn active_bot_identity(bots: &[BotSummary], selected: Option<&str>) -> Identity 
         .map_or_else(|| Identity::from_name("bot"), bot_identity)
 }
 
-fn active_bot_model(bots: &[BotSummary], selected: Option<&str>) -> String {
+fn active_bot_model(bots: &[BotSummary], selected: Option<&str>) -> ModelChoice {
     selected
         .and_then(|profile| bots.iter().find(|bot| bot.profile == profile))
-        .map_or_else(String::new, |bot| bot.model.clone())
+        .map(|bot| ModelChoice {
+            model: bot.model.clone(),
+            provider: bot.provider.clone(),
+        })
+        .unwrap_or_default()
 }
 
 fn composer_placeholder(bots: &[BotSummary], selected: Option<&str>) -> String {

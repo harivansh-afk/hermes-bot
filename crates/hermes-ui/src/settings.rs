@@ -12,7 +12,7 @@ use hermes_avatar::{DockBody, DockColor, DockEdge, DockIcon};
 use hermes_core::Link;
 
 use crate::context_menu::{
-    ContextMenuState, MenuEntry, MenuSection, SubmenuEntry, context_menu_overlay,
+    ContextMenuState, MenuAnchor, MenuEntry, MenuSection, SubmenuEntry, context_menu_overlay,
 };
 use crate::icon::{Icon, icon};
 use crate::motion::{RoundButton, round_button};
@@ -93,7 +93,7 @@ impl Default for UserPrefs {
             accent: AccentMode::Bot,
             send_key: SendKey::Enter,
             busy_send: BusySend::Interrupt,
-            notifications: true,
+            notifications: false,
             notification_sound: true,
             zoom: tokens::ZOOM_DEFAULT,
             dock_icon: DockIcon::default(),
@@ -347,17 +347,13 @@ impl Render for SettingsModal {
                     cx.notify();
                 });
             });
-            let menu = ContextMenuState {
-                position: tokens::unzoom_point(menu.position),
-                ..menu.clone()
-            };
             div()
                 .absolute()
                 .inset_0()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(context_menu_overlay(
-                    &menu,
-                    viewport,
+                    menu,
+                    window.viewport_size(),
                     palette,
                     on_dismiss,
                     Rc::new(|_, _, _| {}),
@@ -804,8 +800,8 @@ fn choice_dropdown(
                     })
                 })
                 .collect();
-            let menu = ContextMenuState::below(
-                anchor,
+            let menu = ContextMenuState::new(
+                MenuAnchor::BelowRight(anchor),
                 tokens::MENU_SUBMENU_WIDTH,
                 vec![MenuSection { items }],
             );
@@ -920,7 +916,18 @@ fn general_panel(
                 ))
                 .child(setting_row(
                     false,
-                    "When the bot is working",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child("When the bot is working")
+                        .when(prefs.busy_send == BusySend::Queue, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(tokens::FONT_SIZE_SM))
+                                    .text_color(rgba(palette.text_secondary))
+                                    .child("⌘↵ interrupts and sends now"),
+                            )
+                        }),
                     palette,
                     choice_dropdown(
                         "settings-busy",
@@ -1006,63 +1013,73 @@ fn dock_icon_section(
             ),
         )
     });
-    let preview = div()
-        .id("settings-dock-preview")
-        .test_support()
-        .p(px(tokens::SETTINGS_ROW_PAD_X))
+    let controls = div()
+        .flex_1()
+        .min_w(px(220.0))
         .flex()
-        .flex_row()
-        .items_end()
-        .gap(px(tokens::SETTINGS_DOCK_PREVIEW_GAP))
-        .children(tokens::SETTINGS_DOCK_PREVIEW_SIZES.map(|size| {
-            let svg = Image::from_bytes(ImageFormat::Svg, icon.svg(size).into_bytes());
-            img(Arc::new(svg)).size(px(size as f32))
-        }));
+        .flex_col()
+        .child(setting_row(
+            true,
+            "Color",
+            palette,
+            choice_dropdown(
+                "settings-dock-color",
+                colors.into(),
+                prefs,
+                palette,
+                on_menu.clone(),
+                on_prefs.clone(),
+            ),
+        ))
+        .child(setting_row(
+            false,
+            "Body",
+            palette,
+            choice_dropdown(
+                "settings-dock-body",
+                bodies.into(),
+                prefs,
+                palette,
+                on_menu.clone(),
+                on_prefs.clone(),
+            ),
+        ))
+        .child(setting_row(
+            false,
+            "Edge",
+            palette,
+            choice_dropdown(
+                "settings-dock-edge",
+                edges.into(),
+                prefs,
+                palette,
+                on_menu,
+                on_prefs,
+            ),
+        ))
+        .children(border_row);
+    let svg = Image::from_bytes(ImageFormat::Svg, icon.svg(64).into_bytes());
+    let preview = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(px(tokens::SETTINGS_ROW_PAD_X))
+        .child(
+            div()
+                .id("settings-dock-preview")
+                .test_support()
+                .size(px(tokens::SETTINGS_DOCK_PREVIEW_SIZE))
+                .child(img(Arc::new(svg)).size_full()),
+        );
     section(
         "Dock icon",
         palette,
         card_box(palette)
-            .child(preview)
-            .child(setting_row(
-                false,
-                "Color",
-                palette,
-                choice_dropdown(
-                    "settings-dock-color",
-                    colors.into(),
-                    prefs,
-                    palette,
-                    on_menu.clone(),
-                    on_prefs.clone(),
-                ),
-            ))
-            .child(setting_row(
-                false,
-                "Body",
-                palette,
-                choice_dropdown(
-                    "settings-dock-body",
-                    bodies.into(),
-                    prefs,
-                    palette,
-                    on_menu.clone(),
-                    on_prefs.clone(),
-                ),
-            ))
-            .child(setting_row(
-                false,
-                "Edge",
-                palette,
-                choice_dropdown(
-                    "settings-dock-edge",
-                    edges.into(),
-                    prefs,
-                    palette,
-                    on_menu,
-                    on_prefs,
-                ),
-            ))
-            .children(border_row),
+            .flex_row()
+            .flex_wrap()
+            .justify_center()
+            .child(controls)
+            .child(preview),
     )
 }
 
@@ -1271,7 +1288,7 @@ fn about_panel(server_version: Option<&str>, palette: Palette) -> AnyElement {
             card_box(palette)
                 .child(setting_row(
                     true,
-                    "Hermes Bot",
+                    "Hermes",
                     palette,
                     value_label("settings-app-version", app_version, palette),
                 ))

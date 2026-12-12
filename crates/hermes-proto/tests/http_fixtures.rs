@@ -1,6 +1,6 @@
 use hermes_proto::{
-    ConfigModelAliases, MediaBytes, RoutineRunsReply, SessionSearchReply, SkillContent,
-    SkillProvenance, SkillsList, decode_http_json,
+    MediaBytes, RoutineRunsReply, SessionSearchReply, SkillContent, SkillProvenance, SkillsList,
+    decode_http_json,
 };
 
 const SKILLS: &[u8] = include_bytes!("../../../fixtures/http/skills.json");
@@ -8,7 +8,6 @@ const SKILL_CONTENT: &[u8] = include_bytes!("../../../fixtures/http/skill_conten
 const SESSIONS_SEARCH: &[u8] = include_bytes!("../../../fixtures/http/sessions_search.json");
 const CRON_RUNS: &[u8] = include_bytes!("../../../fixtures/http/cron_runs.json");
 const MEDIA: &[u8] = include_bytes!("../../../fixtures/http/media.json");
-const CONFIG: &[u8] = include_bytes!("../../../fixtures/http/config.json");
 
 #[test]
 fn skills_fixture_decodes_with_agent_and_bundled_provenance() {
@@ -51,6 +50,19 @@ fn session_search_fixture_decodes() {
 }
 
 #[test]
+fn routine_trigger_and_cancel_identify_the_same_sibling_job() {
+    let trigger: hermes_proto::RoutineTrigger =
+        decode_http_json(include_bytes!("../../../fixtures/http/cron_trigger.json")).unwrap();
+    let cancel: hermes_proto::RoutineCancellation =
+        decode_http_json(include_bytes!("../../../fixtures/http/cron_cancel.json")).unwrap();
+    assert_eq!(trigger.profile, "helper");
+    assert_eq!(trigger.profile, cancel.profile);
+    assert_eq!(trigger.id, cancel.job_id);
+    assert!(!trigger.fire_claim.unwrap().by.is_empty());
+    assert!(!cancel.cancelled);
+}
+
+#[test]
 fn routine_runs_fixture_decodes() {
     let reply: RoutineRunsReply = decode_http_json(CRON_RUNS).expect("cron runs fixture decodes");
     assert_eq!(reply.limit, 10);
@@ -70,16 +82,5 @@ fn media_fixture_decodes_png_bytes() {
         media
             .bytes
             .starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
-    );
-}
-
-#[test]
-fn config_model_aliases_fixture_decodes() {
-    let config: ConfigModelAliases =
-        decode_http_json(CONFIG).expect("config fixture decodes model aliases");
-    let map = config.into_map();
-    assert_eq!(
-        map.get("a1"),
-        Some(&("custom:agents-alpha".to_owned(), "alpha-1".to_owned()))
     );
 }

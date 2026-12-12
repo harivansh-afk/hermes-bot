@@ -32,7 +32,7 @@ fn assert_matches_golden(golden: &str, px: u32) {
         assert_eq!(label, name, "{MADE_BY}");
         let svg = icon.svg(px);
         let header = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="{px}" height="{px}">"#
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-128 -128 1280 1280" width="{px}" height="{px}">"#
         );
         let drawn = svg
             .strip_prefix(&header)

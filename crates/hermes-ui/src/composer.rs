@@ -1,11 +1,14 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::{
     base::{
         RoleOverride,
         input::{
-            InputAccessibility, InputBase, InputEditorStyle, InputEvent, Position, TextareaState,
+            InputAccessibility, InputBase, InputEditorStyle, InputEvent, Paste, Position,
+            TextareaState,
         },
         motion::{Easing, MotionStatus, Transition, TransitionState},
     },
@@ -13,7 +16,7 @@ use gpui_kit::{
     *,
 };
 use hermes_avatar::Color;
-use hermes_core::{Attachment, SlashCommand};
+use hermes_core::{Attachment, SlashCommand, Submission, TurnTarget, UploadChip};
 
 use crate::icon::{Icon, icon};
 use crate::motion::{RoundButton, round_button};
@@ -23,15 +26,24 @@ use crate::surface::PopoverSurface as _;
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, BotAccent, Palette};
 
-pub type SendHandler = Box<dyn Fn(String, &mut Window, &mut App)>;
-pub type SendAttachmentsHandler = Rc<dyn Fn(String, &mut Window, &mut App)>;
+mod actions;
+
+pub type SendHandler = Box<dyn Fn(Submission, &mut Window, &mut App) -> bool>;
 pub type InterruptHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type DetachHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
-pub type PasteImageHandler = Rc<dyn Fn(String, Vec<u8>, &mut Window, &mut App)>;
+type RetryUpload = Rc<dyn Fn(String, u64, &mut Window, &mut App)>;
+pub type PasteImageHandler = Rc<dyn Fn(String, &[u8], &mut Window, &mut App)>;
 pub type PathsHandler = Rc<dyn Fn(Vec<PathBuf>, &mut Window, &mut App)>;
 pub type DraftChangeHandler = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 const MAX_SLASH_ITEMS: usize = 8;
+
+pub(crate) struct PendingDraft {
+    pub profile: String,
+    pub session_id: Option<String>,
+    pub text: String,
+    pub reply: Option<String>,
+}
 
 pub struct Composer {
     input: Entity<TextareaState>,
@@ -39,7 +51,14 @@ pub struct Composer {
     bot_color: Color,
     attach_menu_open: bool,
     attachments: Vec<Attachment>,
+    uploads: Vec<UploadChip>,
+    previews: BTreeMap<String, Arc<RenderImage>>,
+    staged_ids: Vec<String>,
+    retry_online: bool,
+    on_retry_upload: Option<RetryUpload>,
     reply: Option<String>,
+    owner: Option<(String, Option<String>)>,
+    pending: Option<PendingDraft>,
     commands: Vec<SlashCommand>,
     slash_index: usize,
     slash_dismissed: Option<String>,
@@ -54,14 +73,13 @@ pub struct Composer {
     stop_fade: TransitionState<f32>,
     ready_fade: TransitionState<f32>,
     on_send: SendHandler,
-    on_send_with_attachments: Option<SendAttachmentsHandler>,
     on_interrupt: Option<InterruptHandler>,
     on_pick_file: Option<ClickHandler>,
     on_pick_image: Option<ClickHandler>,
     on_detach: Option<DetachHandler>,
     on_paste_image: Option<PasteImageHandler>,
     on_drop_paths: Option<PathsHandler>,
-    on_open_commands: Option<ClickHandler>,
+    actions: actions::Actions,
     on_draft_change: Option<DraftChangeHandler>,
     _subscription: Subscription,
 }
@@ -70,7 +88,7 @@ impl Composer {
     pub fn new(
         placeholder: impl Into<SharedString>,
         appearance: Appearance,
-        on_send: impl Fn(String, &mut Window, &mut App) + 'static,
+        on_send: impl Fn(Submission, &mut Window, &mut App) -> bool + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -106,7 +124,14 @@ impl Composer {
             bot_color: Color::Blue,
             attach_menu_open: false,
             attachments: Vec::new(),
+            uploads: Vec::new(),
+            previews: BTreeMap::new(),
+            staged_ids: Vec::new(),
+            retry_online: false,
+            on_retry_upload: None,
             reply: None,
+            owner: None,
+            pending: None,
             commands: Vec::new(),
             slash_index: 0,
             slash_dismissed: None,
@@ -121,14 +146,13 @@ impl Composer {
             stop_fade: TransitionState::default(),
             ready_fade: TransitionState::default(),
             on_send: Box::new(on_send),
-            on_send_with_attachments: None,
             on_interrupt: None,
             on_pick_file: None,
             on_pick_image: None,
             on_detach: None,
             on_paste_image: None,
             on_drop_paths: None,
-            on_open_commands: None,
+            actions: actions::Actions::default(),
             on_draft_change: None,
             _subscription: subscription,
         }
@@ -174,6 +198,21 @@ impl Composer {
         cx.notify();
     }
 
+    pub(crate) fn set_owner(&mut self, profile: Option<String>, session_id: Option<String>) {
+        self.previews.clear();
+        self.staged_ids.clear();
+        self.owner = profile.map(|profile| (profile, session_id));
+    }
+
+    pub(crate) fn reply(&self) -> Option<&str> {
+        self.reply.as_deref()
+    }
+
+    pub(crate) fn take_pending(&mut self, cx: &mut Context<Self>) -> Option<PendingDraft> {
+        cx.notify();
+        self.pending.take()
+    }
+
     pub fn set_reply(&mut self, reply: Option<String>, cx: &mut Context<Self>) {
         let cleaned = reply.map(|r| r.trim().to_owned()).filter(|r| !r.is_empty());
         if self.reply == cleaned {
@@ -209,6 +248,36 @@ impl Composer {
         }
         self.attachments = attachments.to_vec();
         cx.notify();
+    }
+
+    pub fn set_on_retry_upload(
+        &mut self,
+        retry: impl Fn(String, u64, &mut Window, &mut App) + 'static,
+    ) {
+        self.on_retry_upload = Some(Rc::new(retry));
+    }
+
+    pub fn set_upload_previews(
+        &mut self,
+        staged_ids: Vec<String>,
+        previews: BTreeMap<String, Arc<RenderImage>>,
+        online: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.staged_ids != staged_ids || self.previews != previews || self.retry_online != online
+        {
+            self.staged_ids = staged_ids;
+            self.previews = previews;
+            self.retry_online = online;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_uploads(&mut self, uploads: Vec<UploadChip>, cx: &mut Context<Self>) {
+        if self.uploads != uploads {
+            self.uploads = uploads;
+            cx.notify();
+        }
     }
 
     pub fn set_commands(&mut self, commands: &[SlashCommand], cx: &mut Context<Self>) {
@@ -256,10 +325,6 @@ impl Composer {
         self.on_interrupt = Some(handler);
     }
 
-    pub fn set_on_send_with_attachments(&mut self, handler: SendAttachmentsHandler) {
-        self.on_send_with_attachments = Some(handler);
-    }
-
     pub fn set_on_pick_file(&mut self, handler: ClickHandler) {
         self.on_pick_file = Some(handler);
     }
@@ -278,10 +343,6 @@ impl Composer {
 
     pub fn set_on_drop_paths(&mut self, handler: PathsHandler) {
         self.on_drop_paths = Some(handler);
-    }
-
-    pub fn set_on_open_commands(&mut self, handler: ClickHandler) {
-        self.on_open_commands = Some(handler);
     }
 
     pub fn set_on_draft_change(&mut self, handler: DraftChangeHandler) {
@@ -314,29 +375,44 @@ impl Composer {
     }
 
     pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send(self.busy_send, window, cx);
+    }
+
+    fn send(&mut self, busy: BusySend, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.input.read(cx).value().to_string();
-        if raw.trim().is_empty() && self.attachments.is_empty() {
+        if !self.can_send(&raw) {
             return;
         }
-        let body = match self.reply.take() {
-            Some(quote) => format_reply_payload(&quote, &raw),
-            None => raw,
+        let body = match &self.reply {
+            Some(quote) => format_reply_payload(quote, &raw),
+            None => raw.clone(),
         };
-        self.input.update(cx, |state, cx| state.clean(window, cx));
-        self.slash_dismissed = None;
-        self.slash_index = 0;
-        if let Some(handler) = self.on_draft_change.clone() {
-            handler(String::new(), window, cx);
+        let interrupt = self.running && busy == BusySend::Interrupt;
+        let Some((profile, session_id)) = self.owner.clone() else {
+            return;
+        };
+        let submission = Submission {
+            profile: profile.clone(),
+            session_id: session_id.clone(),
+            attachments: self.attachments.clone(),
+            text: body,
+            interrupt,
+        };
+        if (self.on_send)(submission, window, cx) {
+            self.pending = Some(PendingDraft {
+                profile,
+                session_id,
+                text: raw,
+                reply: self.reply.clone(),
+            });
+            cx.notify();
         }
-        if self.running && self.busy_send == BusySend::Interrupt {
-            self.interrupt(window, cx);
-        }
-        if let Some(handler) = self.on_send_with_attachments.clone() {
-            handler(body, window, cx);
-        } else {
-            (self.on_send)(body, window, cx);
-        }
-        cx.notify();
+    }
+
+    fn can_send(&self, raw: &str) -> bool {
+        self.pending.is_none()
+            && self.uploads.is_empty()
+            && (!raw.trim().is_empty() || !self.attachments.is_empty())
     }
 
     fn handle_enter(
@@ -357,7 +433,12 @@ impl Composer {
         if self.apply_slash_selection(window, cx) {
             return;
         }
-        self.submit(window, cx);
+        let busy = if secondary {
+            BusySend::Interrupt
+        } else {
+            self.busy_send
+        };
+        self.send(busy, window, cx);
     }
 
     fn handle_input_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -367,12 +448,7 @@ impl Composer {
         {
             self.slash_dismissed = None;
         }
-        if slash_query(&value).is_some()
-            && self.commands.is_empty()
-            && let Some(handler) = self.on_open_commands.clone()
-        {
-            handler(window, cx);
-        }
+        self.request_completion(&value);
         self.slash_index = 0;
         if let Some(handler) = self.on_draft_change.clone() {
             handler(value, window, cx);
@@ -417,6 +493,13 @@ impl Composer {
         if self.slash_dismissed.as_deref() == Some(raw_value) {
             return Vec::new();
         }
+        if self.actions.send.is_some() {
+            return if self.actions.query.as_deref() == Some(raw_value) {
+                (0..self.commands.len().min(MAX_SLASH_ITEMS)).collect()
+            } else {
+                Vec::new()
+            };
+        }
         let Some(query) = slash_query(raw_value) else {
             return Vec::new();
         };
@@ -434,64 +517,53 @@ impl Composer {
     }
 
     fn insert_slash_command(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.active_slash_matches(&self.text(cx)).contains(&idx) {
+            return;
+        }
         let Some(cmd) = self.commands.get(idx) else {
             return;
         };
-        let inserted = format!("{} ", cmd.name);
+        let inserted = format!("{} ", cmd.name.trim_end());
         self.prefill(inserted.clone(), window, cx);
+        self.request_completion(&inserted);
         if let Some(handler) = self.on_draft_change.clone() {
             handler(inserted, window, cx);
         }
     }
 
-    fn handle_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn handle_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
-        let paste_chord = (event.keystroke.modifiers.platform || event.keystroke.modifiers.control)
-            && key.eq_ignore_ascii_case("v");
-        if paste_chord && self.try_paste_clipboard_attachment(window, cx) {
+        if key == "enter" && event.keystroke.modifiers.platform && event.keystroke.modifiers.alt {
             cx.stop_propagation();
+            self.steer(cx);
             return;
         }
-        let raw = self.input.read(cx).value().to_string();
-        let matches = self.active_slash_matches(&raw);
-        if !matches.is_empty() {
-            match key {
-                "down" => {
-                    cx.stop_propagation();
-                    self.slash_index = (self.slash_index + 1) % matches.len();
-                    cx.notify();
-                    return;
-                }
-                "up" => {
-                    cx.stop_propagation();
-                    self.slash_index = (self.slash_index + matches.len() - 1) % matches.len();
-                    cx.notify();
-                    return;
-                }
-                "escape" => {
-                    cx.stop_propagation();
-                    self.slash_dismissed = Some(raw);
-                    cx.notify();
-                    return;
-                }
-                _ => {}
-            }
+        if self.menu_key(key, cx) {
+            cx.stop_propagation();
+            cx.notify();
         }
-        if key == "escape" {
-            if self.attach_menu_open {
-                cx.stop_propagation();
-                self.attach_menu_open = false;
-                cx.notify();
-            } else if self.reply.take().is_some() {
-                cx.stop_propagation();
-                cx.notify();
+    }
+
+    fn menu_key(&mut self, key: &str, cx: &App) -> bool {
+        if self.attach_menu_open {
+            if key != "escape" {
+                return false;
             }
+            self.attach_menu_open = false;
+            return true;
         }
+        let raw = self.text(cx);
+        let count = self.active_slash_matches(&raw).len();
+        match (key, count) {
+            ("down", 1..) => self.slash_index = (self.slash_index + 1) % count,
+            ("up", 1..) => self.slash_index = (self.slash_index + count - 1) % count,
+            ("escape", 0) if self.command_hint(&raw).is_none() => {
+                return self.reply.take().is_some();
+            }
+            ("escape", _) => self.slash_dismissed = Some(raw),
+            _ => return false,
+        }
+        true
     }
 
     fn try_paste_clipboard_attachment(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -502,8 +574,8 @@ impl Composer {
             match entry {
                 ClipboardEntry::Image(image) => {
                     if let Some(handler) = self.on_paste_image.clone() {
-                        let filename = image_filename(image.format());
-                        handler(filename, image.bytes().to_vec(), window, cx);
+                        let filename = format!("pasted.{}", image.format().extension());
+                        handler(filename, image.bytes(), window, cx);
                         return true;
                     }
                 }
@@ -594,21 +666,36 @@ impl Composer {
             .child(self.input.clone())
     }
 
-    fn popups(&self, raw_value: &str, palette: Palette, cx: &mut Context<Self>) -> Div {
+    fn popups(
+        &self,
+        raw_value: &str,
+        max_height: Pixels,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let entity = cx.entity();
         let slash_matches = self.active_slash_matches(raw_value);
-        let slash_popup = (!slash_matches.is_empty()).then(|| {
-            slash_menu(
-                &self.commands,
-                &slash_matches,
-                self.slash_index,
-                palette,
-                entity.clone(),
-            )
-        });
+        let hint = self.command_hint(raw_value);
+        let slash_popup = (!self.attach_menu_open && (!slash_matches.is_empty() || hint.is_some()))
+            .then(|| {
+                slash_menu(
+                    &self.commands,
+                    &slash_matches,
+                    hint,
+                    self.slash_index,
+                    max_height,
+                    palette,
+                    entity.clone(),
+                )
+            });
         let attach_popup = self.attach_menu_open.then(|| {
             attach_menu(
-                self.attachments.len() < tokens::COMPOSER_MAX_ATTACHMENTS,
+                self.attachments.len() + self.uploads.len() < tokens::COMPOSER_MAX_ATTACHMENTS,
+                self.actions
+                    .target
+                    .as_ref()
+                    .map(|target| (target.clone(), self.can_steer(raw_value))),
+                max_height,
                 palette,
                 entity,
             )
@@ -621,7 +708,13 @@ impl Composer {
         };
         div()
             .when_some(attach_popup, |d, popup| {
-                d.child(above(div()).left(px(-tokens::BORDER_CONTROL)).child(popup))
+                d.child(
+                    above(div())
+                        .left(px(-tokens::BORDER_CONTROL))
+                        .w(px(tokens::COMPOSER_MENU_WIDTH))
+                        .max_w_full()
+                        .child(popup),
+                )
             })
             .when_some(slash_popup, |d, popup| {
                 d.child(above(div()).left_0().right_0().child(popup))
@@ -635,15 +728,15 @@ impl Render for Composer {
         let accent = tokens::bot_accent(self.bot_color, self.appearance);
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let raw_value = self.input.read(cx).value().to_string();
-        let has_payload = !raw_value.trim().is_empty() || !self.attachments.is_empty();
-        let show_stop = self.running && !has_payload;
+        let has_payload = self.can_send(&raw_value);
+        let has_chips = !self.attachments.is_empty() || !self.uploads.is_empty();
+        let show_stop = self.running && raw_value.trim().is_empty() && !has_chips;
         let wrapped_rows = self.measure_rows(&raw_value, window);
-        let expanded =
-            wrapped_rows.is_some() || !self.attachments.is_empty() || self.reply.is_some();
+        let expanded = wrapped_rows.is_some() || has_chips || self.reply.is_some();
         self.sync_soft_wrap(expanded, window, cx);
         self.height = expanded_height(
             expanded.then(|| wrapped_rows.unwrap_or(1)),
-            !self.attachments.is_empty(),
+            has_chips,
             self.reply.is_some(),
         );
         let target_radius = if expanded {
@@ -719,7 +812,7 @@ impl Render for Composer {
                 stop_alpha,
                 ready_alpha,
                 palette,
-                accent,
+                accent: (self.bot_color != Color::Black).then_some(accent),
             },
             entity.clone(),
             window,
@@ -737,8 +830,7 @@ impl Render for Composer {
             .reply
             .as_deref()
             .map(|quote| reply_banner(quote, accent, palette, entity.clone()));
-        let attach_strip = (!self.attachments.is_empty())
-            .then(|| attachment_strip(&self.attachments, palette, entity.clone()));
+        let attach_strip = has_chips.then(|| attachment_strip(self, palette, entity.clone()));
 
         let inside = |outer: f32| px(outer - tokens::BORDER_HAIRLINE);
         let frame = div()
@@ -753,6 +845,11 @@ impl Render for Composer {
             .shadow(tokens::composer_shadows(palette))
             .occlude()
             .when(wrapped_rows.is_none(), |d| d.key_context("ComposerOneLine"))
+            .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                if this.try_paste_clipboard_attachment(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .capture_key_down(cx.listener(Self::handle_key_down));
 
         let frame = if expanded {
@@ -804,8 +901,20 @@ impl Render for Composer {
                 .child(trailing_controls)
         };
 
+        let popup_height = window.viewport_size().height
+            - px(animated_height
+                + tokens::COMPOSER_BOTTOM_INSET
+                + tokens::COMPOSER_MENU_OFFSET
+                + tokens::TITLEBAR_HEIGHT);
         let container = self
-            .popups(&raw_value, palette, cx)
+            .popups(
+                &raw_value,
+                popup_height
+                    .max(px(tokens::MENU_ROW_HEIGHT
+                        + 2.0 * (tokens::MENU_PAD + tokens::BORDER_HAIRLINE))),
+                palette,
+                cx,
+            )
             .relative()
             .w_full()
             .max_w(px(tokens::CHAT_COLUMN_MAX_WIDTH))
@@ -829,7 +938,7 @@ struct ActionButtonSpec {
     stop_alpha: f32,
     ready_alpha: f32,
     palette: Palette,
-    accent: BotAccent,
+    accent: Option<BotAccent>,
 }
 
 fn action_button(
@@ -839,26 +948,34 @@ fn action_button(
     cx: &mut App,
 ) -> AnyElement {
     let idle_fill: Hsla = rgb(tokens::COMPOSER_SEND_IDLE_FILL).into();
-    let send_bg = lerp_hsla(idle_fill, rgb(spec.accent.cta_bg).into(), spec.ready_alpha);
-    let send_hover = lerp_hsla(
-        idle_fill,
-        rgb(spec.accent.cta_bg_hover).into(),
-        spec.ready_alpha,
-    );
+    let (fill, hover, ink) = match spec.accent {
+        Some(accent) => (
+            accent.cta_bg,
+            accent.cta_bg_hover,
+            spec.palette.text_on_primary,
+        ),
+        None => (
+            spec.palette.bg_primary,
+            spec.palette.bg_primary_hover,
+            spec.palette.text_inverted,
+        ),
+    };
+    let send_bg = lerp_hsla(idle_fill, rgb(fill).into(), spec.ready_alpha);
+    let send_hover = lerp_hsla(idle_fill, rgb(hover).into(), spec.ready_alpha);
     let arrow = Rgba::from(lerp_hsla(
         rgba(tokens::COMPOSER_SEND_IDLE_ICON).into(),
-        rgb(spec.palette.text_on_primary).into(),
+        rgb(ink).into(),
         spec.ready_alpha,
     ));
     let stop_bg: Hsla = rgb(spec.palette.danger_primary).into();
     let stop_hover: Hsla = rgb(spec.palette.danger_primary_hover).into();
     let bg = lerp_hsla(send_bg, stop_bg, spec.stop_alpha);
     let hover_bg = lerp_hsla(send_hover, stop_hover, spec.stop_alpha);
-    let state_marker = match (spec.has_payload, spec.running) {
-        (false, false) => "composer-state-send-disabled",
-        (true, false) => "composer-state-send-ready",
-        (false, true) => "composer-state-stop",
-        (true, true) => "composer-state-send-running",
+    let state_marker = match (spec.show_stop, spec.has_payload, spec.running) {
+        (true, _, _) => "composer-state-stop",
+        (_, false, _) => "composer-state-send-disabled",
+        (_, true, false) => "composer-state-send-ready",
+        (_, true, true) => "composer-state-send-running",
     };
 
     let glyph = div()
@@ -938,15 +1055,23 @@ fn action_button(
     )
 }
 
-fn attach_menu(can_attach: bool, palette: Palette, entity: Entity<Composer>) -> AnyElement {
+fn attach_menu(
+    can_attach: bool,
+    steer: Option<(TurnTarget, bool)>,
+    max_height: Pixels,
+    palette: Palette,
+    entity: Entity<Composer>,
+) -> AnyElement {
     let file_entity = entity.clone();
-    let image_entity = entity;
+    let image_entity = entity.clone();
     div()
         .id("composer-attach-menu")
         .test_support()
         .role(Role::Menu)
         .aria_label("Attach")
-        .w(px(tokens::COMPOSER_MENU_WIDTH))
+        .w_full()
+        .max_h(max_height)
+        .overflow_y_scroll()
         .p(px(tokens::MENU_PAD))
         .rounded(px(tokens::RADIUS_OVERLAY))
         .popover_surface(palette)
@@ -974,6 +1099,22 @@ fn attach_menu(can_attach: bool, palette: Palette, entity: Entity<Composer>) -> 
                 image_entity.update(cx, |this, cx| this.pick_image(window, cx));
             },
         ))
+        .when_some(steer, |menu, (target, enabled)| {
+            menu.child(attach_menu_row(
+                "composer-steer",
+                "Steer turn  ⌥⌘↩",
+                Icon::ArrowUp,
+                enabled,
+                palette,
+                move |_, cx| {
+                    entity.update(cx, |this, cx| {
+                        if this.actions.target.as_ref() == Some(&target) {
+                            this.steer(cx);
+                        }
+                    })
+                },
+            ))
+        })
         .popover_enter("attach-enter")
         .into_any_element()
 }
@@ -991,6 +1132,7 @@ fn attach_menu_row(
         .test_support()
         .role(Role::MenuItem)
         .aria_label(label)
+        .flex_shrink_0()
         .h(px(tokens::MENU_ROW_HEIGHT))
         .px(px(tokens::ROUTINE_ROW_PAD_X))
         .rounded(px(tokens::RADIUS_ROW))
@@ -1016,7 +1158,7 @@ fn attach_menu_row(
             tokens::ROUTINE_ICON_SIZE,
             rgba(palette.icon_secondary),
         ))
-        .child(label)
+        .child(div().min_w_0().truncate().child(label))
 }
 
 fn reply_banner(
@@ -1087,122 +1229,186 @@ fn reply_banner(
         .into_any_element()
 }
 
-fn attachment_strip(
-    attachments: &[Attachment],
-    palette: Palette,
-    entity: Entity<Composer>,
-) -> AnyElement {
+fn attachment_strip(composer: &Composer, palette: Palette, entity: Entity<Composer>) -> AnyElement {
     div()
         .id("composer-attachments")
         .test_support()
         .w_full()
+        .min_w_0()
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
         .pt(px(8.0))
         .px(px(tokens::COMPOSER_TEXT_PAD_X))
         .flex()
         .flex_row()
-        .flex_wrap()
         .gap(px(6.0))
-        .children(attachments.iter().enumerate().map(|(index, att)| {
-            let is_image = att.mime.starts_with("image/");
-            let remove_path = att.path.clone();
-            let remove_entity = entity.clone();
-            let leading = if is_image {
-                let path = PathBuf::from(&att.path);
-                let thumb = if path.is_file() {
-                    img(path)
-                        .w(px(tokens::COMPOSER_ATTACH_THUMB_SIZE))
-                        .h(px(tokens::COMPOSER_ATTACH_THUMB_SIZE))
-                        .rounded(px(tokens::RADIUS_SM))
-                        .object_fit(ObjectFit::Cover)
-                        .into_any_element()
-                } else {
-                    div()
-                        .w(px(tokens::COMPOSER_ATTACH_THUMB_SIZE))
-                        .h(px(tokens::COMPOSER_ATTACH_THUMB_SIZE))
-                        .rounded(px(tokens::RADIUS_SM))
-                        .bg(rgba(palette.bg_active))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon(
-                            Icon::Image,
+        .children(
+            composer
+                .attachments
+                .iter()
+                .map(|att| (&att.path, &att.name, att.mime.starts_with("image/"), None))
+                .chain(
+                    composer
+                        .uploads
+                        .iter()
+                        .map(|upload| (&upload.id, &upload.name, false, upload.retry)),
+                )
+                .enumerate()
+                .map(|(index, (path, name, is_image, retry))| {
+                    let staged_id = composer.staged_ids.get(index);
+                    let remove_path = staged_id.unwrap_or(path).clone();
+                    let remove_entity = entity.clone();
+                    let local = composer.previews.get(&remove_path);
+                    let leading = if local.is_some() || (is_image && staged_id.is_none()) {
+                        let thumb = local
+                            .cloned()
+                            .map(img)
+                            .unwrap_or_else(|| crate::blocks::gateway_image(path))
+                            .size(px(tokens::COMPOSER_ATTACH_THUMB_SIZE))
+                            .rounded(px(tokens::RADIUS_SM))
+                            .object_fit(ObjectFit::Cover)
+                            .with_fallback(move || {
+                                div()
+                                    .size(px(tokens::COMPOSER_ATTACH_THUMB_SIZE))
+                                    .rounded(px(tokens::RADIUS_SM))
+                                    .bg(rgba(palette.bg_active))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon(
+                                        Icon::Image,
+                                        tokens::ROUTINE_ICON_SIZE,
+                                        tokens::ROUTINE_ICON_SIZE,
+                                        rgba(palette.icon_secondary),
+                                    ))
+                                    .into_any_element()
+                            });
+                        div()
+                            .id(("composer-attachment-thumb", index))
+                            .test_support()
+                            .flex_shrink_0()
+                            .child(thumb)
+                            .into_any_element()
+                    } else {
+                        icon(
+                            Icon::Paperclip,
                             tokens::ROUTINE_ICON_SIZE,
                             tokens::ROUTINE_ICON_SIZE,
                             rgba(palette.icon_secondary),
-                        ))
+                        )
                         .into_any_element()
-                };
-                div()
-                    .id(("composer-attachment-thumb", index))
-                    .test_support()
-                    .flex_shrink_0()
-                    .child(thumb)
-                    .into_any_element()
-            } else {
-                icon(
-                    Icon::Paperclip,
-                    tokens::ROUTINE_ICON_SIZE,
-                    tokens::ROUTINE_ICON_SIZE,
-                    rgba(palette.icon_secondary),
-                )
-                .into_any_element()
-            };
+                    };
 
-            div()
-                .id(("composer-attachment", index))
-                .test_support()
-                .role(Role::ListItem)
-                .aria_label(att.name.clone())
-                .h(px(tokens::COMPOSER_ATTACH_CHIP_HEIGHT))
-                .max_w(px(180.0))
-                .px(px(8.0))
-                .rounded(px(tokens::RADIUS_ROW))
-                .bg(rgba(palette.bg_secondary))
-                .border(px(tokens::BORDER_HAIRLINE))
-                .border_color(rgba(palette.border_tertiary))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .child(leading)
-                .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(tokens::FONT_SIZE_XS))
-                        .line_height(px(tokens::LINE_HEIGHT_XS))
-                        .text_color(rgb(palette.text_primary))
-                        .child(att.name.clone()),
-                )
-                .child(
-                    div()
-                        .id(("composer-attachment-remove", index))
+                        .id(("composer-attachment", index))
                         .test_support()
-                        .role(Role::Button)
-                        .aria_label(format!("Remove {}", att.name))
-                        .w(px(18.0))
-                        .h(px(18.0))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgba(palette.bg_hover)))
+                        .role(Role::ListItem)
+                        .aria_label(name.clone())
+                        .flex_shrink_0()
+                        .h(px(tokens::COMPOSER_ATTACH_CHIP_HEIGHT))
+                        .max_w(px(180.0))
+                        .px(px(8.0))
+                        .rounded(px(tokens::RADIUS_ROW))
+                        .bg(rgba(palette.bg_secondary))
+                        .border(px(tokens::BORDER_HAIRLINE))
+                        .border_color(rgba(palette.border_tertiary))
                         .flex()
+                        .flex_row()
                         .items_center()
-                        .justify_center()
-                        .on_click(move |_, window, cx| {
-                            remove_entity
-                                .update(cx, |this, cx| this.detach(&remove_path, window, cx));
+                        .gap(px(6.0))
+                        .child(leading)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(tokens::FONT_SIZE_XS))
+                                .line_height(px(tokens::LINE_HEIGHT_XS))
+                                .text_color(rgb(palette.text_primary))
+                                .child(name.clone()),
+                        )
+                        .when_some(retry, |d, attempt| {
+                            d.child(retry_upload(
+                                composer,
+                                index,
+                                path.clone(),
+                                attempt,
+                                palette,
+                            ))
                         })
-                        .child(icon(Icon::Close, 9.0, 9.0, rgba(palette.icon_secondary))),
-                )
-        }))
+                        .child(
+                            div()
+                                .id(("composer-attachment-remove", index))
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label(format!("Remove {name}"))
+                                .w(px(18.0))
+                                .h(px(18.0))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgba(palette.bg_hover)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_click(move |_, window, cx| {
+                                    remove_entity.update(cx, |this, cx| {
+                                        this.detach(&remove_path, window, cx)
+                                    });
+                                })
+                                .child(icon(Icon::Close, 9.0, 9.0, rgba(palette.icon_secondary))),
+                        )
+                }),
+        )
+        .into_any_element()
+}
+
+fn retry_upload(
+    composer: &Composer,
+    index: usize,
+    id: String,
+    attempt: u64,
+    palette: Palette,
+) -> AnyElement {
+    let retry = composer
+        .on_retry_upload
+        .clone()
+        .filter(|_| composer.retry_online);
+    div()
+        .id(("composer-attachment-retry", index))
+        .test_support()
+        .role(Role::Button)
+        .aria_label(if retry.is_some() {
+            "Retry upload"
+        } else {
+            "Reconnect to retry"
+        })
+        .when(retry.is_none(), |d| d.opacity(0.45))
+        .flex_shrink_0()
+        .size(px(18.0))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when_some(retry, |d, retry| {
+            d.cursor_pointer()
+                .hover(|s| s.bg(rgba(palette.bg_hover)))
+                .on_click(move |_, window, cx| retry(id.clone(), attempt, window, cx))
+        })
+        .child(icon(
+            Icon::Refresh,
+            12.0,
+            12.0,
+            rgba(palette.icon_secondary),
+        ))
         .into_any_element()
 }
 
 fn slash_menu(
     commands: &[SlashCommand],
     matches: &[usize],
+    hint: Option<&str>,
     selected: usize,
+    max_height: Pixels,
     palette: Palette,
     entity: Entity<Composer>,
 ) -> AnyElement {
@@ -1213,7 +1419,7 @@ fn slash_menu(
         .role(Role::Menu)
         .aria_label("Slash commands")
         .w_full()
-        .max_h(px(tokens::COMPOSER_SLASH_MAX_HEIGHT))
+        .max_h(max_height.min(px(tokens::COMPOSER_SLASH_MAX_HEIGHT)))
         .overflow_y_scroll()
         .p(px(tokens::MENU_PAD))
         .rounded(px(tokens::RADIUS_OVERLAY))
@@ -1222,6 +1428,15 @@ fn slash_menu(
         .flex_col()
         .gap(px(2.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .when_some(hint, |menu, hint| {
+            menu.child(
+                div()
+                    .px(px(tokens::ROUTINE_ROW_PAD_X))
+                    .text_size(px(tokens::FONT_SIZE_XS))
+                    .text_color(rgba(palette.text_secondary))
+                    .child(hint.to_owned()),
+            )
+        })
         .children(matches.iter().enumerate().map(|(pos, &cmd_idx)| {
             let cmd = &commands[cmd_idx];
             let click_entity = entity.clone();
@@ -1230,6 +1445,7 @@ fn slash_menu(
                 .test_support()
                 .role(Role::MenuItem)
                 .aria_label(cmd.name.clone())
+                .flex_shrink_0()
                 .h(px(tokens::MENU_ROW_HEIGHT))
                 .px(px(tokens::ROUTINE_ROW_PAD_X))
                 .rounded(px(tokens::RADIUS_ROW))
@@ -1355,21 +1571,6 @@ pub(crate) fn format_reply_payload(quote: &str, text: &str) -> String {
     } else {
         format!("{quoted}\n\n{text}")
     }
-}
-
-fn image_filename(format: ImageFormat) -> String {
-    let ext = match format {
-        ImageFormat::Png => "png",
-        ImageFormat::Jpeg => "jpg",
-        ImageFormat::Webp => "webp",
-        ImageFormat::Gif => "gif",
-        ImageFormat::Bmp => "bmp",
-        ImageFormat::Tiff => "tiff",
-        ImageFormat::Svg => "svg",
-        ImageFormat::Ico => "ico",
-        ImageFormat::Pnm => "pnm",
-    };
-    format!("pasted.{ext}")
 }
 
 fn editor_style(appearance: Appearance) -> InputEditorStyle {

@@ -10,7 +10,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-import websockets
+from fixture_gateway import ready_gateway
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
 
 TOKEN = "fixture-token"
@@ -80,10 +80,12 @@ def ready_port(server: subprocess.Popen) -> int:
     raise SystemExit("hermes exited before it was ready")
 
 
-def fetch_http(port: int, path: str) -> bytes:
+def fetch_http(port: int, path: str, method="GET", body=None) -> bytes:
     request = urllib.request.Request(
         f"http://127.0.0.1:{port}{path}",
-        headers={"X-Hermes-Session-Token": TOKEN},
+        method=method,
+        data=json.dumps(body).encode() if body else None,
+        headers={"X-Hermes-Session-Token": TOKEN, "Content-Type": "application/json"},
     )
     with urllib.request.urlopen(request, timeout=TURN_TIMEOUT_SECONDS) as response:
         return response.read()
@@ -136,8 +138,7 @@ def wait_for_cron_run(port: int, job_id: str) -> bytes:
 
 async def populate_hermes(port: int) -> str:
     url = f"ws://127.0.0.1:{port}/api/ws?token={TOKEN}"
-    async with websockets.connect(url, origin=None) as ws:
-        await asyncio.wait_for(ws.recv(), TURN_TIMEOUT_SECONDS)
+    async with ready_gateway(url, TURN_TIMEOUT_SECONDS) as (ws, _):
         next_id = 1
         next_id, _ = await rpc(
             ws,
@@ -202,6 +203,23 @@ def write_recorded_responses(port: int, job_id: str, media_path: Path, out_dir: 
         (out_dir / filename).write_bytes(body)
 
 
+def record_routine_editor(port: int, out_dir: Path) -> None:
+    path = "/api/cron/jobs"
+    frames = []
+    create = {"name": "Digest", "schedule": "0 9 * * *", "prompt": "Write a digest.\nInclude links."}
+    update = {"updates": {"name": "Evening digest", "schedule": "0 17 * * *", "prompt": "Summarize today."}}
+    for method, body in (("POST", create), ("GET", None), ("PUT", update)):
+        target = f"{path}?profile={PROFILE}"
+        result = json.loads(fetch_http(port, target, method, body))
+        frames.append(dict(method=method, target=target, body=body, result=result))
+        if method == "POST":
+            path += "/" + result["id"]
+    data = json.dumps(frames, indent=2)
+    if TOKEN in data:
+        raise SystemExit("session token leaked into routine editor fixture")
+    (out_dir / "cron_editor.json").write_text(data + "\n")
+
+
 def record_all(out_dir: Path) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     responses = [
@@ -215,6 +233,7 @@ def record_all(out_dir: Path) -> None:
             port = ready_port(server)
             job_id = asyncio.run(populate_hermes(port))
             write_recorded_responses(port, job_id, media_path, out_dir)
+            record_routine_editor(port, out_dir)
         finally:
             server.terminate()
             server.wait()

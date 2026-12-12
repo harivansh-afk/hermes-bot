@@ -173,6 +173,8 @@ fn live_socket_pump_connects_streams_reconnects_and_shuts_down() {
                 session_id: session_id.clone(),
                 text: "hello".to_owned(),
                 submission_id: "live-sub-1".to_owned(),
+                attachments: Vec::new(),
+                clarify_batch: false,
             }),
         )
         .await;
@@ -189,6 +191,8 @@ fn live_socket_pump_connects_streams_reconnects_and_shuts_down() {
                 session_id: session_id.clone(),
                 text: "stream slowly".to_owned(),
                 submission_id: "live-sub-2".to_owned(),
+                attachments: Vec::new(),
+                clarify_batch: false,
             }),
         )
         .await;
@@ -216,6 +220,7 @@ fn live_socket_pump_connects_streams_reconnects_and_shuts_down() {
                 profile: "default".to_owned(),
                 session_id: session_id.clone(),
                 display_projection: true,
+                omit_messages: None,
             }),
         )
         .await;

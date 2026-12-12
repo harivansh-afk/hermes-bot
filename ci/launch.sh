@@ -34,13 +34,34 @@ for bot in $(seq 0 $((CACHED_BOTS - 1))); do
     >"$cache/bots/$(printf '%s' "bot-$bot" | od -An -tx1 | tr -d ' \n').json"
 done
 
-# === 3. Launch until the first frame, RUNS times ===
+# === 3. Sample steady state ===
+if [[ ${2:-} == --idle ]]; then
+  HOME="$home" "$binary" &
+  pid=$!
+  trap 'kill "$pid"; rm -rf "$report" "$home"' EXIT
+  top -pid "$pid" -l 22 -s 1 -stats pid,cpu,mem,time >"$report" &
+  sampler=$!
+  metal_time() {
+    ioreg -a -r -c AGXDeviceUserClient -d 1 | plutil -convert json -o - - |
+      jq -er --arg owner "pid $pid," '[.[] | select(.IOUserClientCreator | startswith($owner)) | .AppUsage[] | select(.API == "Metal") | .accumulatedGPUTime] | add'
+  }
+  sleep 2
+  start=$(metal_time)
+  sleep 18
+  end=$(metal_time)
+  echo "metal_gpu_time_delta" "$((end - start))"
+  wait "$sampler"
+  awk -v pid="$pid" '$1 == pid && ++n > 2 {cpu += $2; mem=$3} END {if (n != 22) exit 1; print "idle_cpu_percent", cpu/(n-2), "memory", mem}' "$report"
+  exit 0
+fi
+
+# === 4. Launch until the first frame, RUNS times ===
 HOME="$home" HERMES_BOT_EXIT_AFTER_FIRST_FRAME=1 hyperfine -N --runs "$RUNS" --export-json "$report" "$binary" >/dev/null
 
-# === 4. Fail when the app discarded the seeded cache ===
+# === 5. Fail when the app discarded the seeded cache ===
 test -s "$cache/roster.json"
 
-# === 5. Compare with the budgets ===
+# === 6. Compare with the budgets ===
 jq --argjson max_ms "$MAX_MEDIAN_MS" --argjson max_rss "$MAX_RSS_MIB" --argjson max_bin "$MAX_BINARY_MIB" \
   --argjson binary_bytes "$(wc -c <"$binary")" '
   .results[0].measurements as $m

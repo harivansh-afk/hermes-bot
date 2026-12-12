@@ -18,7 +18,7 @@ use crate::avatar::Avatar;
 use crate::avatar_editor::{bot_identity, bot_look};
 use crate::icon::{Icon, icon};
 use crate::motion::{RoundButton, round_button};
-use crate::surface::PopoverSurface as _;
+use crate::surface::{Fade, PopoverSurface as _, local_popover, paint_fade};
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
@@ -40,22 +40,14 @@ pub type MarkBotUnreadHandler = Rc<dyn Fn(&str, bool, &mut Window, &mut App)>;
 pub type RenameBotHandler = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
 pub type SaveLookHandler = Rc<dyn Fn(&str, BotLook, &mut Window, &mut App)>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BotLook {
-    pub shape: String,
-    pub desktop_shape: String,
-    pub color: String,
-    pub extras: Vec<String>,
-}
+pub use hermes_core::BotLook;
 
-impl From<Look> for BotLook {
-    fn from(look: Look) -> Self {
-        Self {
-            shape: look.shape.as_str().to_owned(),
-            desktop_shape: look.nearest_desktop_shape().to_owned(),
-            color: look.color.as_str().to_owned(),
-            extras: look.extras.names().into_iter().map(str::to_owned).collect(),
-        }
+pub(crate) fn saved_look(look: Look) -> BotLook {
+    BotLook {
+        shape: look.shape.as_str().to_owned(),
+        desktop_shape: look.nearest_desktop_shape().to_owned(),
+        color: look.color.as_str().to_owned(),
+        extras: look.extras.names().into_iter().map(str::to_owned).collect(),
     }
 }
 
@@ -198,14 +190,14 @@ impl SidebarAvatars {
                 entry.last_state = state;
                 entry.size = size;
                 entry.appearance = appearance;
-                entry.view = Avatar::animated(entry.rig.clone(), size, appearance, cx);
+                entry.view = Avatar::roster(entry.rig.clone(), size, appearance, cx);
             }
             return entry.view.clone();
         }
         let mut rig = AvatarRig::new(identity);
         rig.set_state(state);
         let rig = Rc::new(RefCell::new(rig));
-        let view = Avatar::animated(rig.clone(), size, appearance, cx);
+        let view = Avatar::roster(rig.clone(), size, appearance, cx);
         self.entries.insert(
             bot.profile.clone(),
             CachedAvatar {
@@ -303,7 +295,6 @@ impl Render for BotDragGhost {
     }
 }
 
-const BOT_CHAT_TITLE: &str = "Bot Chat";
 const UNTITLED_CHAT: &str = "Untitled chat";
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RailPart {
@@ -322,6 +313,7 @@ pub(crate) struct Sidebar<'a> {
     pub appearance: Appearance,
     pub width: f32,
     pub rail: bool,
+    pub rail_popover: Option<(&'a str, AnyElement)>,
     pub collapsed_sections: &'a HashSet<String>,
     pub hidden_expanded: bool,
     pub inline_rename: Option<InlineRename<'a>>,
@@ -378,30 +370,10 @@ pub(crate) fn activity_to_avatar_state(activity: &Activity) -> State {
     }
 }
 
-pub(crate) fn visible_chats_for_selected(chats: &[ChatSummary]) -> Vec<ChatSummary> {
-    let mut list: Vec<ChatSummary> = chats
+fn side_chats(chats: &[ChatSummary]) -> impl Iterator<Item = &ChatSummary> {
+    chats
         .iter()
-        .filter(|chat| chat.is_chat())
-        .cloned()
-        .collect();
-    if !list.iter().any(|c| c.is_bot_chat) {
-        list.insert(
-            0,
-            ChatSummary {
-                id: "bot-chat".to_owned(),
-                title: BOT_CHAT_TITLE.to_owned(),
-                preview: String::new(),
-                last_active_unix: None,
-                pinned: false,
-                unread: false,
-                running: false,
-                is_bot_chat: true,
-                model: String::new(),
-                source: String::new(),
-            },
-        );
-    }
-    list
+        .filter(|chat| !chat.is_bot_chat && chat.is_chat())
 }
 
 pub(crate) fn roster_order<'a>(
@@ -466,6 +438,15 @@ pub(crate) fn sidebar(
     let (pinned, unpinned) = roster_order(&shown);
 
     let header = (!props.rail).then(|| sidebar_header(&props, palette, window, cx));
+    let id = if props.rail {
+        "rail-scroll"
+    } else {
+        "roster-scroll"
+    };
+    let scroll = window
+        .use_keyed_state(id, cx, |_, _| ScrollHandle::new())
+        .read(cx)
+        .clone();
     let roster = if props.rail {
         rail_roster(
             &pinned,
@@ -473,6 +454,7 @@ pub(crate) fn sidebar(
             &mut props,
             &mut visible_profiles,
             palette,
+            &scroll,
             cx,
         )
         .into_any_element()
@@ -484,7 +466,8 @@ pub(crate) fn sidebar(
             row_top: 0.0,
             next_row: 0,
         };
-        expanded_roster(&mut pass, &pinned, &unpinned, &hidden, window, cx).into_any_element()
+        expanded_roster(&mut pass, &pinned, &unpinned, &hidden, &scroll, window, cx)
+            .into_any_element()
     };
     props.avatars.retain_visible(&visible_profiles);
 
@@ -509,6 +492,39 @@ pub(crate) fn sidebar(
         .border_color(rgba(palette.border_tertiary))
         .children(header)
         .child(roster)
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |_, _, window, _| {
+                    let bounds = scroll.bounds();
+                    let offset = -scroll.offset().y;
+                    let limit = px(tokens::SIDEBAR_FOOTER_FADE).min(bounds.size.height / 3.0);
+                    let top = offset.min(limit);
+                    let bottom = (scroll.max_offset().y - offset).min(limit);
+                    if top > px(0.0) {
+                        paint_fade(
+                            Bounds::new(bounds.origin, size(bounds.size.width, top)),
+                            palette.bg_sidebar,
+                            Fade::Top,
+                            window,
+                        );
+                    }
+                    if bottom > px(0.0) {
+                        paint_fade(
+                            Bounds::new(
+                                point(bounds.left(), bounds.bottom() - bottom),
+                                size(bounds.size.width, bottom),
+                            ),
+                            palette.bg_sidebar,
+                            Fade::Bottom,
+                            window,
+                        );
+                    }
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
         .child(footer)
         .child(
             div()
@@ -691,6 +707,7 @@ fn expanded_roster(
     pinned: &[&BotSummary],
     unpinned: &[&BotSummary],
     hidden: &[BotSummary],
+    scroll: &ScrollHandle,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
@@ -731,6 +748,7 @@ fn expanded_roster(
         .pb(px(tokens::SIDEBAR_FOOTER_FADE))
         .flex_1()
         .min_h_0()
+        .track_scroll(scroll)
         .overflow_y_scroll()
         .flex()
         .flex_col()
@@ -972,7 +990,6 @@ fn pinned_tile(
     let on_ctx = props.on_bot_context.clone();
     let on_drop = props.on_drop_bot.clone();
     let on_hover = props.on_drop_hover.clone();
-    let attention_color = attention_color(bot.attention, palette);
     let hovered = hover_flag(format!("pinned-hover-{}", bot.profile), window, cx);
     let show_card = *hovered.read(cx) && !cx.has_active_drag();
     let attend = props.avatars.attend(&bot.profile);
@@ -1039,20 +1056,6 @@ fn pinned_tile(
                 ))
                 .when(bot.is_default, |d| {
                     d.child(star_badge(StarSize::Tile, palette, selected, group.clone()))
-                })
-                .when_some(attention_color, |d, color| {
-                    d.child(
-                        div()
-                            .id("roster-unread")
-                            .test_support()
-                            .absolute()
-                            .top(px(0.0))
-                            .right(px(0.0))
-                            .w(px(tokens::UNREAD_DOT_PINNED))
-                            .h(px(tokens::UNREAD_DOT_PINNED))
-                            .rounded_full()
-                            .bg(rgb(color)),
-                    )
                 }),
         )
         .child(
@@ -1066,7 +1069,20 @@ fn pinned_tile(
                 .child(bot.name.clone()),
         )
         .when(show_card, |d| {
-            d.child(deferred(preview_card(bot, props.appearance, palette)))
+            let tile = Bounds::new(
+                Point::default(),
+                size(
+                    px(tokens::PINNED_TILE_WIDTH),
+                    px(tokens::PINNED_TILE_HEIGHT),
+                ),
+            );
+            d.child(local_popover(
+                anchored().attach(tile, Anchor::TopRight).offset(point(
+                    px(tokens::PREVIEW_CARD_GAP),
+                    px(tokens::PREVIEW_CARD_OFFSET_Y),
+                )),
+                preview_card(bot, props.appearance, palette),
+            ))
         })
         .into_any_element()
 }
@@ -1077,9 +1093,7 @@ fn preview_card(bot: &BotSummary, appearance: Appearance, palette: Palette) -> i
         .test_support()
         .role(Role::Tooltip)
         .aria_label(bot.name.clone())
-        .absolute()
-        .left(px(tokens::PINNED_TILE_WIDTH + tokens::PREVIEW_CARD_GAP))
-        .top(px(tokens::PREVIEW_CARD_OFFSET_Y))
+        .flex_shrink_0()
         .w(px(tokens::PREVIEW_CARD_WIDTH))
         .px(px(tokens::PREVIEW_CARD_PAD_X))
         .pt(px(tokens::PREVIEW_CARD_PAD_TOP))
@@ -1309,18 +1323,14 @@ fn chat_reveal(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let open = props.selected == Some(profile)
-        && props
-            .chats
-            .iter()
-            .any(|chat| chat.is_chat() && !chat.is_bot_chat);
+    let open = props.selected == Some(profile) && side_chats(props.chats).next().is_some();
     let shown = window.use_keyed_state(
         SharedString::from(format!("sidebar-chats-shown-{profile}")),
         cx,
         |_, _| Vec::<ChatSummary>::new(),
     );
     if open {
-        let chats = visible_chats_for_selected(props.chats);
+        let chats = side_chats(props.chats).cloned().collect();
         shown.update(cx, |shown, _| *shown = chats);
     }
     let progress = transition(
@@ -1374,10 +1384,7 @@ fn nested_chat_list(
 ) -> impl IntoElement {
     let selected_chat = props.selected_chat;
     let rows = chats.iter().map(|chat| {
-        let active = match selected_chat {
-            Some(sid) => chat.id == sid,
-            None => chat.is_bot_chat,
-        };
+        let active = selected_chat == Some(chat.id.as_str());
         chat_subrow(profile, chat, active, props, palette, window, cx).into_any_element()
     });
     let new_chat = new_chat_subrow(profile, palette, props.on_create_chat.clone());
@@ -1484,18 +1491,7 @@ fn chat_subrow(
                         )),
                 )
             })
-            .when(chat.running, |d| {
-                d.child(chat_dot(
-                    format!("chat-running-{}", chat.id),
-                    palette.success_primary,
-                ))
-            })
-            .when(chat.unread, |d| {
-                d.child(chat_dot(
-                    format!("chat-unread-{}", chat.id),
-                    palette.accent_primary,
-                ))
-            })
+            .children(chat_dot(chat, "chat", palette))
             .into_any_element()
     };
 
@@ -1507,15 +1503,25 @@ fn chat_subrow(
         .child(inner)
 }
 
-fn chat_dot(id: String, color: u32) -> impl IntoElement {
-    div()
-        .id(SharedString::from(id))
-        .test_support()
-        .w(px(tokens::CHAT_DOT_SIZE))
-        .h(px(tokens::CHAT_DOT_SIZE))
-        .rounded_full()
-        .flex_shrink_0()
-        .bg(rgb(color))
+fn chat_dot(chat: &ChatSummary, prefix: &str, palette: Palette) -> Option<impl IntoElement> {
+    let (state, color) = if chat.activity != Activity::Idle {
+        ("running", palette.success_primary)
+    } else if chat.unread {
+        ("unread", palette.accent_primary)
+    } else {
+        return None;
+    };
+    let id = format!("{prefix}-{state}-{}", chat.id);
+    Some(
+        div()
+            .id(SharedString::from(id))
+            .test_support()
+            .w(px(tokens::CHAT_DOT_SIZE))
+            .h(px(tokens::CHAT_DOT_SIZE))
+            .rounded_full()
+            .flex_shrink_0()
+            .bg(rgb(color)),
+    )
 }
 
 fn limit_chats(
@@ -1537,10 +1543,7 @@ fn limit_chats(
     } else {
         if let Some(index) = chats
             .iter()
-            .position(|chat| match selected {
-                Some(id) => chat.id == id,
-                None => chat.is_bot_chat,
-            })
+            .position(|chat| selected == Some(chat.id.as_str()))
             .filter(|&index| index >= LIMIT)
         {
             chats.swap(LIMIT - 1, index);
@@ -1612,9 +1615,7 @@ fn new_chat_subrow(
 }
 
 fn chat_display_title(chat: &ChatSummary) -> String {
-    if chat.is_bot_chat {
-        BOT_CHAT_TITLE.to_owned()
-    } else if chat.title.trim().is_empty() {
+    if chat.title.trim().is_empty() {
         UNTITLED_CHAT.to_owned()
     } else {
         chat.title.clone()
@@ -1822,6 +1823,7 @@ fn rail_roster(
     props: &mut Sidebar<'_>,
     visible_profiles: &mut HashSet<String>,
     palette: Palette,
+    scroll: &ScrollHandle,
     cx: &mut App,
 ) -> impl IntoElement {
     let mut item = |bot: &&BotSummary, height: f32| {
@@ -1843,8 +1845,9 @@ fn rail_roster(
         .test_support()
         .flex_1()
         .min_h_0()
+        .track_scroll(scroll)
         .overflow_y_scroll()
-        .pt(px(tokens::RAIL_TOP))
+        .mt(px(tokens::RAIL_TOP).max(gpui_kit::px(38.0)))
         .flex()
         .flex_col()
         .items_center()
@@ -1884,13 +1887,13 @@ fn rail_item(
     let bot_ctx = bot.clone();
     let on_select = props.on_select.clone();
     let on_ctx = props.on_bot_context.clone();
-    let attention_color = attention_color(bot.attention, palette);
     let group = SharedString::from(format!("roster-row-{}", bot.profile));
     let slop = if bot.pinned {
         0.0
     } else {
         tokens::ROSTER_ROW_PITCH - tokens::RAIL_ROW_HEIGHT
     };
+    let preview = props.rail_popover.take_if(|(name, _)| *name == profile);
 
     div()
         .id(group.clone())
@@ -1910,6 +1913,14 @@ fn rail_item(
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             cx.stop_propagation();
             on_ctx(bot_ctx.clone(), event.position, window, cx);
+        })
+        .when_some(preview, |row, (_, panel)| {
+            let x = (props.width + tokens::SIDEBAR_EDGE_WIDTH + tokens::RAIL_ITEM_WIDTH) / 2.0
+                + tokens::RAIL_POPOVER_OFFSET_X;
+            row.child(local_popover(
+                anchored().position(point(px(x), px(height / 2.0 - tokens::CHAT_SUBROW_HEIGHT))),
+                panel,
+            ))
         })
         .child(
             div()
@@ -1940,20 +1951,6 @@ fn rail_item(
                         ))
                         .when(bot.is_default, |d| {
                             d.child(star_badge(StarSize::Row, palette, selected, group.clone()))
-                        })
-                        .when_some(attention_color, |d, color| {
-                            d.child(
-                                div()
-                                    .id("roster-unread")
-                                    .test_support()
-                                    .absolute()
-                                    .top(px(0.0))
-                                    .right(px(0.0))
-                                    .w(px(tokens::UNREAD_DOT_ROW))
-                                    .h(px(tokens::UNREAD_DOT_ROW))
-                                    .rounded_full()
-                                    .bg(rgb(color)),
-                            )
                         }),
                 ),
         )
@@ -1961,7 +1958,6 @@ fn rail_item(
 }
 
 pub(crate) struct RailPopoverSpec<'a> {
-    pub anchor_y: Pixels,
     pub on_hover: RailHover,
     pub bot: &'a BotSummary,
     pub chats: &'a [ChatSummary],
@@ -1979,7 +1975,6 @@ pub(crate) fn rail_chats_popover(
     cx: &mut App,
 ) -> impl IntoElement {
     let RailPopoverSpec {
-        anchor_y,
         on_hover,
         bot,
         chats,
@@ -1991,15 +1986,12 @@ pub(crate) fn rail_chats_popover(
         on_dismiss,
     } = spec;
     let profile = bot.profile.clone();
-    let mut chats: Vec<_> = chats.iter().filter(|c| c.is_chat()).cloned().collect();
+    let mut chats: Vec<_> = side_chats(chats).cloned().collect();
     let toggle = limit_chats(&profile, &mut chats, selected_chat, palette, window, cx);
     let rows: Vec<AnyElement> = chats
         .into_iter()
         .map(|chat| {
-            let active = match selected_chat {
-                Some(sid) => chat.id == sid,
-                None => chat.is_bot_chat,
-            };
+            let active = selected_chat == Some(chat.id.as_str());
             let label = chat_display_title(&chat);
             let p = profile.clone();
             let sid = chat.id.clone();
@@ -2044,18 +2036,7 @@ pub(crate) fn rail_chats_popover(
                         .text_color(rgb(palette.text_primary))
                         .child(label),
                 )
-                .when(chat.running, |d| {
-                    d.child(chat_dot(
-                        format!("rail-chat-running-{}", chat.id),
-                        palette.success_primary,
-                    ))
-                })
-                .when(chat.unread, |d| {
-                    d.child(chat_dot(
-                        format!("rail-chat-unread-{}", chat.id),
-                        palette.accent_primary,
-                    ))
-                })
+                .children(chat_dot(&chat, "rail-chat", palette))
                 .into_any_element()
         })
         .collect();
@@ -2063,23 +2044,16 @@ pub(crate) fn rail_chats_popover(
     let p_new = profile.clone();
     let on_close_new = on_dismiss;
 
-    let height = window.viewport_size().height - px(tokens::MENU_VIEWPORT_MARGIN);
-    let top = (anchor_y - px(tokens::CHAT_SUBROW_HEIGHT))
-        .min(height - px(8.0 * tokens::CHAT_SUBROW_HEIGHT))
-        .max(px(tokens::MENU_VIEWPORT_MARGIN));
     div()
         .id("rail-chats-popover")
         .test_support()
         .role(Role::Menu)
         .aria_label(format!("{} chats", bot.name))
-        .absolute()
-        .left(px(
-            tokens::SIDEBAR_RAIL_WIDTH + tokens::RAIL_POPOVER_OFFSET_X
-        ))
-        .top(top)
+        .flex_shrink_0()
         .w(px(tokens::RAIL_POPOVER_WIDTH))
-        .max_h(height - top)
+        .max_h(window.viewport_size().height - px(2.0 * tokens::MENU_VIEWPORT_MARGIN))
         .occlude()
+        .on_click(|_, _, cx| cx.stop_propagation())
         .on_hover(move |inside, window, cx| {
             on_hover(&profile, RailPart::Preview, *inside, window, cx)
         })
@@ -2178,18 +2152,6 @@ fn expanded_footer(props: &Sidebar<'_>, palette: Palette) -> impl IntoElement {
         .id("sidebar-footer")
         .test_support()
         .relative()
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(-tokens::SIDEBAR_FOOTER_FADE))
-                .h(px(tokens::SIDEBAR_FOOTER_FADE))
-                .child(crate::surface::vertical_fade(
-                    palette.bg_sidebar,
-                    crate::surface::Fade::Bottom,
-                )),
-        )
         .flex_shrink_0()
         .h(px(
             tokens::SIDEBAR_FOOTER_HEIGHT + tokens::SIDEBAR_FOOTER_PAD_BOTTOM
@@ -2518,15 +2480,7 @@ fn star_badge(
     selected: bool,
     group: SharedString,
 ) -> impl IntoElement {
-    let ring = |color: u32| {
-        vec![BoxShadow {
-            color: rgb(color).into(),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(tokens::STAR_BADGE_RING),
-            inset: false,
-        }]
-    };
+    let ring = px(tokens::STAR_BADGE_RING);
     let surface = if selected {
         palette.bg_elevated
     } else {
@@ -2537,25 +2491,33 @@ fn star_badge(
         StarSize::Row => (tokens::STAR_BADGE_DISC_ROW, tokens::STAR_BADGE_GLYPH_ROW),
     };
     div()
-        .id("roster-star-badge")
-        .test_support()
-        .role(Role::Image)
-        .aria_label("Default Bot")
         .absolute()
-        .bottom_0()
-        .right_0()
-        .w(px(disc))
-        .h(px(disc))
+        .bottom(-ring)
+        .right(-ring)
+        .size(px(disc) + ring * 2.0)
         .rounded_full()
-        .shadow(ring(surface))
+        .bg(rgb(surface))
         .when(!selected, |d| {
-            d.group_hover(group, move |s| s.shadow(ring(palette.bg_row_hover)))
+            d.group_hover(group, move |s| s.bg(rgb(palette.bg_row_hover)))
         })
-        .bg(rgb(tokens::STAR_BADGE_COLOR))
         .flex()
         .items_center()
         .justify_center()
-        .child(icon(Icon::Star, glyph, glyph, rgb(0xffffff)))
+        .child(
+            div()
+                .id("roster-star-badge")
+                .test_support()
+                .role(Role::Image)
+                .aria_label("Default Bot")
+                .w(px(disc))
+                .h(px(disc))
+                .rounded_full()
+                .bg(rgb(tokens::STAR_BADGE_COLOR))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(Icon::Star, glyph, glyph, rgb(0xffffff))),
+        )
 }
 
 fn attention_color(attention: Attention, palette: Palette) -> Option<u32> {

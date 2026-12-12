@@ -6,10 +6,12 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use hermes_core::{ClarifyItem, RowId};
+use hermes_core::{BatchOutcome, ClarifyItem, RowId};
 
+use super::BatchAnswer;
+use super::draft::{self, Action, Draft};
 use crate::cards::{
-    PillAction, PillSpec, PillTone, SettledTone, batch_handler, card_input_box, card_row_wrap,
+    AnswerBatchHandler, PillAction, PillSpec, PillTone, SettledTone, card_input_box, card_row_wrap,
     card_shell, ensure_focus_handles, handle_tab_key, pill_button, settled_card,
 };
 use crate::form::{field_editor_style, text_field};
@@ -30,62 +32,109 @@ pub(crate) struct BatchCard {
     pub questions: Vec<ClarifyItem>,
     pub answers: BTreeMap<String, Option<String>>,
     pub settled: bool,
+    pub outcome: Option<BatchOutcome>,
     pub max_w: f32,
     pub appearance: Appearance,
-    pub transcript_id: EntityId,
+    pub on_batch: Option<AnswerBatchHandler>,
 }
 
 struct BatchState {
-    step: usize,
-    selections: BTreeMap<String, Vec<String>>,
+    draft: Draft,
+    locks: BTreeMap<String, Option<String>>,
+    pending: BTreeMap<String, Option<String>>,
     inputs: Vec<Entity<InputState>>,
     choice_handles: Vec<FocusHandle>,
     back_handle: FocusHandle,
     skip_handle: FocusHandle,
+    skip_all_handle: FocusHandle,
     next_handle: FocusHandle,
     appearance: Appearance,
     _subs: Vec<Subscription>,
 }
 
+fn prefill(q: &ClarifyItem, value: &str) -> (Vec<String>, Vec<String>) {
+    let parts = if q.multi_select {
+        hermes_core::decode_multi_answer(value)
+    } else {
+        vec![value.to_owned()]
+    };
+    parts
+        .into_iter()
+        .partition(|value| q.choices.contains(value))
+}
+
 impl BatchState {
     fn new(
         questions: &[ClarifyItem],
-        initial: &BTreeMap<String, Option<String>>,
         appearance: Appearance,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut selections = BTreeMap::new();
+        let mut draft = Draft::default();
         let mut inputs = Vec::with_capacity(questions.len());
         let mut subs = Vec::with_capacity(questions.len());
-        for q in questions {
-            let input = text_field("Answer", BATCH_INPUT_PLACEHOLDER, appearance, window, cx);
-            if let Some(Some(prefilled)) = initial.get(&q.qid) {
-                if q.choices.iter().any(|c| c == prefilled) {
-                    selections.insert(q.qid.clone(), vec![prefilled.clone()]);
-                } else {
-                    input.update(cx, |state, cx| {
-                        state.set_value(prefilled.clone(), window, cx);
-                    });
-                }
-            }
-            subs.push(cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }));
+        let (label, placeholder) = if is_form_batch(questions) {
+            ("Field", FORM_INPUT_PLACEHOLDER)
+        } else {
+            ("Answer", BATCH_INPUT_PLACEHOLDER)
+        };
+        for (index, q) in questions.iter().enumerate() {
+            let input = text_field(label, placeholder, appearance, window, cx);
+            draft.choices.push(Vec::new());
+            let multi = q.multi_select;
+            subs.push(
+                cx.subscribe(&input, move |s, input, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        if !multi && !input.read(cx).value().trim().is_empty() {
+                            s.draft.choices[index].clear();
+                        }
+                        cx.notify();
+                    }
+                }),
+            );
             inputs.push(input);
         }
         Self {
-            step: 0,
-            selections,
+            draft,
+            locks: BTreeMap::new(),
+            pending: BTreeMap::new(),
             inputs,
             choice_handles: Vec::new(),
             back_handle: cx.focus_handle(),
             skip_handle: cx.focus_handle(),
+            skip_all_handle: cx.focus_handle(),
             next_handle: cx.focus_handle(),
             appearance,
             _subs: subs,
+        }
+    }
+
+    fn sync_locks(
+        &mut self,
+        questions: &[ClarifyItem],
+        answers: &BTreeMap<String, Option<String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (index, q) in questions.iter().enumerate() {
+            let Some(answer) = answers.get(&q.qid) else {
+                continue;
+            };
+            if self.locks.get(&q.qid) == Some(answer) {
+                continue;
+            }
+            self.locks.insert(q.qid.clone(), answer.clone());
+            if self.pending.remove(&q.qid).as_ref() == Some(answer) {
+                continue;
+            }
+            let (selected, other) = answer
+                .as_deref()
+                .map(|value| prefill(q, value))
+                .unwrap_or_default();
+            self.draft.choices[index] = selected;
+            self.inputs[index].update(cx, |state, cx| {
+                state.set_value(other.join(", "), window, cx)
+            });
         }
     }
 
@@ -103,34 +152,14 @@ impl BatchState {
         }
     }
 
-    fn pick_choice(&mut self, qid: &str, choice: &str, multi_select: bool) {
-        let entry = self.selections.entry(qid.to_owned()).or_default();
-        if multi_select {
-            if let Some(pos) = entry.iter().position(|item| item == choice) {
-                entry.remove(pos);
-            } else {
-                entry.push(choice.to_owned());
-            }
-            return;
-        }
-        entry.clear();
-        entry.push(choice.to_owned());
-    }
-
     fn answer_for(&self, index: usize, q: &ClarifyItem, cx: &App) -> Option<String> {
-        let typed = self
-            .inputs
-            .get(index)
-            .map(|input| input.read(cx).value().trim().to_owned())
-            .unwrap_or_default();
-        if !q.multi_select && !typed.is_empty() {
-            return Some(typed);
+        let typed = self.inputs[index].read(cx).value();
+        let parts = draft::parts(&self.draft.choices[index], &typed, q.multi_select);
+        if q.multi_select && !parts.is_empty() {
+            Some(hermes_core::encode_multi_answer(&parts))
+        } else {
+            parts.into_iter().next()
         }
-        let mut parts = self.selections.get(&q.qid).cloned().unwrap_or_default();
-        if !typed.is_empty() && !parts.iter().any(|p| p == &typed) {
-            parts.push(typed);
-        }
-        (!parts.is_empty()).then(|| parts.join(", "))
     }
 
     fn collect_answers(
@@ -150,20 +179,11 @@ impl RenderOnce for BatchCard {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = tokens::palette(self.appearance);
         let appearance = self.appearance;
-        let questions = self.questions.clone();
-        let initial = self.answers.clone();
-        let state = window.use_keyed_state(
-            SharedString::from(format!("card-batch-{:?}", self.row_id)),
-            cx,
-            |window, cx| BatchState::new(&questions, &initial, appearance, window, cx),
-        );
-        state.update(cx, |s, cx| s.sync_appearance(appearance, cx));
-
         if self.settled {
             return render_settled_batch(
                 &self.questions,
                 &self.answers,
-                false,
+                self.outcome,
                 self.max_w,
                 palette,
             );
@@ -173,7 +193,19 @@ impl RenderOnce for BatchCard {
         }
 
         let total = self.questions.len();
-        let step = state.read(cx).step.min(total - 1);
+        let state = window.use_keyed_state(
+            SharedString::from(format!("card-batch-{:?}-{}", self.row_id, self.prompt_id)),
+            cx,
+            |window, cx| BatchState::new(&self.questions, appearance, window, cx),
+        );
+        state.update(cx, |s, cx| {
+            s.sync_appearance(appearance, cx);
+            s.sync_locks(&self.questions, &self.answers, window, cx);
+        });
+        if is_form_batch(&self.questions) {
+            return self.render_form(state, window, cx);
+        }
+        let step = state.read(cx).draft.step;
         let current = self.questions[step].clone();
         state.update(cx, |s, cx| {
             ensure_focus_handles(&mut s.choice_handles, current.choices.len(), cx);
@@ -186,7 +218,7 @@ impl RenderOnce for BatchCard {
                 s.back_handle.clone(),
                 s.skip_handle.clone(),
                 s.next_handle.clone(),
-                s.selections.get(&current.qid).cloned().unwrap_or_default(),
+                s.draft.choices[step].clone(),
                 s.inputs[step].clone(),
             )
         };
@@ -207,15 +239,13 @@ impl RenderOnce for BatchCard {
             window,
             cx,
         );
-        let skip_action = make_skip_action(&self.prompt_id, self.transcript_id);
-        let forward_action = make_batch_forward(
-            &state,
-            &self.questions,
-            &self.prompt_id,
-            self.transcript_id,
-            is_last,
-            total,
-        );
+        let actions = Rc::new(BatchActions {
+            state: state.clone(),
+            questions: self.questions,
+            prompt_id: self.prompt_id,
+            on_batch: self.on_batch,
+            step,
+        });
         let footer = render_batch_footer(
             BatchFooter {
                 row_id: self.row_id,
@@ -225,9 +255,12 @@ impl RenderOnce for BatchCard {
                 back_handle,
                 skip_handle,
                 next_handle,
-                state: state.clone(),
-                skip_action: skip_action.clone(),
-                forward_action: forward_action.clone(),
+                back_action: actions.button(Action::Back),
+                skip_all_handle: state.read(cx).skip_all_handle.clone(),
+                skip_all_action: actions.button(Action::SkipAll),
+                total,
+                skip_action: actions.button(Action::Skip),
+                forward_action: actions.button(Action::Next),
                 appearance: self.appearance,
             },
             window,
@@ -254,15 +287,16 @@ impl RenderOnce for BatchCard {
                 self.max_w,
                 palette,
             )
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                handle_step_key(
-                    event,
-                    input_focused,
-                    &skip_action,
-                    &forward_action,
-                    window,
-                    cx,
-                );
+            .capture_key_down(move |event: &KeyDownEvent, window, cx| {
+                if handle_tab_key(event, window, cx) {
+                    return;
+                }
+                if let Some(action) = Action::from_key(&event.keystroke.key, input_focused) {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        actions.activate(action, window, cx);
+                    }
+                }
             })
             .child(
                 div()
@@ -340,64 +374,76 @@ struct BatchFooter {
     back_handle: FocusHandle,
     skip_handle: FocusHandle,
     next_handle: FocusHandle,
-    state: Entity<BatchState>,
+    back_action: PillAction,
+    skip_all_handle: FocusHandle,
+    skip_all_action: PillAction,
+    total: usize,
     skip_action: PillAction,
     forward_action: PillAction,
     appearance: Appearance,
 }
 
-fn make_skip_action(prompt_id: &str, transcript_id: EntityId) -> PillAction {
-    let prompt_id = prompt_id.to_owned();
-    Rc::new(move |window, cx| {
-        if let Some(handler) = batch_handler(transcript_id, cx) {
-            handler(&prompt_id, BTreeMap::new(), window, cx);
-        }
-    })
+struct BatchActions {
+    state: Entity<BatchState>,
+    questions: Vec<ClarifyItem>,
+    prompt_id: String,
+    on_batch: Option<AnswerBatchHandler>,
+    step: usize,
 }
 
-fn make_batch_forward(
-    state: &Entity<BatchState>,
-    questions: &[ClarifyItem],
-    prompt_id: &str,
-    transcript_id: EntityId,
-    is_last: bool,
-    total: usize,
-) -> PillAction {
-    let state = state.clone();
-    let questions = questions.to_vec();
-    let prompt_id = prompt_id.to_owned();
-    Rc::new(move |window, cx| {
-        if is_last {
-            let collected = state.read(cx).collect_answers(&questions, cx);
-            if let Some(handler) = batch_handler(transcript_id, cx) {
-                handler(&prompt_id, collected, window, cx);
-            }
-            return;
-        }
-        state.update(cx, |s, cx| {
-            s.step = (s.step + 1).min(total - 1);
-            cx.notify();
-        });
-    })
-}
-
-fn handle_step_key(
-    event: &KeyDownEvent,
-    input_focused: bool,
-    on_skip: &PillAction,
-    on_forward: &PillAction,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if handle_tab_key(event, window, cx) {
-        return;
+impl BatchActions {
+    fn button(self: &Rc<Self>, action: Action) -> PillAction {
+        let actions = self.clone();
+        Rc::new(move |window, cx| actions.activate(action, window, cx))
     }
-    if event.keystroke.key == "escape" {
-        cx.stop_propagation();
-        on_skip(window, cx);
-    } else if event.keystroke.key == "enter" && input_focused {
-        cx.stop_propagation();
-        on_forward(window, cx);
+
+    fn activate(&self, action: Action, window: &mut Window, cx: &mut App) {
+        let answers = self.state.update(cx, |s, cx| {
+            if !s.draft.navigate(self.step, action) {
+                return None;
+            }
+            if action == Action::Skip {
+                s.inputs[self.step].update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            cx.notify();
+            if !s.draft.submitted {
+                window.focus(&s.inputs[s.draft.step].read(cx).focus_handle(cx), cx);
+                if action == Action::Back {
+                    return None;
+                }
+                let q = &self.questions[self.step];
+                return Some(BatchAnswer::Lock(
+                    q.qid.clone(),
+                    s.answer_for(self.step, q, cx),
+                ));
+            }
+            Some(BatchAnswer::Submit(if action == Action::SkipAll {
+                BTreeMap::new()
+            } else {
+                s.collect_answers(&self.questions, cx)
+            }))
+        });
+        let Some(answers) = answers else { return };
+        let lock = match &answers {
+            BatchAnswer::Lock(id, answer) => Some((id.clone(), answer.clone())),
+            BatchAnswer::Submit(_) => None,
+        };
+        if !self
+            .on_batch
+            .as_ref()
+            .is_some_and(|send| send(&self.prompt_id, answers, window, cx))
+        {
+            self.state.update(cx, |s, cx| {
+                s.draft.submitted = false;
+                s.draft.step = self.step;
+                window.focus(&s.inputs[self.step].read(cx).focus_handle(cx), cx);
+                cx.notify();
+            });
+        } else if let Some((id, answer)) = lock {
+            self.state.update(cx, |s, _| {
+                s.pending.insert(id, answer);
+            });
+        }
     }
 }
 
@@ -438,12 +484,17 @@ fn render_batch_choices(
                 PillTone::Secondary
             };
             let state = state.clone();
-            let qid = current.qid.clone();
             let value = choice.clone();
             let multi = current.multi_select;
-            let action: PillAction = Rc::new(move |_, cx| {
+            let action: PillAction = Rc::new(move |window, cx| {
                 state.update(cx, |s, cx| {
-                    s.pick_choice(&qid, &value, multi);
+                    if !s.draft.active(step) {
+                        return;
+                    }
+                    if !multi {
+                        s.inputs[step].update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                    draft::pick(&mut s.draft.choices[step], &value, multi);
                     cx.notify();
                 });
             });
@@ -470,13 +521,6 @@ fn render_batch_choices(
 
 fn render_batch_footer(props: BatchFooter, window: &mut Window, cx: &mut App) -> Div {
     let palette = tokens::palette(props.appearance);
-    let back_state = props.state;
-    let back_action: PillAction = Rc::new(move |_, cx| {
-        back_state.update(cx, |s, cx| {
-            s.step = s.step.saturating_sub(1);
-            cx.notify();
-        });
-    });
     let back_btn = pill_button(
         PillSpec {
             id: "card-batch-back".into(),
@@ -490,10 +534,29 @@ fn render_batch_footer(props: BatchFooter, window: &mut Window, cx: &mut App) ->
             appearance: props.appearance,
             palette,
         },
-        Some(back_action),
+        Some(props.back_action),
         window,
         cx,
     );
+    let skip_all = (props.total > 1).then(|| {
+        pill_button(
+            PillSpec {
+                id: "card-batch-skip-all".into(),
+                key: SharedString::from(format!("batch-skip-all-{:?}", props.row_id)),
+                label: "Skip all".to_owned(),
+                tone: PillTone::Secondary,
+                enabled: true,
+                selected: false,
+                focus_handle: props.skip_all_handle,
+                tab_index: props.base_tab + 1,
+                appearance: props.appearance,
+                palette,
+            },
+            Some(props.skip_all_action),
+            window,
+            cx,
+        )
+    });
     let skip_btn = pill_button(
         PillSpec {
             id: "card-batch-skip".into(),
@@ -503,7 +566,7 @@ fn render_batch_footer(props: BatchFooter, window: &mut Window, cx: &mut App) ->
             enabled: true,
             selected: false,
             focus_handle: props.skip_handle,
-            tab_index: props.base_tab + 1,
+            tab_index: props.base_tab + 2,
             appearance: props.appearance,
             palette,
         },
@@ -525,7 +588,7 @@ fn render_batch_footer(props: BatchFooter, window: &mut Window, cx: &mut App) ->
             enabled: true,
             selected: false,
             focus_handle: props.next_handle,
-            tab_index: props.base_tab + 2,
+            tab_index: props.base_tab + 3,
             appearance: props.appearance,
             palette,
         },
@@ -537,9 +600,17 @@ fn render_batch_footer(props: BatchFooter, window: &mut Window, cx: &mut App) ->
         .w_full()
         .flex()
         .flex_row()
+        .flex_wrap()
+        .gap(px(tokens::CARD_BUTTON_GAP))
         .items_center()
         .justify_between()
-        .child(back_btn)
+        .child(
+            div()
+                .flex()
+                .gap(px(tokens::CARD_BUTTON_GAP))
+                .child(back_btn)
+                .children(skip_all),
+        )
         .child(
             div()
                 .flex()
@@ -551,118 +622,29 @@ fn render_batch_footer(props: BatchFooter, window: &mut Window, cx: &mut App) ->
         )
 }
 
-#[derive(IntoElement)]
-pub(crate) struct FormCard {
-    pub row_id: RowId,
-    pub prompt_id: String,
-    pub questions: Vec<ClarifyItem>,
-    pub answers: BTreeMap<String, Option<String>>,
-    pub settled: bool,
-    pub max_w: f32,
-    pub appearance: Appearance,
-    pub transcript_id: EntityId,
-}
-
-struct FormState {
-    inputs: Vec<Entity<InputState>>,
-    skip_handle: FocusHandle,
-    submit_handle: FocusHandle,
-    appearance: Appearance,
-    _subs: Vec<Subscription>,
-}
-
-impl FormState {
-    fn new(
-        questions: &[ClarifyItem],
-        initial: &BTreeMap<String, Option<String>>,
-        appearance: Appearance,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut inputs = Vec::with_capacity(questions.len());
-        let mut subs = Vec::with_capacity(questions.len());
-        for q in questions {
-            let input = text_field("Field", FORM_INPUT_PLACEHOLDER, appearance, window, cx);
-            if let Some(Some(prefilled)) = initial.get(&q.qid) {
-                input.update(cx, |state, cx| {
-                    state.set_value(prefilled.clone(), window, cx);
-                });
-            }
-            subs.push(cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }));
-            inputs.push(input);
-        }
-        Self {
-            inputs,
-            skip_handle: cx.focus_handle(),
-            submit_handle: cx.focus_handle(),
-            appearance,
-            _subs: subs,
-        }
-    }
-
-    fn sync_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        if self.appearance == appearance {
-            return;
-        }
-        self.appearance = appearance;
-        let style = field_editor_style(appearance);
-        for input in &self.inputs {
-            input.update(cx, |state, cx| {
-                state.set_editor_style(style.clone());
-                cx.notify();
-            });
-        }
-    }
-
+impl BatchState {
     fn has_any_value(&self, cx: &App) -> bool {
         self.inputs
             .iter()
             .any(|input| !input.read(cx).value().trim().is_empty())
     }
-
-    fn collect(&self, questions: &[ClarifyItem], cx: &App) -> BTreeMap<String, Option<String>> {
-        questions
-            .iter()
-            .enumerate()
-            .map(|(idx, q)| {
-                let val = self
-                    .inputs
-                    .get(idx)
-                    .map(|input| input.read(cx).value().trim().to_owned())
-                    .filter(|text| !text.is_empty());
-                (q.qid.clone(), val)
-            })
-            .collect()
-    }
 }
 
-impl RenderOnce for FormCard {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+impl BatchCard {
+    fn render_form(
+        self,
+        state: Entity<BatchState>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         let palette = tokens::palette(self.appearance);
-        let appearance = self.appearance;
-        let questions = self.questions.clone();
-        let initial = self.answers.clone();
-        let state = window.use_keyed_state(
-            SharedString::from(format!("card-form-{:?}", self.row_id)),
-            cx,
-            |window, cx| FormState::new(&questions, &initial, appearance, window, cx),
-        );
-        state.update(cx, |s, cx| s.sync_appearance(appearance, cx));
-
-        if self.settled {
-            return render_settled_batch(&self.questions, &self.answers, true, self.max_w, palette);
-        }
 
         let (inputs, skip_handle, submit_handle, can_submit) = {
             let s = state.read(cx);
             (
                 s.inputs.clone(),
                 s.skip_handle.clone(),
-                s.submit_handle.clone(),
+                s.next_handle.clone(),
                 s.has_any_value(cx),
             )
         };
@@ -699,28 +681,40 @@ impl RenderOnce for FormCard {
             })
             .collect();
 
-        let skip_action = make_skip_action(&self.prompt_id, self.transcript_id);
-        let submit_action: PillAction = {
+        let action = |skip: bool| -> PillAction {
             let state = state.clone();
             let questions = self.questions.clone();
             let prompt_id = self.prompt_id.clone();
-            let transcript_id = self.transcript_id;
+            let on_batch = self.on_batch.clone();
             Rc::new(move |window, cx| {
-                if !state.read(cx).has_any_value(cx) {
+                let s = state.read(cx);
+                if s.draft.submitted || (!skip && !s.has_any_value(cx)) {
                     return;
                 }
-                let collected = state.read(cx).collect(&questions, cx);
-                if let Some(handler) = batch_handler(transcript_id, cx) {
-                    handler(&prompt_id, collected, window, cx);
+                let collected = if skip {
+                    BTreeMap::new()
+                } else {
+                    s.collect_answers(&questions, cx)
+                };
+                if on_batch.as_ref().is_some_and(|send| {
+                    send(&prompt_id, BatchAnswer::Submit(collected), window, cx)
+                }) {
+                    state.update(cx, |s, _| s.draft.submitted = true);
                 }
             })
         };
+        let submit_action = action(false);
         let base_tab = self.questions.len() as isize;
         let skip_btn = pill_button(
             PillSpec {
                 id: "card-form-skip".into(),
                 key: SharedString::from(format!("form-skip-{:?}", self.row_id)),
-                label: "Skip".to_owned(),
+                label: if self.questions.len() > 1 {
+                    "Skip all"
+                } else {
+                    "Skip"
+                }
+                .to_owned(),
                 tone: PillTone::Secondary,
                 enabled: true,
                 selected: false,
@@ -729,7 +723,7 @@ impl RenderOnce for FormCard {
                 appearance: self.appearance,
                 palette,
             },
-            Some(skip_action.clone()),
+            Some(action(true)),
             window,
             cx,
         );
@@ -760,15 +754,7 @@ impl RenderOnce for FormCard {
         card_row_wrap(
             card_shell("transcript-ask", title, self.max_w, palette)
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    handle_form_key(
-                        event,
-                        focused_field,
-                        &inputs,
-                        &skip_action,
-                        &submit_action,
-                        window,
-                        cx,
-                    );
+                    handle_form_key(event, focused_field, &inputs, &submit_action, window, cx);
                 })
                 .child(
                     div()
@@ -800,7 +786,6 @@ fn handle_form_key(
     event: &KeyDownEvent,
     focused_field: Option<usize>,
     inputs: &[Entity<InputState>],
-    on_skip: &PillAction,
     on_submit: &PillAction,
     window: &mut Window,
     cx: &mut App,
@@ -810,7 +795,7 @@ fn handle_form_key(
     }
     if event.keystroke.key == "escape" {
         cx.stop_propagation();
-        on_skip(window, cx);
+        window.blur(cx);
         return;
     }
     if event.keystroke.key != "enter" {
@@ -820,6 +805,9 @@ fn handle_form_key(
         return;
     };
     cx.stop_propagation();
+    if event.is_held {
+        return;
+    }
     if let Some(next_input) = inputs.get(idx + 1) {
         let next = next_input.read(cx).focus_handle(cx);
         window.focus(&next, cx);
@@ -831,35 +819,51 @@ fn handle_form_key(
 fn render_settled_batch(
     questions: &[ClarifyItem],
     answers: &BTreeMap<String, Option<String>>,
-    is_form: bool,
+    outcome: Option<BatchOutcome>,
     max_w: f32,
     palette: tokens::Palette,
 ) -> AnyElement {
-    let values: Vec<&str> = questions
+    let values: Vec<String> = questions
         .iter()
-        .filter_map(|q| answers.get(&q.qid).and_then(|v| v.as_deref()))
+        .filter_map(|q| {
+            let value = answers.get(&q.qid)?.as_ref()?;
+            Some(if q.multi_select {
+                hermes_core::decode_multi_answer(value).join(", ")
+            } else {
+                value.clone()
+            })
+        })
         .filter(|v| !v.trim().is_empty())
         .collect();
-    let (status, tone, ctx) = if values.is_empty() {
-        ("Skipped".to_owned(), SettledTone::Muted, None)
-    } else if is_form {
-        (
-            "Submitted form".to_owned(),
-            SettledTone::Success,
-            Some(values.join(", ")),
-        )
-    } else {
-        (
-            "Submitted".to_owned(),
-            SettledTone::Success,
-            Some(values.join(", ")),
-        )
-    };
-    let aria = questions
-        .first()
-        .map(|q| q.question.clone())
-        .unwrap_or_else(|| status.clone());
-    settled_card(aria, status, ctx, tone, max_w, palette).into_any_element()
+    let (status, tone) = batch_status(outcome, questions, values.is_empty());
+    let ctx = (outcome.is_some() && !values.is_empty()).then(|| values.join(", "));
+    let aria = questions.first().map_or(status, |q| q.question.as_str());
+    settled_card(
+        aria.to_owned(),
+        status.to_owned(),
+        ctx,
+        tone,
+        max_w,
+        palette,
+    )
+    .into_any_element()
+}
+
+fn batch_status(
+    outcome: Option<BatchOutcome>,
+    questions: &[ClarifyItem],
+    empty: bool,
+) -> (&'static str, SettledTone) {
+    match outcome {
+        None => ("Closed", SettledTone::Muted),
+        Some(BatchOutcome::TimedOut) => ("Timed out", SettledTone::Muted),
+        Some(BatchOutcome::Cancelled) => ("Cancelled", SettledTone::Muted),
+        Some(BatchOutcome::Submitted) if empty => ("Skipped", SettledTone::Muted),
+        Some(BatchOutcome::Submitted) if is_form_batch(questions) => {
+            ("Submitted form", SettledTone::Success)
+        }
+        Some(BatchOutcome::Submitted) => ("Submitted", SettledTone::Success),
+    }
 }
 
 #[cfg(test)]

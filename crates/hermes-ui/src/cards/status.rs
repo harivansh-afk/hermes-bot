@@ -11,6 +11,7 @@ use crate::tokens::{self, Appearance, Palette};
 #[derive(IntoElement)]
 pub(crate) struct SubagentCard {
     pub row_id: RowId,
+    pub marks: crate::blocks::find::Marks,
     pub id: String,
     pub title: String,
     pub status: SubagentStatus,
@@ -115,7 +116,7 @@ impl RenderOnce for SubagentCard {
                                         .truncate()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(palette.text_primary))
-                                        .child(display_title.clone()),
+                                        .child(self.marks.text(&display_title)),
                                 )
                                 .child(
                                     div()

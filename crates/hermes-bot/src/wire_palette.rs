@@ -10,7 +10,7 @@ use hermes_net::Command;
 use hermes_ui::{AccentMode, BotWindow, BusySend, SendKey, ThemeMode, UserPrefs, WindowPrefs};
 
 const APP_IDENTIFIER: &str = "sh.harivan.hermes-bot";
-const APP_NAME: &str = "Hermes Bot";
+const APP_NAME: &str = "Hermes";
 const PREVIEW_MAX_CHARS: usize = 140;
 
 #[derive(Clone)]
@@ -38,8 +38,9 @@ pub(crate) fn init_app(cx: &mut App) {
 
 fn activate_notification(response: &SystemNotificationResponse, cx: &mut App) {
     let target = cx
-        .try_global::<NotificationTargets>()
-        .and_then(|targets| targets.entries.get(&response.tag).cloned());
+        .default_global::<NotificationTargets>()
+        .entries
+        .remove(&response.tag);
     let Some(target) = target else {
         return;
     };
@@ -178,16 +179,9 @@ pub fn one_line_preview(preview: &str, needs_answer: bool) -> String {
     out
 }
 
-#[derive(Clone)]
-struct BotSnapshot {
-    activity: Activity,
-    attention: Attention,
-}
-
 #[derive(Default)]
 pub(crate) struct PaletteWire {
-    prev: BTreeMap<String, BotSnapshot>,
-    seeded: bool,
+    prev: BTreeMap<(String, Option<String>), Activity>,
     last_badge: usize,
 }
 
@@ -236,50 +230,36 @@ impl PaletteWire {
         client: &Client,
         bots: &[BotSummary],
     ) -> Vec<PendingNotice> {
-        let notices = if self.seeded {
-            bots.iter()
-                .filter(|bot| !bot.hidden)
-                .filter_map(|bot| bot_notice(client, self.prev.get(&bot.profile)?, bot))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        self.prev = bots
-            .iter()
-            .map(|bot| {
-                (
-                    bot.profile.clone(),
-                    BotSnapshot {
-                        activity: bot.activity.clone(),
-                        attention: bot.attention,
-                    },
-                )
-            })
-            .collect();
-        self.seeded = true;
+        let mut next = BTreeMap::new();
+        let mut notices = Vec::new();
+        for bot in bots.iter().filter(|bot| !bot.hidden) {
+            let mut track = |session_id: Option<String>, activity: Activity, preview: &str| {
+                let key = (bot.profile.clone(), session_id);
+                if let Some(previous) = self.prev.get(&key) {
+                    let asked = *previous != Activity::Blocked && activity == Activity::Blocked;
+                    let finished = *previous != Activity::Idle && activity == Activity::Idle;
+                    if asked || finished {
+                        notices.push(PendingNotice {
+                            profile: bot.profile.clone(),
+                            title: bot.name.clone(),
+                            body: one_line_preview(preview, asked),
+                            session_id: key.1.clone(),
+                        });
+                    }
+                }
+                next.insert(key, activity);
+            };
+            let mut chats = client.chat_activity(&bot.profile).peekable();
+            if chats.peek().is_none() {
+                track(None, bot.activity.clone(), &bot.preview);
+            }
+            for (id, activity, preview) in chats {
+                track(Some(id.to_owned()), activity, preview);
+            }
+        }
+        self.prev = next;
         notices
     }
-}
-
-fn bot_notice(client: &Client, prev: &BotSnapshot, bot: &BotSummary) -> Option<PendingNotice> {
-    let asked = (prev.attention != Attention::NeedsAnswer
-        && bot.attention == Attention::NeedsAnswer)
-        || (prev.activity != Activity::Blocked && bot.activity == Activity::Blocked);
-    let finished = prev.activity != Activity::Idle && bot.activity == Activity::Idle && !asked;
-    if !asked && !finished {
-        return None;
-    }
-    let session_id = if client.selected() == Some(bot.profile.as_str()) {
-        client.selected_chat().map(str::to_owned)
-    } else {
-        client.chats(&bot.profile).first().map(|c| c.id.clone())
-    };
-    Some(PendingNotice {
-        profile: bot.profile.clone(),
-        title: bot.name.clone(),
-        body: one_line_preview(&bot.preview, asked),
-        session_id,
-    })
 }
 
 struct PendingNotice {
@@ -332,7 +312,7 @@ mod tests {
         AnyWindowHandle, SystemNotificationResponse, TestAppContext, VisualContext as _,
     };
     use hermes_core::{Activity, Attention, BotSummary, Client, Link};
-    use hermes_ui::{BotWindow, WindowPrefs, WindowState};
+    use hermes_ui::{BotWindow, UserPrefs, WindowPrefs, WindowState};
 
     use super::{PREVIEW_MAX_CHARS, PaletteWire, badge_count, init_app, one_line_preview};
 
@@ -349,6 +329,7 @@ mod tests {
             section: None,
             description: String::new(),
             model: String::new(),
+            provider: String::new(),
             is_default: false,
             look_shape: String::new(),
             look_color: String::new(),
@@ -416,7 +397,15 @@ mod tests {
                     avatar_t: 0.0,
                     prefs: WindowPrefs::default(),
                 },
-                |_, _, _| {},
+                |_, _, _| false,
+                window,
+                cx,
+            );
+            view.set_user_prefs(
+                UserPrefs {
+                    notifications: true,
+                    ..UserPrefs::default()
+                },
                 window,
                 cx,
             );

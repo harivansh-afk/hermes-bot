@@ -99,17 +99,17 @@ fn select_bot_at(cx: &mut App, index: usize) {
 
 fn build_menus() -> Vec<Menu> {
     let mut app_items = vec![
-        MenuItem::action("About Hermes Bot", About),
+        MenuItem::action("About Hermes", About),
         MenuItem::separator(),
     ];
     app_items.extend(menu_items_for(MenuSection::App));
     app_items.extend([
         MenuItem::separator(),
-        MenuItem::action("Hide Hermes Bot", Hide),
+        MenuItem::action("Hide Hermes", Hide),
         MenuItem::action("Hide Others", HideOthers),
         MenuItem::action("Show All", ShowAll),
         MenuItem::separator(),
-        MenuItem::action("Quit Hermes Bot", Quit),
+        MenuItem::action("Quit Hermes", Quit),
     ]);
 
     let file_items = menu_items_for(MenuSection::File);
@@ -139,7 +139,7 @@ fn build_menus() -> Vec<Menu> {
     let help_items = menu_items_for(MenuSection::Help);
 
     vec![
-        Menu::new("Hermes Bot").items(app_items),
+        Menu::new("Hermes").items(app_items),
         Menu::new("File").items(file_items),
         Menu::new("Edit").items(edit_items),
         Menu::new("View").items(view_items),
@@ -188,15 +188,7 @@ mod tests {
             let names: Vec<&str> = menus.iter().map(|m| m.name.as_ref()).collect();
             assert_eq!(
                 names,
-                [
-                    "Hermes Bot",
-                    "File",
-                    "Edit",
-                    "View",
-                    "Bot",
-                    "Window",
-                    "Help"
-                ]
+                ["Hermes", "File", "Edit", "View", "Bot", "Window", "Help"]
             );
 
             let mut menu_actions = HashSet::new();
