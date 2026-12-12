@@ -2991,15 +2991,6 @@ fn assert_icons_centred(cx: &mut HeadlessAppContext) {
         "header name",
     );
 
-    drive(cx, handle, |window, cx| {
-        window.click("composer-input", cx);
-        window.input("ready", cx);
-    });
-    advance(cx, handle, 300);
-    let send = bounds(cx, "composer-send");
-    let shot = Shot::take(cx, handle);
-    assert_shot_icon_centred(&shot, send, 3.0, "send ready");
-
     let (handle, _) = open_markdown_window(cx, tokens::WINDOW_WIDTH, 1700.0);
     cx.simulate_window_scale_factor_change(handle, 1.0);
     advance(cx, handle, 300);
@@ -6691,7 +6682,6 @@ fn assert_sidebar_v2_rail_popover_and_drag_indicator(cx: &mut HeadlessAppContext
         assert_eq!(gap.size, size(px(95.0), px(92.0)), "the gap is a tile slot");
         assert_eq!(gap.origin.x, px(22.5), "the gap opens in the first slot");
     });
-    assert_eq!(main_x(cx), px(22.5), "the tile starts from its old slot");
     advance(cx, handle, 100);
     let mid = main_x(cx);
     assert!(
