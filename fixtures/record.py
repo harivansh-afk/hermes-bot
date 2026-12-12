@@ -1447,6 +1447,13 @@ def prepare_hermes_home(home, provider, extra_config, extra_files=None):
     return hermes_home, managed
 
 
+async def wait_for_gateway(port):
+    url = f"ws://127.0.0.1:{port}/api/ws?token={TOKEN}"
+    async with ready_gateway(url, TURN_TIMEOUT_SECONDS) as (_, frame):
+        if json.loads(frame)["params"]["type"] != "gateway.ready":
+            raise RuntimeError("expected gateway.ready before starting the client")
+
+
 def serve_scenario(scenario):
     with tempfile.TemporaryDirectory() as home, FakeLLMServer(scenario.provider) as provider:
         hermes_home, managed = prepare_hermes_home(home, provider, scenario.extra_config, scenario.extra_files)
@@ -1456,6 +1463,8 @@ def serve_scenario(scenario):
             if scenario.seed_on_serve:
                 with open(os.devnull, "w") as sink:
                     asyncio.run(record(port, sink, scenario))
+            else:
+                asyncio.run(wait_for_gateway(port))
             print(
                 json.dumps({"port": port, "token": TOKEN, "model": MODEL_ID}),
                 flush=True,
