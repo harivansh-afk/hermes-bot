@@ -6,11 +6,12 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use hermes_core::{ClarifyItem, RowId};
+use hermes_core::{BatchOutcome, ClarifyItem, RowId};
 
+use super::BatchAnswer;
 use super::draft::{self, Action, Draft};
 use crate::cards::{
-    PillAction, PillSpec, PillTone, SettledTone, batch_handler, card_input_box, card_row_wrap,
+    AnswerBatchHandler, PillAction, PillSpec, PillTone, SettledTone, card_input_box, card_row_wrap,
     card_shell, ensure_focus_handles, handle_tab_key, pill_button, settled_card,
 };
 use crate::form::{field_editor_style, text_field};
@@ -31,13 +32,16 @@ pub(crate) struct BatchCard {
     pub questions: Vec<ClarifyItem>,
     pub answers: BTreeMap<String, Option<String>>,
     pub settled: bool,
+    pub outcome: Option<BatchOutcome>,
     pub max_w: f32,
     pub appearance: Appearance,
-    pub transcript_id: EntityId,
+    pub on_batch: Option<AnswerBatchHandler>,
 }
 
 struct BatchState {
     draft: Draft,
+    locks: BTreeMap<String, Option<String>>,
+    pending: BTreeMap<String, Option<String>>,
     inputs: Vec<Entity<InputState>>,
     choice_handles: Vec<FocusHandle>,
     back_handle: FocusHandle,
@@ -62,7 +66,6 @@ fn prefill(q: &ClarifyItem, value: &str) -> (Vec<String>, Vec<String>) {
 impl BatchState {
     fn new(
         questions: &[ClarifyItem],
-        initial: &BTreeMap<String, Option<String>>,
         appearance: Appearance,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -70,19 +73,14 @@ impl BatchState {
         let mut draft = Draft::default();
         let mut inputs = Vec::with_capacity(questions.len());
         let mut subs = Vec::with_capacity(questions.len());
+        let (label, placeholder) = if is_form_batch(questions) {
+            ("Field", FORM_INPUT_PLACEHOLDER)
+        } else {
+            ("Answer", BATCH_INPUT_PLACEHOLDER)
+        };
         for (index, q) in questions.iter().enumerate() {
-            let input = text_field("Answer", BATCH_INPUT_PLACEHOLDER, appearance, window, cx);
-            let (selected, other) = initial
-                .get(&q.qid)
-                .and_then(Option::as_deref)
-                .map(|value| prefill(q, value))
-                .unwrap_or_default();
-            if !other.is_empty() {
-                input.update(cx, |state, cx| {
-                    state.set_value(other.join(", "), window, cx)
-                });
-            }
-            draft.choices.push(selected);
+            let input = text_field(label, placeholder, appearance, window, cx);
+            draft.choices.push(Vec::new());
             let multi = q.multi_select;
             subs.push(
                 cx.subscribe(&input, move |s, input, event: &InputEvent, cx| {
@@ -98,6 +96,8 @@ impl BatchState {
         }
         Self {
             draft,
+            locks: BTreeMap::new(),
+            pending: BTreeMap::new(),
             inputs,
             choice_handles: Vec::new(),
             back_handle: cx.focus_handle(),
@@ -106,6 +106,35 @@ impl BatchState {
             next_handle: cx.focus_handle(),
             appearance,
             _subs: subs,
+        }
+    }
+
+    fn sync_locks(
+        &mut self,
+        questions: &[ClarifyItem],
+        answers: &BTreeMap<String, Option<String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (index, q) in questions.iter().enumerate() {
+            let Some(answer) = answers.get(&q.qid) else {
+                continue;
+            };
+            if self.locks.get(&q.qid) == Some(answer) {
+                continue;
+            }
+            self.locks.insert(q.qid.clone(), answer.clone());
+            if self.pending.remove(&q.qid).as_ref() == Some(answer) {
+                continue;
+            }
+            let (selected, other) = answer
+                .as_deref()
+                .map(|value| prefill(q, value))
+                .unwrap_or_default();
+            self.draft.choices[index] = selected;
+            self.inputs[index].update(cx, |state, cx| {
+                state.set_value(other.join(", "), window, cx)
+            });
         }
     }
 
@@ -150,20 +179,11 @@ impl RenderOnce for BatchCard {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = tokens::palette(self.appearance);
         let appearance = self.appearance;
-        let questions = self.questions.clone();
-        let initial = self.answers.clone();
-        let state = window.use_keyed_state(
-            SharedString::from(format!("card-batch-{:?}-{}", self.row_id, self.prompt_id)),
-            cx,
-            |window, cx| BatchState::new(&questions, &initial, appearance, window, cx),
-        );
-        state.update(cx, |s, cx| s.sync_appearance(appearance, cx));
-
         if self.settled {
             return render_settled_batch(
                 &self.questions,
                 &self.answers,
-                false,
+                self.outcome,
                 self.max_w,
                 palette,
             );
@@ -173,6 +193,18 @@ impl RenderOnce for BatchCard {
         }
 
         let total = self.questions.len();
+        let state = window.use_keyed_state(
+            SharedString::from(format!("card-batch-{:?}-{}", self.row_id, self.prompt_id)),
+            cx,
+            |window, cx| BatchState::new(&self.questions, appearance, window, cx),
+        );
+        state.update(cx, |s, cx| {
+            s.sync_appearance(appearance, cx);
+            s.sync_locks(&self.questions, &self.answers, window, cx);
+        });
+        if is_form_batch(&self.questions) {
+            return self.render_form(state, window, cx);
+        }
         let step = state.read(cx).draft.step;
         let current = self.questions[step].clone();
         state.update(cx, |s, cx| {
@@ -211,7 +243,7 @@ impl RenderOnce for BatchCard {
             state: state.clone(),
             questions: self.questions,
             prompt_id: self.prompt_id,
-            transcript_id: self.transcript_id,
+            on_batch: self.on_batch,
             step,
         });
         let footer = render_batch_footer(
@@ -355,7 +387,7 @@ struct BatchActions {
     state: Entity<BatchState>,
     questions: Vec<ClarifyItem>,
     prompt_id: String,
-    transcript_id: EntityId,
+    on_batch: Option<AnswerBatchHandler>,
     step: usize,
 }
 
@@ -376,16 +408,41 @@ impl BatchActions {
             cx.notify();
             if !s.draft.submitted {
                 window.focus(&s.inputs[s.draft.step].read(cx).focus_handle(cx), cx);
-                return None;
+                if action == Action::Back {
+                    return None;
+                }
+                let q = &self.questions[self.step];
+                return Some(BatchAnswer::Lock(
+                    q.qid.clone(),
+                    s.answer_for(self.step, q, cx),
+                ));
             }
-            Some(if action == Action::SkipAll {
+            Some(BatchAnswer::Submit(if action == Action::SkipAll {
                 BTreeMap::new()
             } else {
                 s.collect_answers(&self.questions, cx)
-            })
+            }))
         });
-        if let (Some(answers), Some(handler)) = (answers, batch_handler(self.transcript_id, cx)) {
-            handler(&self.prompt_id, answers, window, cx);
+        let Some(answers) = answers else { return };
+        let lock = match &answers {
+            BatchAnswer::Lock(id, answer) => Some((id.clone(), answer.clone())),
+            BatchAnswer::Submit(_) => None,
+        };
+        if !self
+            .on_batch
+            .as_ref()
+            .is_some_and(|send| send(&self.prompt_id, answers, window, cx))
+        {
+            self.state.update(cx, |s, cx| {
+                s.draft.submitted = false;
+                s.draft.step = self.step;
+                window.focus(&s.inputs[self.step].read(cx).focus_handle(cx), cx);
+                cx.notify();
+            });
+        } else if let Some((id, answer)) = lock {
+            self.state.update(cx, |s, _| {
+                s.pending.insert(id, answer);
+            });
         }
     }
 }
@@ -565,120 +622,29 @@ fn render_batch_footer(props: BatchFooter, window: &mut Window, cx: &mut App) ->
         )
 }
 
-#[derive(IntoElement)]
-pub(crate) struct FormCard {
-    pub row_id: RowId,
-    pub prompt_id: String,
-    pub questions: Vec<ClarifyItem>,
-    pub answers: BTreeMap<String, Option<String>>,
-    pub settled: bool,
-    pub max_w: f32,
-    pub appearance: Appearance,
-    pub transcript_id: EntityId,
-}
-
-struct FormState {
-    submitted: bool,
-    inputs: Vec<Entity<InputState>>,
-    skip_handle: FocusHandle,
-    submit_handle: FocusHandle,
-    appearance: Appearance,
-    _subs: Vec<Subscription>,
-}
-
-impl FormState {
-    fn new(
-        questions: &[ClarifyItem],
-        initial: &BTreeMap<String, Option<String>>,
-        appearance: Appearance,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut inputs = Vec::with_capacity(questions.len());
-        let mut subs = Vec::with_capacity(questions.len());
-        for q in questions {
-            let input = text_field("Field", FORM_INPUT_PLACEHOLDER, appearance, window, cx);
-            if let Some(Some(prefilled)) = initial.get(&q.qid) {
-                input.update(cx, |state, cx| {
-                    state.set_value(prefilled.clone(), window, cx);
-                });
-            }
-            subs.push(cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }));
-            inputs.push(input);
-        }
-        Self {
-            submitted: false,
-            inputs,
-            skip_handle: cx.focus_handle(),
-            submit_handle: cx.focus_handle(),
-            appearance,
-            _subs: subs,
-        }
-    }
-
-    fn sync_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
-        if self.appearance == appearance {
-            return;
-        }
-        self.appearance = appearance;
-        let style = field_editor_style(appearance);
-        for input in &self.inputs {
-            input.update(cx, |state, cx| {
-                state.set_editor_style(style.clone());
-                cx.notify();
-            });
-        }
-    }
-
+impl BatchState {
     fn has_any_value(&self, cx: &App) -> bool {
         self.inputs
             .iter()
             .any(|input| !input.read(cx).value().trim().is_empty())
     }
-
-    fn collect(&self, questions: &[ClarifyItem], cx: &App) -> BTreeMap<String, Option<String>> {
-        questions
-            .iter()
-            .enumerate()
-            .map(|(idx, q)| {
-                let val = self
-                    .inputs
-                    .get(idx)
-                    .map(|input| input.read(cx).value().trim().to_owned())
-                    .filter(|text| !text.is_empty());
-                (q.qid.clone(), val)
-            })
-            .collect()
-    }
 }
 
-impl RenderOnce for FormCard {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+impl BatchCard {
+    fn render_form(
+        self,
+        state: Entity<BatchState>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         let palette = tokens::palette(self.appearance);
-        let appearance = self.appearance;
-        let questions = self.questions.clone();
-        let initial = self.answers.clone();
-        let state = window.use_keyed_state(
-            SharedString::from(format!("card-form-{:?}-{}", self.row_id, self.prompt_id)),
-            cx,
-            |window, cx| FormState::new(&questions, &initial, appearance, window, cx),
-        );
-        state.update(cx, |s, cx| s.sync_appearance(appearance, cx));
-
-        if self.settled {
-            return render_settled_batch(&self.questions, &self.answers, true, self.max_w, palette);
-        }
 
         let (inputs, skip_handle, submit_handle, can_submit) = {
             let s = state.read(cx);
             (
                 s.inputs.clone(),
                 s.skip_handle.clone(),
-                s.submit_handle.clone(),
+                s.next_handle.clone(),
                 s.has_any_value(cx),
             )
         };
@@ -719,20 +685,21 @@ impl RenderOnce for FormCard {
             let state = state.clone();
             let questions = self.questions.clone();
             let prompt_id = self.prompt_id.clone();
-            let transcript_id = self.transcript_id;
+            let on_batch = self.on_batch.clone();
             Rc::new(move |window, cx| {
                 let s = state.read(cx);
-                if s.submitted || (!skip && !s.has_any_value(cx)) {
+                if s.draft.submitted || (!skip && !s.has_any_value(cx)) {
                     return;
                 }
                 let collected = if skip {
                     BTreeMap::new()
                 } else {
-                    s.collect(&questions, cx)
+                    s.collect_answers(&questions, cx)
                 };
-                if let Some(handler) = batch_handler(transcript_id, cx) {
-                    state.update(cx, |s, _| s.submitted = true);
-                    handler(&prompt_id, collected, window, cx);
+                if on_batch.as_ref().is_some_and(|send| {
+                    send(&prompt_id, BatchAnswer::Submit(collected), window, cx)
+                }) {
+                    state.update(cx, |s, _| s.draft.submitted = true);
                 }
             })
         };
@@ -852,7 +819,7 @@ fn handle_form_key(
 fn render_settled_batch(
     questions: &[ClarifyItem],
     answers: &BTreeMap<String, Option<String>>,
-    is_form: bool,
+    outcome: Option<BatchOutcome>,
     max_w: f32,
     palette: tokens::Palette,
 ) -> AnyElement {
@@ -868,26 +835,35 @@ fn render_settled_batch(
         })
         .filter(|v| !v.trim().is_empty())
         .collect();
-    let (status, tone, ctx) = if values.is_empty() {
-        ("Skipped".to_owned(), SettledTone::Muted, None)
-    } else if is_form {
-        (
-            "Submitted form".to_owned(),
-            SettledTone::Success,
-            Some(values.join(", ")),
-        )
-    } else {
-        (
-            "Submitted".to_owned(),
-            SettledTone::Success,
-            Some(values.join(", ")),
-        )
-    };
-    let aria = questions
-        .first()
-        .map(|q| q.question.clone())
-        .unwrap_or_else(|| status.clone());
-    settled_card(aria, status, ctx, tone, max_w, palette).into_any_element()
+    let (status, tone) = batch_status(outcome, questions, values.is_empty());
+    let ctx = (outcome.is_some() && !values.is_empty()).then(|| values.join(", "));
+    let aria = questions.first().map_or(status, |q| q.question.as_str());
+    settled_card(
+        aria.to_owned(),
+        status.to_owned(),
+        ctx,
+        tone,
+        max_w,
+        palette,
+    )
+    .into_any_element()
+}
+
+fn batch_status(
+    outcome: Option<BatchOutcome>,
+    questions: &[ClarifyItem],
+    empty: bool,
+) -> (&'static str, SettledTone) {
+    match outcome {
+        None => ("Closed", SettledTone::Muted),
+        Some(BatchOutcome::TimedOut) => ("Timed out", SettledTone::Muted),
+        Some(BatchOutcome::Cancelled) => ("Cancelled", SettledTone::Muted),
+        Some(BatchOutcome::Submitted) if empty => ("Skipped", SettledTone::Muted),
+        Some(BatchOutcome::Submitted) if is_form_batch(questions) => {
+            ("Submitted form", SettledTone::Success)
+        }
+        Some(BatchOutcome::Submitted) => ("Submitted", SettledTone::Success),
+    }
 }
 
 #[cfg(test)]

@@ -1,4 +1,6 @@
-use hermes_core::{RoutineExecution as Run, RoutineOperation};
+use hermes_core::{
+    RoutineDetail, RoutineEdit, RoutineEditRequest, RoutineExecution as Run, RoutineOperation,
+};
 use hermes_proto::{CronStatusReply, CronSubmitReply};
 
 use super::*;
@@ -9,7 +11,7 @@ fn loaded() -> (Client, Recording, String) {
     let rec = Recording::new(ROUTINES);
     let mut client = Client::new(SEED);
     list_bots(&mut client, &rec);
-    let inspect = one(client.step(Input::Inspect, NOW));
+    let inspect = detail(&mut client, "cron.manage");
     ok(
         &mut client,
         &inspect,
@@ -38,6 +40,55 @@ fn state(client: &Client) -> &Run {
 }
 
 #[test]
+fn routine_edits_reject_stale_owners_and_duplicate_saves_then_refresh_once() {
+    let (mut client, _, _) = loaded();
+    let frames: Json =
+        serde_json::from_str(include_str!("../../../../fixtures/http/cron_editor.json")).unwrap();
+    let detail: RoutineDetail = serde_json::from_value(frames[0]["result"].clone()).unwrap();
+    let mut request = RoutineEditRequest {
+        ticket: 1,
+        profile: "helper".into(),
+        edit: RoutineEdit::Save {
+            original: None,
+            draft: serde_json::from_value(frames[0]["body"].clone()).unwrap(),
+        },
+    };
+    client.step(Input::EditRoutine(request.clone()), NOW);
+    assert!(client.take_routine_edits().is_empty());
+    assert!(client.take_routine_edit_result().unwrap().result.is_err());
+    request.profile = "default".into();
+    request.ticket = 2;
+    client.step(Input::EditRoutine(request.clone()), NOW);
+    assert_eq!(client.take_routine_edits(), [request.clone()]);
+    request.ticket = 3;
+    client.step(Input::EditRoutine(request.clone()), NOW);
+    assert!(client.take_routine_edits().is_empty());
+    assert_eq!(client.take_routine_edit_result().unwrap().ticket, 3);
+    client.step(
+        Input::RoutineEdited {
+            ticket: 2,
+            result: Err("Invalid schedule"),
+        },
+        NOW,
+    );
+    assert_eq!(
+        client.take_routine_edit_result().unwrap().result,
+        Err("Invalid schedule")
+    );
+    request.ticket = 4;
+    client.step(Input::EditRoutine(request), NOW);
+    assert_eq!(client.take_routine_edits().len(), 1);
+    let reply = Input::RoutineEdited {
+        ticket: 4,
+        result: Ok(detail),
+    };
+    let refresh = one(client.step(reply.clone(), NOW));
+    assert_eq!(refresh.call.params()["profile"], "default");
+    assert_eq!(refresh.call.params()["action"], "list");
+    assert!(client.step(reply, NOW).is_empty());
+}
+
+#[test]
 fn routine_recorded_terminal_beats_late_cancel_and_old_refresh() {
     let (mut client, rec, id) = loaded();
     let track = Recording::new(TRACKING);
@@ -49,7 +100,7 @@ fn routine_recorded_terminal_beats_late_cancel_and_old_refresh() {
     ));
     let receipt: CronSubmitReply = typed(&track.calls("cron.submit")[1].1);
     ok(&mut client, &submit, Reply::CronSubmit(receipt));
-    let old = one(client.step(Input::Inspect, NOW));
+    let old = detail(&mut client, "cron.manage");
     let stop = one(client.step(cancel(&id), NOW));
     assert_eq!(stop.call.params(), track.sent("cron.cancel")["params"]);
     assert!(client.step(cancel(&id), NOW).is_empty());
@@ -144,7 +195,7 @@ fn routine_fuzz_interleaved_receipts_refresh_cancellation_and_reconnect() {
             match seed >> 61 {
                 0 => assert!(client.step(start(&id), NOW).is_empty()),
                 1 => {
-                    let inspect = one(client.step(Input::Inspect, NOW));
+                    let inspect = detail(&mut client, "cron.manage");
                     ok(&mut client, &inspect, list.clone());
                 }
                 2 => {

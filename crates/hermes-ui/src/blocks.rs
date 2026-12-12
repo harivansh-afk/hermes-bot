@@ -1,13 +1,12 @@
+pub(crate) mod find;
+mod math;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::{
-    base::{TextView, TextViewStyle},
-    prelude::FluentBuilder as _,
-    *,
-};
+use gpui_kit::{base::TextViewStyle, prelude::FluentBuilder as _, *};
 use hermes_avatar::Color;
 use hermes_blocks::{
     Alignment, Block, BlockKind, CalloutKind, GitHubKind, Image, InlineCodeKind, InlineSpan,
@@ -86,6 +85,7 @@ impl MermaidCache {
 
 pub(crate) struct BlockRenderContext<'a> {
     pub(crate) row_id: RowId,
+    pub(crate) find: find::Marks,
     pub(crate) appearance: Appearance,
     pub(crate) bot_color: Color,
     pub(crate) max_w: f32,
@@ -208,7 +208,7 @@ fn render_block(
         BlockKind::Mermaid { source, .. } => {
             render_mermaid_block(idx, source, mermaid, palette, ctx)
         }
-        BlockKind::DisplayMath { tex, .. } => render_math_block(idx, tex, palette),
+        BlockKind::DisplayMath { tex, closed } => math::render(tex, *closed, palette),
         BlockKind::Image(image) => render_image_block(image, palette, ctx),
         BlockKind::ImageRow(images) => render_image_row_block(idx, images, palette, ctx),
         BlockKind::LinkCard { url } => render_link_card(idx, url, palette, accent, ctx),
@@ -233,17 +233,16 @@ fn render_prose(
     }
     if !has_block_markdown(trimmed) {
         let spans = inline_spans(trimmed);
-        if has_special_inline_span(&spans) {
+        if has_special_inline_span(&spans) && !ctx.find.matches(trimmed) {
             return render_inline_chips(idx, &spans, palette, accent, ctx);
         }
     }
-    let open_url = ctx.on_open_url.clone();
-    TextView::markdown(("block-prose", idx), trimmed.to_owned())
-        .style(text_view_style(ctx.appearance, ctx.bot_color))
-        .on_link_click(move |url, _, window, cx| {
-            open_url_or_default(&open_url, url.as_ref(), window, cx);
-        })
-        .into_any_element()
+    ctx.find.markdown(
+        ("block-prose", idx),
+        trimmed.to_owned(),
+        text_view_style(ctx.appearance, ctx.bot_color),
+        ctx.on_open_url.clone(),
+    )
 }
 
 fn has_block_markdown(text: &str) -> bool {
@@ -521,7 +520,7 @@ fn render_code_block(
     ctx: &BlockRenderContext<'_>,
 ) -> AnyElement {
     let key = (ctx.row_id, idx);
-    let expanded = ctx.expanded_code.contains(&key);
+    let expanded = ctx.expanded_code.contains(&key) || ctx.find.contains(text);
     let copied = ctx.copied_code == Some(key);
     let line_count = text.lines().count();
     let collapsible = line_count > tokens::CODE_COLLAPSE_LINES;
@@ -587,15 +586,12 @@ fn render_code_block(
                 .test_support()
                 .flex_shrink_0()
                 .min_w_full()
-                .child(
-                    TextView::markdown(
-                        ("block-code-view", idx),
-                        format!("{fence}\n{text}\n{fence}"),
-                    )
-                    .style(
-                        text_view_style(ctx.appearance, ctx.bot_color).with_code_block(code_style),
-                    ),
-                ),
+                .child(ctx.find.markdown(
+                    ("block-code-view", idx),
+                    format!("{fence}\n{text}\n{fence}"),
+                    text_view_style(ctx.appearance, ctx.bot_color).with_code_block(code_style),
+                    None,
+                )),
         );
 
     div()
@@ -684,25 +680,21 @@ fn render_table_block(
                     .text_size(px(tokens::FONT_SIZE_SM))
                     .line_height(px(tokens::LINE_HEIGHT_SM))
                     .when(is_header, |d| d.font_weight(FontWeight::MEDIUM))
-                    .child(
-                        div().min_w_0().child(
-                            TextView::markdown(("block-table-text", col), cell.clone())
-                                .style(style.clone()),
-                        ),
-                    )
+                    .child(div().min_w_0().child(ctx.find.markdown(
+                        ("block-table-text", col),
+                        cell.clone(),
+                        style.clone(),
+                        None,
+                    )))
             }))
     };
-    let key = (ctx.row_id, idx);
-    let copied = ctx.copied_code == Some(key);
-    let copy_handler = ctx.on_copy_code.clone();
-    let copy_text = source.to_owned();
-
     div()
         .id("block-table")
         .test_support()
         .role(Role::Group)
         .aria_label("Table")
-        .relative()
+        .flex()
+        .flex_col()
         .w(px(inner_w.min(avail) + 2.0 * tokens::BORDER_HAIRLINE))
         .rounded(px(tokens::TABLE_CARD_RADIUS))
         .bg(rgb(palette.bg_elevated))
@@ -730,24 +722,54 @@ fn render_table_block(
                         })),
                 ),
         )
+        .child(table_actions(idx, source, header, rows, palette, ctx))
+        .into_any_element()
+}
+
+fn table_actions(
+    idx: usize,
+    source: &str,
+    header: &[String],
+    rows: &[Vec<String>],
+    palette: Palette,
+    ctx: &BlockRenderContext<'_>,
+) -> Div {
+    let key = (ctx.row_id, idx);
+    let copied = ctx.copied_code == Some(key);
+    let button = |id: &'static str, label: &'static str, text: String| {
+        let copy = ctx.on_copy_code.clone();
+        div()
+            .id(id)
+            .test_support()
+            .role(Role::Button)
+            .aria_label(format!("Copy table as {label}"))
+            .cursor_pointer()
+            .rounded(px(tokens::RADIUS_SM))
+            .hover(|s| s.bg(rgba(palette.bg_hover)))
+            .px(px(6.0))
+            .text_size(px(tokens::FONT_SIZE_XS))
+            .line_height(px(tokens::TABLE_COPY_SIZE))
+            .text_color(rgba(palette.text_secondary))
+            .on_click(move |_, window, cx| copy(key, text.clone(), window, cx))
+            .child(label)
+    };
+    div()
+        .flex()
+        .flex_wrap()
+        .justify_end()
+        .items_center()
+        .border_t(px(tokens::TABLE_DIVIDER))
+        .border_color(rgba(palette.border_tertiary))
+        .px(px(tokens::TABLE_COPY_INSET))
+        .py(px(4.0))
         .child(
             div()
-                .id("block-table-copy")
+                .id("block-table-copy-icon")
                 .test_support()
-                .role(Role::Button)
-                .aria_label(if copied { "Copied" } else { "Copy table" })
-                .absolute()
-                .top(px(tokens::TABLE_COPY_INSET))
-                .right(px(tokens::TABLE_COPY_INSET))
                 .size(px(tokens::TABLE_COPY_SIZE))
-                .rounded_full()
-                .cursor_pointer()
-                .bg(rgb(palette.bg_elevated))
-                .hover(|s| s.bg(rgba(palette.bg_hover)))
                 .flex()
                 .items_center()
                 .justify_center()
-                .on_click(move |_, window, cx| copy_handler(key, copy_text.clone(), window, cx))
                 .child(icon(
                     if copied { Icon::Check } else { Icon::Copy },
                     12.0,
@@ -755,7 +777,34 @@ fn render_table_block(
                     rgba(palette.icon_secondary),
                 )),
         )
-        .into_any_element()
+        .child(button("block-table-copy", "Markdown", source.to_owned()))
+        .child(button(
+            "block-table-copy-tsv",
+            "TSV",
+            table_tsv(header, rows),
+        ))
+}
+
+fn table_tsv(header: &[String], rows: &[Vec<String>]) -> String {
+    let mut text = String::new();
+    for (i, cells) in std::iter::once(header)
+        .chain(rows.iter().map(Vec::as_slice))
+        .enumerate()
+    {
+        if i > 0 {
+            text.push('\n');
+        }
+        for (j, cell) in cells.iter().enumerate() {
+            if j > 0 {
+                text.push('\t');
+            }
+            text.extend(cell.chars().map(|c| match c {
+                '\t' | '\r' | '\n' => ' ',
+                _ => c,
+            }));
+        }
+    }
+    text
 }
 
 fn table_column_widths(
@@ -1009,36 +1058,12 @@ fn render_callout_block(
                 ))
                 .child(title),
         )
-        .child(
-            TextView::markdown(("block-callout-body", idx), body.to_owned())
-                .style(text_view_style(ctx.appearance, ctx.bot_color)),
-        )
-        .into_any_element()
-}
-
-fn render_math_block(idx: usize, tex: &str, palette: Palette) -> AnyElement {
-    div()
-        .id("block-math")
-        .test_support()
-        .role(Role::Group)
-        .aria_label(tex.to_owned())
-        .w_full()
-        .rounded(px(tokens::RADIUS_ROW))
-        .bg(rgb(palette.bg_elevated))
-        .border(px(tokens::BORDER_HAIRLINE))
-        .border_color(rgba(palette.border_secondary))
-        .px(px(tokens::CODE_PAD_X))
-        .py(px(tokens::CODE_PAD_Y))
-        .overflow_x_scroll()
-        .child(
-            div()
-                .id(("block-math-tex", idx))
-                .font_family("Menlo")
-                .text_size(px(tokens::FONT_SIZE_SM))
-                .line_height(px(tokens::LINE_HEIGHT_SM))
-                .text_color(rgb(palette.text_primary))
-                .child(tex.to_owned()),
-        )
+        .child(ctx.find.markdown(
+            ("block-callout-body", idx),
+            body.to_owned(),
+            text_view_style(ctx.appearance, ctx.bot_color),
+            None,
+        ))
         .into_any_element()
 }
 
@@ -1274,7 +1299,7 @@ fn render_link_card(
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis()
-                        .child(url.to_owned()),
+                        .child(ctx.find.text(url)),
                 ),
         )
         .child(icon(
@@ -1334,7 +1359,7 @@ fn render_media_block(
                 .line_height(px(tokens::LINE_HEIGHT_SM))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(palette.text_primary))
-                .child(name),
+                .child(ctx.find.text(&name)),
         )
         .child(
             div()
@@ -1389,17 +1414,16 @@ fn render_task_item(
                 .min_w_0()
                 .text_size(px(tokens::FONT_SIZE_LG))
                 .line_height(px(tokens::LINE_HEIGHT_LG))
-                .child(
-                    TextView::markdown(("block-task-text", idx), text.to_owned()).style(
-                        text_view_style(ctx.appearance, ctx.bot_color).with_foreground(
-                            if checked {
-                                rgba(palette.text_secondary).into()
-                            } else {
-                                rgb(palette.text_primary).into()
-                            },
-                        ),
-                    ),
-                ),
+                .child(ctx.find.markdown(
+                    ("block-task-text", idx),
+                    text.to_owned(),
+                    text_view_style(ctx.appearance, ctx.bot_color).with_foreground(if checked {
+                        rgba(palette.text_secondary).into()
+                    } else {
+                        rgb(palette.text_primary).into()
+                    }),
+                    None,
+                )),
         )
         .into_any_element()
 }

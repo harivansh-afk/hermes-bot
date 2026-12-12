@@ -181,7 +181,70 @@ fn verify_details_routines_skills_and_tools(cx: &mut HeadlessAppContext, handle:
         },
     );
     click(cx, handle, "routine-dialog-close");
+    verify_routine_editor(cx, handle);
     click(cx, handle, "inspector-close");
+}
+
+fn verify_routine_editor(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
+    click(cx, handle, "inspector-new-routine");
+    wait_until(cx, handle, "new routine", |window| {
+        window.try_find("routine-name").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        for (field, value) in [
+            ("routine-name", "Evening summary"),
+            ("routine-schedule", "0 17"),
+            ("routine-prompt", "List today's highlights."),
+        ] {
+            window.click(field, cx);
+            window.input(value, cx);
+        }
+        window.click("routine-editor-save", cx);
+    })
+    .expect("window is open");
+    wait_until(cx, handle, "rejected routine retains draft", |window| {
+        window.try_find("routine-editor-error").is_some()
+            && window.find("routine-name").value() == Some("Evening summary")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("routine-schedule", cx);
+        window.input(" * * *", cx);
+        window.click("routine-editor-save", cx);
+    })
+    .expect("window is open");
+    let row = |window: &Window, name: &str| {
+        (0..2usize).find(|index| {
+            window
+                .try_find(("inspector-routine", *index))
+                .is_some_and(|row| row.label().is_some_and(|label| label.starts_with(name)))
+        })
+    };
+    wait_until(cx, handle, "routine created", |window| {
+        window.try_find("routine-editor").is_none() && row(window, "Evening summary").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        let index = row(window, "Evening summary").unwrap();
+        window.click(("inspector-routine", index), cx);
+    })
+    .expect("window is open");
+    wait_until(cx, handle, "routine detail", |window| {
+        window.try_find("routine-dialog-edit").is_some()
+    });
+    click(cx, handle, "routine-dialog-edit");
+    wait_until(cx, handle, "routine loaded", |window| {
+        window
+            .try_find("routine-prompt")
+            .is_some_and(|field| field.value() == Some("List today's highlights."))
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.input(" revised", cx);
+        window.click("routine-editor-save", cx);
+    })
+    .expect("window is open");
+    wait_until(cx, handle, "routine updated", |window| {
+        window.try_find("routine-editor").is_none()
+            && row(window, "Evening summary revised").is_some()
+    });
 }
 
 fn verify_image_attachment(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {

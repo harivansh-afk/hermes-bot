@@ -92,6 +92,23 @@ pub struct ModelChoice {
     pub provider: String,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum ModelCatalog {
+    #[default]
+    Loading,
+    Ready(Vec<ModelChoice>),
+    Failed,
+}
+
+impl ModelCatalog {
+    pub fn choices(&self) -> &[ModelChoice] {
+        match self {
+            Self::Ready(choices) => choices,
+            Self::Loading | Self::Failed => &[],
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelConfirm {
     pub profile: String,

@@ -21,6 +21,7 @@ pub(crate) enum Attach {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Outgoing {
+    pub(crate) wire_text: Option<String>,
     pub(crate) submission_id: String,
     pub(crate) text: String,
     pub(crate) attachments: Vec<Attachment>,
@@ -31,6 +32,7 @@ pub(crate) struct Outgoing {
 
 #[derive(Debug, Clone)]
 pub(crate) struct StagedAttachment {
+    pub(crate) upload_id: String,
     pub(crate) attachment: Attachment,
     pub(crate) ref_text: Option<String>,
 }

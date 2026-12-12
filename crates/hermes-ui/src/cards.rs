@@ -4,7 +4,7 @@ mod draft;
 mod masked;
 mod status;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui_kit::{
@@ -23,30 +23,12 @@ use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 use crate::transcript::AnswerHandler;
 
-pub type AnswerBatchHandler =
-    Rc<dyn Fn(&str, BTreeMap<String, Option<String>>, &mut Window, &mut App)>;
-
-#[derive(Default)]
-struct CardCallbacks {
-    batch: HashMap<EntityId, AnswerBatchHandler>,
+pub enum BatchAnswer {
+    Lock(String, Option<String>),
+    Submit(BTreeMap<String, Option<String>>),
 }
 
-impl Global for CardCallbacks {}
-
-pub(crate) fn set_batch_handler(
-    transcript_id: EntityId,
-    handler: AnswerBatchHandler,
-    cx: &mut App,
-) {
-    cx.default_global::<CardCallbacks>()
-        .batch
-        .insert(transcript_id, handler);
-}
-
-pub(crate) fn batch_handler(transcript_id: EntityId, cx: &App) -> Option<AnswerBatchHandler> {
-    cx.try_global::<CardCallbacks>()
-        .and_then(|callbacks| callbacks.batch.get(&transcript_id).cloned())
-}
+pub type AnswerBatchHandler = Rc<dyn Fn(&str, BatchAnswer, &mut Window, &mut App) -> bool>;
 
 pub(crate) struct AskRowProps<'a> {
     pub row_id: RowId,
@@ -57,7 +39,7 @@ pub(crate) struct AskRowProps<'a> {
     pub max_w: f32,
     pub appearance: Appearance,
     pub on_answer: Option<AnswerHandler>,
-    pub transcript_id: EntityId,
+    pub on_batch: Option<AnswerBatchHandler>,
 }
 
 pub(crate) fn render_ask_row(props: AskRowProps<'_>) -> AnyElement {
@@ -70,7 +52,7 @@ pub(crate) fn render_ask_row(props: AskRowProps<'_>) -> AnyElement {
         max_w,
         appearance,
         on_answer,
-        transcript_id,
+        on_batch,
     } = props;
     let width = card_max_width(max_w);
     match question {
@@ -108,33 +90,22 @@ pub(crate) fn render_ask_row(props: AskRowProps<'_>) -> AnyElement {
             on_answer,
         }
         .into_any_element(),
-        Question::ClarifyBatch { questions, answers } => {
-            if batch::is_form_batch(questions) {
-                batch::FormCard {
-                    row_id,
-                    prompt_id: prompt_id.to_owned(),
-                    questions: questions.clone(),
-                    answers: answers.clone(),
-                    settled,
-                    max_w: width,
-                    appearance,
-                    transcript_id,
-                }
-                .into_any_element()
-            } else {
-                batch::BatchCard {
-                    row_id,
-                    prompt_id: prompt_id.to_owned(),
-                    questions: questions.clone(),
-                    answers: answers.clone(),
-                    settled,
-                    max_w: width,
-                    appearance,
-                    transcript_id,
-                }
-                .into_any_element()
-            }
+        Question::ClarifyBatch {
+            questions,
+            answers,
+            outcome,
+        } => batch::BatchCard {
+            row_id,
+            prompt_id: prompt_id.to_owned(),
+            questions: questions.clone(),
+            answers: answers.clone(),
+            outcome: *outcome,
+            settled,
+            max_w: width,
+            appearance,
+            on_batch,
         }
+        .into_any_element(),
         Question::Masked {
             kind,
             label,
@@ -155,7 +126,7 @@ pub(crate) fn render_ask_row(props: AskRowProps<'_>) -> AnyElement {
 }
 
 pub(crate) fn render_subagent_row(
-    row_id: RowId,
+    (row_id, marks): (RowId, crate::blocks::find::Marks),
     id: &str,
     title: &str,
     status: SubagentStatus,
@@ -165,6 +136,7 @@ pub(crate) fn render_subagent_row(
 ) -> AnyElement {
     status::SubagentCard {
         row_id,
+        marks,
         id: id.to_owned(),
         title: title.to_owned(),
         status,

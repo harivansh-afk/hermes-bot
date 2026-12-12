@@ -2,6 +2,9 @@ use markdown::mdast::{AlignKind, ListItem, Node, Paragraph, Table};
 use markdown::{Constructs, ParseOptions, to_mdast};
 use url::Url;
 
+mod artifacts;
+pub use artifacts::{Artifact, artifacts};
+
 const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "avif", "heic", "heif", "tif", "tiff",
 ];
@@ -449,7 +452,7 @@ fn consume_delimited_math(
 
 fn try_parse_media(line: Line<'_>, streaming: bool) -> Option<Segment> {
     let trimmed = line.content.trim_start();
-    let path = trimmed.strip_prefix("MEDIA:")?.trim();
+    let path = artifacts::unquote(trimmed.strip_prefix("MEDIA:")?.trim());
     if path.is_empty() {
         return None;
     }

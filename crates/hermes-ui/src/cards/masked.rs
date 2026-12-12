@@ -115,24 +115,14 @@ impl MaskedState {
         cx.notify();
     }
 
-    fn finish(
-        &mut self,
-        action: MaskedAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> SharedString {
+    fn finish(&mut self, action: MaskedAction, window: &mut Window, cx: &mut Context<Self>) {
         self.outcome = Some(action);
-        let value = match action {
-            MaskedAction::Submit => self.input.read(cx).value(),
-            MaskedAction::Cancel => "".into(),
-        };
         self.revealed = false;
         self.input.update(cx, |state, cx| {
             state.set_value("", window, cx);
             state.set_masked(true, window, cx);
         });
         cx.notify();
-        value
     }
 }
 
@@ -435,9 +425,15 @@ fn masked_action(
         {
             return;
         }
-        let value = state.update(cx, |s, cx| s.finish(action, window, cx));
-        if let Some(handler) = &on_answer {
-            handler(&prompt_id, &value, window, cx);
+        let value = match action {
+            MaskedAction::Submit => s.input.read(cx).value(),
+            MaskedAction::Cancel => "".into(),
+        };
+        if on_answer
+            .as_ref()
+            .is_some_and(|send| send(&prompt_id, &value, window, cx))
+        {
+            state.update(cx, |s, cx| s.finish(action, window, cx));
         }
     })
 }

@@ -1,6 +1,16 @@
 use jiff::Timestamp;
 use jiff::tz::{Offset, TimeZone};
 
+pub fn scheduled_time(value: &str, zone: &TimeZone) -> String {
+    match value.parse::<Timestamp>() {
+        Ok(time) => zone
+            .to_datetime(time)
+            .strftime("%b %-d, %Y · %-I:%M %p")
+            .to_string(),
+        Err(_) => value.to_owned(),
+    }
+}
+
 pub fn separator_before(
     previous: Option<i64>,
     current: i64,

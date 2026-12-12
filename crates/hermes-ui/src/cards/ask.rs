@@ -49,7 +49,7 @@ pub(crate) struct ApprovalCard {
 
 #[derive(Default)]
 struct ApprovalState {
-    chosen: Option<String>,
+    submitted: bool,
     handles: Vec<FocusHandle>,
 }
 
@@ -71,13 +71,10 @@ impl RenderOnce for ApprovalCard {
         };
 
         if self.settled {
-            let chosen = self
-                .answer
-                .as_deref()
-                .or_else(|| state.read(cx).chosen.as_deref());
+            let chosen = self.answer.as_deref();
             let status = chosen
                 .map(approval_settled_label)
-                .unwrap_or("Answered")
+                .unwrap_or("Closed")
                 .to_owned();
             let tone = match chosen {
                 Some("deny") => SettledTone::Danger,
@@ -157,16 +154,17 @@ fn submit_approval(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if state.read(cx).chosen.is_some() {
+    if state.read(cx).submitted
+        || !on_answer
+            .as_ref()
+            .is_some_and(|send| send(prompt_id, choice, window, cx))
+    {
         return;
     }
     state.update(cx, |s, cx| {
-        s.chosen = Some(choice.to_owned());
+        s.submitted = true;
         cx.notify();
     });
-    if let Some(handler) = on_answer {
-        handler(prompt_id, choice, window, cx);
-    }
 }
 
 fn render_approval_buttons(
@@ -233,7 +231,7 @@ pub(crate) struct ClarifyCard {
 struct ClarifyState {
     input: Entity<InputState>,
     selected: Vec<String>,
-    chosen: Option<String>,
+    submitted: bool,
     choice_handles: Vec<FocusHandle>,
     submit_handle: FocusHandle,
     appearance: Appearance,
@@ -251,7 +249,7 @@ impl ClarifyState {
         Self {
             input,
             selected: Vec::new(),
-            chosen: None,
+            submitted: false,
             choice_handles: Vec::new(),
             submit_handle: cx.focus_handle(),
             appearance,
@@ -290,12 +288,8 @@ impl RenderOnce for ClarifyCard {
         });
 
         if self.settled {
-            let chosen = self
-                .answer
-                .as_deref()
-                .or_else(|| state.read(cx).chosen.as_deref())
-                .filter(|text| !text.trim().is_empty());
-            let status = match chosen {
+            let status = match self.answer.as_deref() {
+                Some(ans) if ans.trim().is_empty() => "Skipped".to_owned(),
                 Some(ans) if self.multi_select => {
                     format!(
                         "Answered · {}",
@@ -303,13 +297,17 @@ impl RenderOnce for ClarifyCard {
                     )
                 }
                 Some(ans) => format!("Answered · {ans}"),
-                None => "Answered".to_owned(),
+                None => "Closed".to_owned(),
             };
             return settled_card(
                 self.question.clone(),
                 status,
                 Some(self.question),
-                SettledTone::Success,
+                if self.answer.is_some() {
+                    SettledTone::Success
+                } else {
+                    SettledTone::Muted
+                },
                 self.max_w,
                 palette,
             );
@@ -409,7 +407,7 @@ fn make_clarify_submit(
     Rc::new(move |window, cx| {
         let s = state.read(cx);
         let parts = s.parts(cx);
-        if parts.is_empty() || s.chosen.is_some() {
+        if parts.is_empty() || s.submitted {
             return;
         }
         let value = if multi {
@@ -417,12 +415,14 @@ fn make_clarify_submit(
         } else {
             parts.join("")
         };
-        state.update(cx, |s, cx| {
-            s.chosen = Some(value.clone());
-            cx.notify();
-        });
-        if let Some(handler) = &on_answer {
-            handler(&prompt_id, &value, window, cx);
+        if on_answer
+            .as_ref()
+            .is_some_and(|send| send(&prompt_id, &value, window, cx))
+        {
+            state.update(cx, |s, cx| {
+                s.submitted = true;
+                cx.notify();
+            });
         }
     })
 }
@@ -454,7 +454,7 @@ fn render_clarify_choices(
             let state = state.clone();
             let on_answer = card.on_answer.clone();
             let action: PillAction = Rc::new(move |window, cx| {
-                if state.read(cx).chosen.is_some() {
+                if state.read(cx).submitted {
                     return;
                 }
                 if multi {
@@ -464,12 +464,14 @@ fn render_clarify_choices(
                     });
                     return;
                 }
-                state.update(cx, |s, cx| {
-                    s.chosen = Some(value.clone());
-                    cx.notify();
-                });
-                if let Some(handler) = &on_answer {
-                    handler(&prompt_id, &value, window, cx);
+                if on_answer
+                    .as_ref()
+                    .is_some_and(|send| send(&prompt_id, &value, window, cx))
+                {
+                    state.update(cx, |s, cx| {
+                        s.submitted = true;
+                        cx.notify();
+                    });
                 }
             });
             pill_button(

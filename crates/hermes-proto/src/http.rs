@@ -127,6 +127,41 @@ pub struct RoutineRunsReply {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RoutineDetail {
+    pub id: String,
+    pub profile: String,
+    pub name: String,
+    pub schedule_display: String,
+    pub prompt: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutineDraft {
+    pub name: String,
+    pub schedule: String,
+    pub prompt: String,
+}
+
+impl RoutineDraft {
+    pub fn request_body(&self, original: Option<&RoutineDetail>) -> String {
+        let Some(original) = original else {
+            return serde_json::json!(self).to_string();
+        };
+        let mut updates = serde_json::Map::new();
+        for (key, value, old) in [
+            ("name", &self.name, &original.name),
+            ("schedule", &self.schedule, &original.schedule_display),
+            ("prompt", &self.prompt, &original.prompt),
+        ] {
+            if value != old {
+                updates.insert(key.into(), value.as_str().into());
+            }
+        }
+        serde_json::json!({"updates": updates}).to_string()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct RoutineClaim {
     pub by: String,
 }

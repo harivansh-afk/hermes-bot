@@ -1,4 +1,8 @@
-{ changed, release }:
+{
+  changed,
+  release,
+  render_hunks ? "",
+}:
 let
   flake = builtins.getFlake "git+file://${toString ../.}";
   checks =
@@ -6,7 +10,7 @@ let
     [
       system.boundaries
       (system.tests.overrideAttrs {
-        inherit changed;
+        inherit changed render_hunks;
         inherit (system.clippy) src;
         checkPhase = ''
           runHook preCheck

@@ -1,10 +1,53 @@
-use hermes_proto::{CronStatusReply, CronSubmitReply, RoutineTrigger};
+use hermes_proto::{CronStatusReply, CronSubmitReply, RoutineDetail, RoutineDraft, RoutineTrigger};
 
 use super::{
     Bot, Call, Client, CronAction, CronManageParams, CronSubmitParams, Link, Purpose, Reply,
     Routine, RpcError, routine,
 };
 use crate::{RoutineExecution as Run, RoutineReceipt};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoutineEditRequest {
+    pub ticket: u64,
+    pub profile: String,
+    pub edit: RoutineEdit,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RoutineEdit {
+    Load(String),
+    Save {
+        original: Option<Box<RoutineDetail>>,
+        draft: RoutineDraft,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoutineEditResult {
+    pub ticket: u64,
+    pub result: Result<Option<RoutineDetail>, &'static str>,
+}
+
+impl RoutineEditRequest {
+    fn job(&self) -> Option<&str> {
+        match &self.edit {
+            RoutineEdit::Load(id) => Some(id),
+            RoutineEdit::Save { original, .. } => original.as_ref().map(|old| old.id.as_str()),
+        }
+    }
+
+    fn valid(&self) -> bool {
+        let RoutineEdit::Save { original, draft } = &self.edit else {
+            return true;
+        };
+        original
+            .as_ref()
+            .is_none_or(|old| old.profile == self.profile)
+            && !draft.name.trim().is_empty()
+            && !draft.schedule.trim().is_empty()
+            && !draft.prompt.trim().is_empty()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoutineHttp {
@@ -43,6 +86,80 @@ impl Bot {
 }
 
 impl Client {
+    pub(super) fn edit_routine(&mut self, request: RoutineEditRequest) {
+        let ticket = request.ticket;
+        let error = if self.link != Link::Online {
+            "Hermes is offline. Reconnect and try again."
+        } else if self.selected() != Some(&request.profile)
+            || self.routine_error().is_some()
+            || self.routines().is_none_or(|rows| {
+                request
+                    .job()
+                    .is_some_and(|id| !rows.iter().any(|row| row.id == id))
+            })
+        {
+            "Could not verify this routine. Reopen details."
+        } else if !request.valid() {
+            "Check the bot, name, schedule and instructions."
+        } else if self
+            .edit_pending
+            .iter()
+            .chain(&self.edit_queue)
+            .any(|pending| {
+                pending.profile == request.profile
+                    && matches!(pending.edit, RoutineEdit::Save { .. })
+            })
+        {
+            "A routine is already being saved."
+        } else {
+            self.edit_queue.push(request);
+            return;
+        };
+        self.edit_result = Some(RoutineEditResult {
+            ticket,
+            result: Err(error),
+        });
+    }
+
+    pub fn take_routine_edits(&mut self) -> Vec<RoutineEditRequest> {
+        self.edit_pending.extend(self.edit_queue.iter().cloned());
+        std::mem::take(&mut self.edit_queue)
+    }
+
+    pub(super) fn routine_edited(
+        &mut self,
+        ticket: u64,
+        result: Result<RoutineDetail, &'static str>,
+    ) {
+        let Some(index) = self
+            .edit_pending
+            .iter()
+            .position(|req| req.ticket == ticket)
+        else {
+            return;
+        };
+        let request = self.edit_pending.swap_remove(index);
+        let result = result.and_then(|detail| {
+            if detail.profile != request.profile || request.job().is_some_and(|id| id != detail.id)
+            {
+                return Err("Routine owner changed. Reopen details.");
+            }
+            if matches!(request.edit, RoutineEdit::Save { .. }) {
+                self.refresh_routines(&request.profile);
+                Ok(None)
+            } else {
+                Ok(Some(detail))
+            }
+        });
+        if self.selected() == Some(&request.profile) {
+            self.edit_result = Some(RoutineEditResult { ticket, result });
+        }
+    }
+
+    pub fn take_routine_edit_result(&mut self) -> Option<RoutineEditResult> {
+        self.edit_result.take()
+    }
+
     pub fn routine_error(&self) -> Option<&str> {
         self.selected_bot()?.routine_error.as_deref()
     }

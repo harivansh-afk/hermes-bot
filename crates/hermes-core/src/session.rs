@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hermes_proto::{
     ApprovalRequest, ClarifyBatchRequest, ClarifyRequest, Envelope, Event, Json, MessageComplete,
-    MessageDelta, MessageReaction, MessageReactionEvent, OpenRequest, PendingPrompt, SecretRequest,
-    SessionInfo, SessionSnapshot, SnapshotPrompt, SubagentEvent, SubagentEventKind, SudoRequest,
-    TodoItem, TodoUpdated, ToolComplete, ToolStart, TranscriptRow,
+    MessageDelta, MessageReaction, OpenRequest, PendingPrompt, SecretRequest, SessionInfo,
+    SessionSnapshot, SnapshotPrompt, SubagentEvent, SubagentEventKind, SudoRequest, TodoItem,
+    TodoUpdated, ToolComplete, ToolStart, TranscriptRow,
 };
 
 use crate::row::{
@@ -23,6 +23,12 @@ pub(crate) enum AnswerRoute {
     Approval,
     Clarify,
     Server(&'static str),
+}
+
+pub(crate) enum AnswerOutcome {
+    Accepted(String),
+    Closed,
+    Retry,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +60,8 @@ pub struct Usage {
 
 #[derive(Debug, Default)]
 pub struct Session {
+    pub(crate) pages: crate::client::history::Pages,
+    history_len: usize,
     session_id: Option<String>,
     rows: Vec<Row>,
     next_row: u64,
@@ -77,7 +85,8 @@ pub struct Session {
     submitted_attachments: BTreeMap<String, Vec<Attachment>>,
     submitted_at: BTreeMap<String, i64>,
     server_row_ids: BTreeMap<u64, RowId>,
-    row_to_server_id: BTreeMap<RowId, u64>,
+    pending_reactions: BTreeMap<u64, Vec<MessageReaction>>,
+    pub(crate) row_to_server_id: BTreeMap<RowId, u64>,
     activity_shown: Option<ActivityLine>,
     activity_pending: Option<String>,
 }
@@ -85,6 +94,7 @@ pub struct Session {
 impl Session {
     pub fn from_snapshot(snapshot: &SessionSnapshot) -> Self {
         let mut session = Self {
+            pages: crate::client::history::Pages::new(snapshot.messages_omitted),
             session_id: Some(snapshot.session_id.clone()),
             replay_epoch: Some(snapshot.replay_epoch.clone()),
             last_seq: snapshot.last_sequence,
@@ -405,7 +415,10 @@ impl Session {
     }
 
     fn merge_locks(&mut self, id: &str, question: Question) {
-        let Question::ClarifyBatch { questions, answers } = question else {
+        let Question::ClarifyBatch {
+            questions, answers, ..
+        } = question
+        else {
             return;
         };
         for row in &mut self.rows {
@@ -415,6 +428,7 @@ impl Session {
                     Question::ClarifyBatch {
                         questions: known,
                         answers: locked,
+                        ..
                     },
                 ..
             } = &mut row.body
@@ -460,11 +474,16 @@ impl Session {
         }
     }
 
-    fn open_question(&mut self, id: &str) -> Option<&mut RowBody> {
+    fn question(&mut self, id: &str) -> Option<&mut RowBody> {
         self.rows.iter_mut().map(|row| &mut row.body).find(|body| {
-            matches!(body, RowBody::Ask { prompt_id, generation, settled: false, .. }
+            matches!(body, RowBody::Ask { prompt_id, generation, .. }
                 if prompt_id == id && *generation == self.generation)
         })
+    }
+
+    pub(crate) fn open_question(&mut self, id: &str) -> Option<&mut RowBody> {
+        self.question(id)
+            .filter(|body| matches!(body, RowBody::Ask { settled: false, .. }))
     }
 
     pub(crate) fn answer(&mut self, prompt: &str, choice: &str) -> Option<AnswerRoute> {
@@ -493,7 +512,7 @@ impl Session {
             Question::Masked { .. } => AnswerRoute::Server("value"),
             Question::ClarifyBatch { .. } => return None,
         };
-        if !matches!(question, Question::Masked { .. }) {
+        if server && !matches!(question, Question::Masked { .. }) {
             *answer = Some(choice.to_owned());
         }
         *settled = server;
@@ -506,7 +525,9 @@ impl Session {
         chosen: &mut BTreeMap<String, Option<String>>,
     ) -> bool {
         let Some(RowBody::Ask {
-            question: Question::ClarifyBatch { questions, answers },
+            question: Question::ClarifyBatch {
+                questions, answers, ..
+            },
             settled,
             ..
         }) = self.open_question(prompt)
@@ -530,30 +551,23 @@ impl Session {
         true
     }
 
-    pub fn apply_reactions(
-        &mut self,
-        server_row_id: u64,
-        role: Option<&str>,
-        reactions: &[MessageReaction],
-    ) {
-        let mapped: Vec<Reaction> = reactions
-            .iter()
-            .map(|r| Reaction {
-                emoji: r.emoji.clone(),
-                author: r.author.clone(),
-            })
-            .collect();
-        let target_id = self
-            .server_row_ids
-            .get(&server_row_id)
-            .copied()
-            .or_else(|| self.latest_row_id_for_role(role));
-        let Some(row_id) = target_id else {
-            return;
-        };
-        self.bind_server_row_id(server_row_id, row_id);
+    pub(crate) fn apply_reactions(&mut self, server_id: u64, reactions: &[MessageReaction]) {
+        if let Some(&row_id) = self.server_row_ids.get(&server_id) {
+            self.set_reactions(row_id, reactions);
+        } else if self.running {
+            self.pending_reactions.insert(server_id, reactions.to_vec());
+        }
+    }
+
+    fn set_reactions(&mut self, row_id: RowId, reactions: &[MessageReaction]) {
         if let Some(row) = self.rows.iter_mut().find(|row| row.id == row_id) {
-            row.reactions = mapped;
+            row.reactions = reactions
+                .iter()
+                .map(|r| Reaction {
+                    emoji: r.emoji.clone(),
+                    author: r.author.clone(),
+                })
+                .collect();
         }
     }
 
@@ -621,17 +635,23 @@ impl Session {
             Event::ApprovalRequest(request) => self.approval(request, at_unix),
             Event::ClarifyRequest(request) => self.clarify(request, at_unix),
             Event::ApprovalSettled(settled) | Event::ClarifySettled(settled) => {
-                self.finish_answer(&settled.prompt_id, settled.execution_generation, true);
+                self.finish_answer(
+                    &settled.prompt_id,
+                    settled.execution_generation,
+                    AnswerOutcome::Closed,
+                );
             }
             Event::RequestCancel(cancel) => self.cancel_request(&cancel.id),
             Event::TodoUpdated(todo) => self.todo_updated(todo, at_unix),
             Event::Subagent(sub) => self.subagent_updated(sub, at_unix),
-            Event::MessageReaction(ev) => self.reaction_event(ev),
+            Event::MessageReaction(ev) => self.apply_reactions(ev.row_id, &ev.reactions),
             Event::GatewayReady(_)
             | Event::SessionUpdated(_)
             | Event::SessionTitle(_)
             | Event::AgentStep(_)
             | Event::CronChanged
+            | Event::SkillsChanged
+            | Event::SessionReclaimed(_)
             | Event::SessionReplayGap(_)
             | Event::SessionsChanged(_)
             | Event::AgentPrint(_)
@@ -682,6 +702,67 @@ impl Session {
             self.set_generation(generation);
         }
         None
+    }
+
+    pub(crate) fn prepend_history(&mut self, rows: &[TranscriptRow], reset: bool) {
+        if reset {
+            self.clear_history();
+        }
+        let mut page = Self {
+            next_row: self.next_row,
+            next_turn: self.next_turn,
+            ..Self::default()
+        };
+        for row in rows {
+            if row
+                .row_id
+                .is_some_and(|id| self.server_row_ids.contains_key(&id))
+                || row
+                    .row_id
+                    .is_some_and(|id| page.server_row_ids.contains_key(&id))
+            {
+                continue;
+            }
+            if row.role == "user"
+                && row
+                    .display_metadata
+                    .as_ref()
+                    .and_then(|meta| meta["submission_id"].as_str())
+                    .is_some_and(|id| self.inputs.contains(id))
+            {
+                break;
+            }
+            page.history_row(row);
+        }
+        self.next_row = page.next_row;
+        self.next_turn = page.next_turn;
+        self.active_turn = self.active_turn.take().or(page.active_turn);
+        self.steps_by_turn.extend(page.steps_by_turn);
+        self.inputs.extend(page.inputs);
+        self.server_row_ids.extend(page.server_row_ids);
+        self.row_to_server_id.extend(page.row_to_server_id);
+        self.history_len += page.rows.len();
+        self.rows.splice(..0, page.rows);
+    }
+
+    fn clear_history(&mut self) {
+        for row in self.rows.drain(..std::mem::take(&mut self.history_len)) {
+            if let Some(id) = self.row_to_server_id.remove(&row.id) {
+                self.server_row_ids.remove(&id);
+            }
+            match row.body {
+                RowBody::User { submission_id, .. } => {
+                    self.inputs.remove(&submission_id);
+                }
+                RowBody::Assistant { turn_id, .. } => {
+                    self.steps_by_turn.remove(&turn_id);
+                    if self.active_turn.as_ref() == Some(&turn_id) {
+                        self.active_turn = None;
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     fn history_row(&mut self, row: &TranscriptRow) {
@@ -749,33 +830,39 @@ impl Session {
         if let Some(server_id) = row.row_id {
             self.bind_server_row_id(server_id, row_id);
         }
-        if let Some(items) = row.reactions.as_deref()
-            && let Some(target) = self.rows.iter_mut().find(|r| r.id == row_id)
-        {
-            target.reactions = items
-                .iter()
-                .map(|r| Reaction {
-                    emoji: r.emoji.clone(),
-                    author: r.author.clone(),
-                })
-                .collect();
+        if let Some(items) = row.reactions.as_deref() {
+            self.set_reactions(row_id, items);
         }
     }
 
     fn history_tool(&mut self, row: &TranscriptRow, at_unix: Option<i64>) {
-        let call = ToolCall {
-            call_id: String::new(),
-            name: row.name.clone().unwrap_or_default(),
-            context: row.context.clone().unwrap_or_default(),
-            outcome: ToolOutcome::Succeeded { seconds: 0.0 },
-        };
-        let turn_id = self.ensure_turn_id();
-        self.record_step(&turn_id, Step::Tool(call.clone()));
-        if let Some(RowBody::Tools { calls }) = self.rows.last_mut().map(|row| &mut row.body) {
-            calls.push(call);
-            return;
+        self.record_tool(
+            ToolCall {
+                call_id: String::new(),
+                name: row.name.clone().unwrap_or_default(),
+                context: row.context.clone().unwrap_or_default(),
+                outcome: ToolOutcome::Succeeded { seconds: 0.0 },
+            },
+            at_unix,
+        );
+        if row.name.as_deref() == Some("clarify")
+            && let Some(result) = row
+                .result
+                .as_deref()
+                .and_then(hermes_proto::BatchResult::decode)
+        {
+            self.push(
+                RowBody::Ask {
+                    prompt_id: String::new(),
+                    generation: self.generation,
+                    attempt: 0,
+                    question: batch_result(result),
+                    settled: true,
+                    answer: None,
+                },
+                at_unix,
+            );
         }
-        self.push(RowBody::Tools { calls: vec![call] }, at_unix);
     }
 
     fn open_prompt(&mut self, prompt: &SnapshotPrompt, at_unix: Option<i64>) {
@@ -948,13 +1035,27 @@ impl Session {
         true
     }
 
-    pub(crate) fn finish_answer(&mut self, id: &str, generation: u64, resolved: bool) {
-        if self.generation == generation && !self.is_server_request(id) {
-            if resolved {
-                self.settled(id);
-            } else if let Some(RowBody::Ask { attempt, .. }) = self.open_question(id) {
-                *attempt += 1;
+    pub(crate) fn finish_answer(&mut self, id: &str, generation: u64, outcome: AnswerOutcome) {
+        if self.generation != generation || self.is_server_request(id) {
+            return;
+        }
+        let Some(RowBody::Ask {
+            answer,
+            settled,
+            attempt,
+            ..
+        }) = self.question(id)
+        else {
+            return;
+        };
+        match outcome {
+            AnswerOutcome::Accepted(choice) => {
+                *answer = Some(choice);
+                *settled = true;
             }
+            AnswerOutcome::Closed => *settled = true,
+            AnswerOutcome::Retry if !*settled => *attempt += 1,
+            AnswerOutcome::Retry => {}
         }
     }
 
@@ -1046,18 +1147,20 @@ impl Session {
         }
     }
 
-    fn reaction_event(&mut self, ev: &MessageReactionEvent) {
-        self.apply_reactions(ev.row_id, Some(&ev.role), &ev.reactions);
-    }
-
     fn tool_started(&mut self, start: &ToolStart, at_unix: Option<i64>) {
         self.generating = None;
-        let call = ToolCall {
-            call_id: start.tool_call_id.clone(),
-            name: start.name.clone(),
-            context: start.context.clone(),
-            outcome: ToolOutcome::Running,
-        };
+        self.record_tool(
+            ToolCall {
+                call_id: start.tool_call_id.clone(),
+                name: start.name.clone(),
+                context: start.context.clone(),
+                outcome: ToolOutcome::Running,
+            },
+            at_unix,
+        );
+    }
+
+    fn record_tool(&mut self, call: ToolCall, at_unix: Option<i64>) {
         let turn_id = self.ensure_turn_id();
         self.record_step(&turn_id, Step::Tool(call.clone()));
         if let Some(RowBody::Tools { calls }) = self.rows.last_mut().map(|row| &mut row.body) {
@@ -1068,6 +1171,11 @@ impl Session {
     }
 
     fn tool_completed(&mut self, complete: &ToolComplete) {
+        if complete.name == "clarify"
+            && let Some(result) = hermes_proto::BatchResult::decode(&complete.result)
+        {
+            self.finish_batch(&complete.tool_call_id, result);
+        }
         let outcome = if complete.is_error {
             ToolOutcome::Failed {
                 seconds: complete.duration_s,
@@ -1097,6 +1205,40 @@ impl Session {
                 {
                     call.outcome = outcome;
                 }
+            }
+        }
+    }
+
+    fn finish_batch(&mut self, call_id: &str, result: hermes_proto::BatchResult) {
+        let Some(start) = self.rows.iter().rposition(|row| {
+            matches!(&row.body,
+            RowBody::Tools { calls } if calls.iter().any(|call| call.call_id == call_id))
+        }) else {
+            return;
+        };
+        for row in &mut self.rows[start + 1..] {
+            let RowBody::Ask {
+                question, settled, ..
+            } = &mut row.body
+            else {
+                continue;
+            };
+            let Question::ClarifyBatch {
+                questions,
+                outcome: None,
+                ..
+            } = question
+            else {
+                continue;
+            };
+            if questions
+                .iter()
+                .map(|q| &q.question)
+                .eq(result.responses.iter().map(|r| &r.question))
+            {
+                *question = batch_result(result);
+                *settled = true;
+                break;
             }
         }
     }
@@ -1167,8 +1309,27 @@ impl Session {
         }
     }
 
+    fn bind_turn(&mut self, turn: &hermes_proto::PersistedTurn, assistant: Option<usize>) {
+        if let (Some(id), Some(submission)) = (turn.user_row_id, &turn.submission_id)
+            && !submission.is_empty()
+            && let Some(row) = self.rows.iter().rev().find(|row| {
+                matches!(&row.body, RowBody::User { submission_id, .. } if submission_id == submission)
+            })
+        {
+            self.bind_server_row_id(id, row.id);
+        }
+        if let (Some(id), Some(index)) = (turn.final_assistant_row_id, assistant) {
+            self.bind_server_row_id(id, self.rows[index].id);
+        }
+    }
+
     fn completed(&mut self, complete: &MessageComplete, at_unix: Option<i64>) {
         self.generating = None;
+        let assistant = self.rows.iter().rposition(is_streaming);
+        if let Some(turn) = &complete.persisted_turn {
+            self.bind_turn(turn, assistant);
+        }
+        self.pending_reactions.clear();
         if complete.status == FAILED_STATUS {
             self.rows.retain(|row| !is_streaming(row));
             self.push(
@@ -1179,7 +1340,7 @@ impl Session {
             );
             return;
         }
-        let Some(index) = self.rows.iter().rposition(is_streaming) else {
+        let Some(index) = assistant else {
             return;
         };
         let mut completed_turn = String::new();
@@ -1244,19 +1405,9 @@ impl Session {
     fn bind_server_row_id(&mut self, server_id: u64, row_id: RowId) {
         self.server_row_ids.insert(server_id, row_id);
         self.row_to_server_id.insert(row_id, server_id);
-    }
-
-    fn latest_row_id_for_role(&self, role: Option<&str>) -> Option<RowId> {
-        let role = role?;
-        self.rows
-            .iter()
-            .rev()
-            .find_map(|row| match (&row.body, role) {
-                (RowBody::User { .. }, "user") | (RowBody::Assistant { .. }, "assistant") => {
-                    Some(row.id)
-                }
-                _ => None,
-            })
+        if let Some(reactions) = self.pending_reactions.remove(&server_id) {
+            self.set_reactions(row_id, &reactions);
+        }
     }
 
     fn push(&mut self, body: RowBody, at_unix: Option<i64>) -> RowId {
@@ -1347,8 +1498,35 @@ fn server_batch(params: &Json) -> Option<Question> {
         .collect();
     Some(Question::ClarifyBatch {
         questions,
+        outcome: None,
         answers: req.answers,
     })
+}
+
+fn batch_result(result: hermes_proto::BatchResult) -> Question {
+    use hermes_proto::BatchValue;
+    let mut answers = BTreeMap::new();
+    let mut questions = Vec::new();
+    for (index, response) in result.responses.into_iter().enumerate() {
+        let qid = format!("q{index}");
+        let multi_select = matches!(response.user_response, Some(BatchValue::Many(_)));
+        let value = response.user_response.map(|value| match value {
+            BatchValue::One(text) => text,
+            BatchValue::Many(parts) => hermes_proto::encode_multi_answer(&parts),
+        });
+        answers.insert(qid.clone(), value);
+        questions.push(ClarifyItem {
+            qid,
+            question: response.question,
+            choices: response.choices_offered.unwrap_or_default(),
+            multi_select,
+        });
+    }
+    Question::ClarifyBatch {
+        questions,
+        answers,
+        outcome: Some(result.outcome),
+    }
 }
 
 fn server_approval(params: &Json) -> Option<Question> {
@@ -1461,30 +1639,27 @@ fn attachment_from_path(raw: &str, is_image: bool) -> Attachment {
         .filter(|s| !s.is_empty())
         .unwrap_or(&path)
         .to_owned();
-    let mime = guess_mime(&name, is_image).to_owned();
+    let mime = attachment_mime(&name, is_image).to_owned();
     Attachment { name, mime, path }
 }
 
-fn guess_mime(name: &str, is_image: bool) -> &'static str {
-    let ext = name.rsplit('.').next().unwrap_or("");
-    if ext.eq_ignore_ascii_case("png") {
-        return "image/png";
-    }
-    if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
-        return "image/jpeg";
-    }
-    if ext.eq_ignore_ascii_case("gif") {
-        return "image/gif";
-    }
-    if ext.eq_ignore_ascii_case("webp") {
-        return "image/webp";
-    }
-    if ext.eq_ignore_ascii_case("txt") {
-        return "text/plain";
-    }
-    if is_image {
-        "image/png"
-    } else {
-        "application/octet-stream"
+pub fn attachment_mime(name: &str, is_image: bool) -> &'static str {
+    let ext = name
+        .rsplit_once('.')
+        .filter(|(stem, _)| !stem.is_empty())
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("bmp") => "image/bmp",
+        Some("svg") => "image/svg+xml",
+        Some("ico") => "image/x-icon",
+        Some("pdf") => "application/pdf",
+        Some("json") => "application/json",
+        Some("md" | "txt" | "csv" | "log" | "rs" | "py" | "ts" | "js") => "text/plain",
+        _ if is_image => "image/png",
+        _ => "application/octet-stream",
     }
 }

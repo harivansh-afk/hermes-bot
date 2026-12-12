@@ -13,8 +13,8 @@ use futures_util::{
     pin_mut, select_biased,
 };
 use hermes_proto::{
-    ConfigModelAliases, MEDIA_MAX_BYTES, MediaBytes, RoutineRunsReply, SessionSearchReply,
-    SkillContent, SkillsList, decode_http_json,
+    ConfigModelAliases, MEDIA_MAX_BYTES, MediaBytes, RoutineDetail, RoutineDraft, RoutineRunsReply,
+    SessionSearchReply, SkillContent, SkillsList, decode_http_json,
 };
 use rustls::pki_types::ServerName;
 use rustls_platform_verifier::ConfigVerifierExt as _;
@@ -33,6 +33,10 @@ static TLS_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, HttpError>> = Once
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum HttpError {
+    #[error("routine changed")]
+    StaleRoutine,
+    #[error("invalid request")]
+    Invalid,
     #[error("request refused")]
     Refused,
     #[error("resource not found")]
@@ -103,6 +107,38 @@ impl HttpClient {
         )?;
         let body = self.get_bytes(&path).await?;
         decode_http_json(&body).map_err(|_| HttpError::Malformed)
+    }
+
+    pub async fn routine_detail(
+        &self,
+        profile: &str,
+        job: &str,
+    ) -> Result<RoutineDetail, HttpError> {
+        let path = build_request_target(&["api", "cron", "jobs", job], &[("profile", profile)])?;
+        let body = self.get_bytes(&path).await?;
+        checked_detail(&body, profile, Some(job))
+    }
+
+    pub async fn save_routine(
+        &self,
+        profile: &str,
+        original: Option<&RoutineDetail>,
+        draft: &RoutineDraft,
+    ) -> Result<RoutineDetail, HttpError> {
+        let mut segments = vec!["api", "cron", "jobs"];
+        let method = if let Some(old) = original {
+            if old.profile != profile || self.routine_detail(profile, &old.id).await? != *old {
+                return Err(HttpError::StaleRoutine);
+            }
+            segments.push(&old.id);
+            "PUT"
+        } else {
+            "POST"
+        };
+        let path = build_request_target(&segments, &[("profile", profile)])?;
+        let body = draft.request_body(original);
+        let result = self.request_body(method, &path, &body).await?;
+        checked_detail(&result, profile, original.map(|old| old.id.as_str()))
     }
 
     pub async fn routine_job(
@@ -178,6 +214,23 @@ impl HttpClient {
         Ok(media)
     }
 
+    pub async fn download(
+        &self,
+        profile: &str,
+        session: &str,
+        path: &str,
+    ) -> Result<Vec<u8>, HttpError> {
+        let target = build_request_target(
+            &["api", "fs", "download"],
+            &[
+                ("profile", profile),
+                ("session_id", session),
+                ("path", path),
+            ],
+        )?;
+        self.get_bytes(&target).await
+    }
+
     pub async fn config_model_aliases(&self) -> Result<ConfigModelAliases, HttpError> {
         let req_path = build_request_target(&["api", "config"], &[])?;
         let body = self.get_bytes(&req_path).await?;
@@ -199,7 +252,16 @@ impl HttpClient {
         method: &str,
         request_target: &str,
     ) -> Result<Vec<u8>, HttpError> {
-        let req_fut = self.perform_request(method, request_target).fuse();
+        self.request_body(method, request_target, "").await
+    }
+
+    async fn request_body(
+        &self,
+        method: &str,
+        request_target: &str,
+        body: &str,
+    ) -> Result<Vec<u8>, HttpError> {
+        let req_fut = self.perform_request(method, request_target, body).fuse();
         let timer = Timer::after(self.timeout).fuse();
         pin_mut!(req_fut, timer);
         select_biased! {
@@ -212,11 +274,17 @@ impl HttpClient {
         &self,
         method: &str,
         request_target: &str,
+        body: &str,
     ) -> Result<Vec<u8>, HttpError> {
         let base = &self.endpoint.base;
         let host_header = &base[Position::BeforeHost..Position::AfterPort];
-        let request =
-            format_http_request(method, request_target, host_header, &self.endpoint.token)?;
+        let request = format_http_request(
+            method,
+            request_target,
+            host_header,
+            &self.endpoint.token,
+            body,
+        )?;
         let mut transport = connect(base).await?;
         transport
             .write_all(request.as_bytes())
@@ -235,6 +303,18 @@ impl fmt::Debug for HttpClient {
             .field("timeout", &self.timeout)
             .finish()
     }
+}
+
+fn checked_detail(
+    body: &[u8],
+    profile: &str,
+    job: Option<&str>,
+) -> Result<RoutineDetail, HttpError> {
+    let detail: RoutineDetail = decode_http_json(body).map_err(|_| HttpError::Malformed)?;
+    if detail.profile != profile || detail.id.is_empty() || job.is_some_and(|id| id != detail.id) {
+        return Err(HttpError::StaleRoutine);
+    }
+    Ok(detail)
 }
 
 fn routine_owner(
@@ -269,17 +349,26 @@ fn format_http_request(
     request_target: &str,
     host_header: &str,
     token: &str,
+    body: &str,
 ) -> Result<String, HttpError> {
     if has_crlf(method) || has_crlf(request_target) || has_crlf(host_header) || has_crlf(token) {
         return Err(HttpError::Malformed);
     }
+    let headers = if body.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        )
+    };
     Ok(format!(
         "{method} {request_target} HTTP/1.1\r\n\
          Host: {host_header}\r\n\
          {SESSION_TOKEN_HEADER}: {token}\r\n\
          Accept: application/json\r\n\
          Accept-Encoding: identity\r\n\
-         Connection: close\r\n\r\n"
+         Connection: close\r\n{headers}\r\n{body}"
     ))
 }
 
@@ -398,6 +487,7 @@ fn parse_framing(headers: &[httparse::Header<'_>]) -> Result<BodyFraming, HttpEr
 fn map_status(status: u16) -> Result<(), HttpError> {
     match status {
         200 => Ok(()),
+        400 | 422 => Err(HttpError::Invalid),
         401 | 403 => Err(HttpError::Refused),
         404 => Err(HttpError::NotFound),
         413 => Err(HttpError::TooLarge),
@@ -917,6 +1007,62 @@ mod tests {
         );
         let sent = block_on(req_rx.recv()).unwrap();
         assert!(sent.starts_with("GET /api/config HTTP/1.1\r\n"));
+    }
+
+    #[test]
+    fn routine_edits_match_recorded_bodies_and_leave_unchanged_fields_alone() {
+        let frames: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/http/cron_editor.json")).unwrap();
+        let old: RoutineDetail = serde_json::from_value(frames[1]["result"].clone()).unwrap();
+        for (index, original) in [(0, None), (2, Some(&old))] {
+            let frame = &frames[index];
+            let result: RoutineDetail = serde_json::from_value(frame["result"].clone()).unwrap();
+            let mut draft = RoutineDraft {
+                name: result.name,
+                prompt: result.prompt,
+                schedule: result.schedule_display,
+            };
+            let body = draft.request_body(original);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+                frame["body"]
+            );
+            if original.is_some() {
+                draft.schedule.clone_from(&old.schedule_display);
+                draft.prompt.clone_from(&old.prompt);
+                let patch: serde_json::Value =
+                    serde_json::from_str(&draft.request_body(original)).unwrap();
+                assert_eq!(patch, serde_json::json!({"updates": {"name": draft.name}}));
+            }
+        }
+    }
+
+    #[test]
+    fn routine_edits_preflight_redirected_or_changed_jobs_before_put() {
+        let frames: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/http/cron_editor.json")).unwrap();
+        let body = frames[1]["result"].to_string();
+        for profile in ["helper", "default"] {
+            let mut old: RoutineDetail = decode_http_json(body.as_bytes()).unwrap();
+            old.profile = profile.into();
+            old.prompt = "Before a concurrent edit".into();
+            let (port, requests) = spawn_single_response_server(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .into_bytes(),
+            );
+            let client = HttpClient::new(
+                Endpoint::new(&format!("http://127.0.0.1:{port}"), "tok".into()).unwrap(),
+            );
+            assert_eq!(
+                block_on(client.save_routine(profile, Some(&old), &RoutineDraft::default())),
+                Err(HttpError::StaleRoutine)
+            );
+            let sent = block_on(requests.recv()).unwrap();
+            assert!(sent.starts_with(&format!("GET /api/cron/jobs/{}?profile={profile} ", old.id)));
+        }
     }
 
     #[test]

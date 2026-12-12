@@ -1,10 +1,13 @@
-use hermes_proto::{Call, Reply, RpcError, SessionMutateParams, SessionMutateReply};
+use std::collections::BTreeMap;
 
-use super::{Activity, Attach, Client, Link, Purpose, empty_object};
+use hermes_proto::{Call, Json, Reply, RpcError, SessionMutateParams, SessionMutateReply};
+
+use super::{Activity, Attach, BotChat, Client, Link, Purpose, RowId, empty_object, json_object};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatCopy {
     Branch,
+    BranchAt { row: RowId, server_id: u64 },
     Export,
 }
 
@@ -19,18 +22,46 @@ impl Client {
             .any(|p| matches!(p, Purpose::CopyChat { .. }))
     }
 
+    fn copy_source(&self, profile: &str, session_id: &str) -> Option<&BotChat> {
+        self.chat_ref(profile, session_id).filter(|chat| {
+            self.link == Link::Online
+                && self.selected() == Some(profile)
+                && self.selected_chat() == Some(session_id)
+                && chat.attach == Attach::Live
+                && chat.activity() == Activity::Idle
+        })
+    }
+
+    pub fn branch_points(&self) -> Option<&BTreeMap<RowId, u64>> {
+        let chat = self.copy_source(self.selected()?, self.selected_chat()?)?;
+        if self.copy_pending() || !chat.outbox.is_empty() || !chat.summary().is_chat() {
+            return None;
+        }
+        Some(&chat.session.as_ref()?.row_to_server_id)
+    }
+
+    fn branch_payload(&self, row: RowId, server_id: u64) -> Option<Json> {
+        if self.branch_points()?.get(&row) != Some(&server_id) {
+            return None;
+        }
+        self.active_session()?.row_role(row)?;
+        Some(json_object([("through_message_id", server_id.into())]))
+    }
+
     pub(super) fn copy_chat(&mut self, profile: String, session_id: String, action: ChatCopy) {
         if self.copy_pending() {
             return;
         }
-        let Some(chat) = self.chat_ref(&profile, &session_id).filter(|chat| {
-            self.link == Link::Online
-                && self.selected() == Some(&profile)
-                && self.selected_chat() == Some(&session_id)
-                && chat.attach == Attach::Live
-                && chat.activity() == Activity::Idle
-        }) else {
+        let Some(chat) = self.copy_source(&profile, &session_id) else {
             self.chat_copy = Some(Err("Open the chat and wait for it to finish first."));
+            return;
+        };
+        let payload = match action {
+            ChatCopy::BranchAt { row, server_id } => self.branch_payload(row, server_id),
+            ChatCopy::Branch | ChatCopy::Export => Some(empty_object()),
+        };
+        let Some(payload) = payload else {
+            self.chat_copy = Some(Err("This message is no longer available to branch from."));
             return;
         };
         let call = match action {
@@ -38,15 +69,17 @@ impl Client {
                 profile: profile.clone(),
                 session_id: session_id.clone(),
             },
-            ChatCopy::Branch => Call::SessionMutate(SessionMutateParams {
-                profile: profile.clone(),
-                session_id: session_id.clone(),
-                expected_revision: chat.revision,
-                expected_generation: Some(chat.generation()),
-                request_id: self.next_request_id("branch"),
-                operation: "branch".to_owned(),
-                payload: empty_object(),
-            }),
+            ChatCopy::Branch | ChatCopy::BranchAt { .. } => {
+                Call::SessionMutate(SessionMutateParams {
+                    profile: profile.clone(),
+                    session_id: session_id.clone(),
+                    expected_revision: chat.revision,
+                    expected_generation: Some(chat.generation()),
+                    request_id: self.next_request_id("branch"),
+                    operation: "branch".to_owned(),
+                    payload,
+                })
+            }
         };
         self.call(
             Purpose::CopyChat {
@@ -75,10 +108,10 @@ impl Client {
                     self.chat_copy = Some(Ok(content));
                 }
             }
-            (ChatCopy::Branch, Ok(Reply::SessionMutate(reply))) => {
+            (ChatCopy::Branch | ChatCopy::BranchAt { .. }, Ok(Reply::SessionMutate(reply))) => {
                 self.branch_created(profile, session_id, active, reply);
             }
-            (ChatCopy::Branch, _) => {
+            (ChatCopy::Branch | ChatCopy::BranchAt { .. }, _) => {
                 self.chat_copy = Some(Err(
                     "Could not branch the chat. Check the chat list before trying again.",
                 ))

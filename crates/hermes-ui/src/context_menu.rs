@@ -13,7 +13,7 @@ use hermes_core::{Attention, BotSummary};
 use crate::form::{ButtonKind, CardButton, card, card_button, field_editor_style, text_field};
 use crate::icon::{Icon, icon};
 use crate::sidebar::ClickHandler;
-use crate::surface::PopoverSurface as _;
+use crate::surface::{PopoverSurface as _, local_popover};
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
@@ -52,82 +52,109 @@ pub(crate) struct MenuSection {
     pub items: Vec<MenuEntry>,
 }
 
-#[derive(Clone)]
-pub(crate) struct ContextMenuState {
-    pub position: Point<Pixels>,
-    pub width: f32,
-    pub sections: Vec<MenuSection>,
-    pub open_submenu: Option<SharedString>,
+#[derive(Clone, Copy)]
+pub(crate) enum MenuAnchor {
+    Pointer(Point<Pixels>),
+    AboveLeft(Bounds<Pixels>),
+    BelowLeft(Bounds<Pixels>),
+    BelowRight(Bounds<Pixels>),
 }
 
-fn stack_height(rows: usize, separators: usize) -> f32 {
-    (tokens::MENU_PAD + tokens::BORDER_HAIRLINE) * 2.0
-        + rows as f32 * tokens::MENU_ROW_HEIGHT
-        + separators as f32 * tokens::MENU_SEPARATOR_HEIGHT
-        + (rows + separators).saturating_sub(1) as f32 * tokens::MENU_ITEM_GAP
+pub(crate) struct ContextMenuState {
+    anchor: MenuAnchor,
+    width: f32,
+    sections: Vec<MenuSection>,
+    pub open_submenu: Option<SharedString>,
+    pub cursor: Option<SharedString>,
 }
 
 impl ContextMenuState {
-    pub(crate) fn at_pointer(
-        pointer: Point<Pixels>,
-        width: f32,
-        sections: Vec<MenuSection>,
-    ) -> Self {
+    pub(crate) fn new(anchor: MenuAnchor, width: f32, sections: Vec<MenuSection>) -> Self {
         Self {
-            position: point(
-                pointer.x + px(tokens::MENU_POINTER_OFFSET_X),
-                pointer.y + px(tokens::MENU_POINTER_OFFSET_Y),
-            ),
+            anchor,
             width,
             sections,
             open_submenu: None,
+            cursor: None,
         }
     }
 
-    pub(crate) fn above(anchor: Bounds<Pixels>, width: f32, sections: Vec<MenuSection>) -> Self {
-        let mut menu = Self::at_pointer(anchor.origin, width, sections);
-        menu.position = point(
-            anchor.origin.x,
-            anchor.origin.y - px(tokens::MENU_ANCHOR_GAP + menu.height()),
-        );
-        menu
+    fn placement(&self) -> Anchored {
+        let gap = px(tokens::MENU_ANCHOR_GAP);
+        let panel = anchored().snap_to_window_with_margin(px(tokens::MENU_VIEWPORT_MARGIN));
+        match self.anchor {
+            MenuAnchor::Pointer(pointer) => panel.position(pointer).offset(point(
+                px(tokens::MENU_POINTER_OFFSET_X),
+                px(tokens::MENU_POINTER_OFFSET_Y),
+            )),
+            MenuAnchor::AboveLeft(button) => panel
+                .attach(button, Anchor::TopLeft)
+                .anchor(Anchor::BottomLeft)
+                .offset(point(px(0.0), -gap)),
+            MenuAnchor::BelowLeft(button) => panel
+                .attach(button, Anchor::BottomLeft)
+                .offset(point(px(0.0), gap)),
+            MenuAnchor::BelowRight(button) => panel
+                .attach(button, Anchor::BottomRight)
+                .anchor(Anchor::TopRight)
+                .offset(point(px(0.0), gap)),
+        }
     }
 
-    pub(crate) fn below(anchor: Bounds<Pixels>, width: f32, sections: Vec<MenuSection>) -> Self {
-        let mut menu = Self::at_pointer(anchor.origin, width, sections);
-        menu.position = point(
-            anchor.right() - px(width),
-            anchor.bottom() + px(tokens::MENU_ANCHOR_GAP),
-        );
-        menu
-    }
-
-    pub(crate) fn height(&self) -> f32 {
-        let rows = self.sections.iter().map(|s| s.items.len()).sum();
-        stack_height(rows, self.sections.len().saturating_sub(1))
-    }
-
-    fn active_submenu(&self) -> Option<(f32, &[SubmenuEntry])> {
-        let target = self.open_submenu.as_ref()?;
-        let mut rows = 0usize;
-        for (index, section) in self.sections.iter().enumerate() {
-            for entry in &section.items {
-                if let MenuEntry::Submenu { id, items, .. } = entry
-                    && id == target
-                {
-                    let offset =
-                        stack_height(rows, index) - tokens::MENU_PAD - tokens::BORDER_HAIRLINE;
-                    let gap = if rows + index > 0 {
-                        tokens::MENU_ITEM_GAP
-                    } else {
-                        0.0
-                    };
-                    return Some((offset + gap, items.as_slice()));
+    pub(crate) fn key(&mut self, key: &str) -> Option<ClickHandler> {
+        if key == "left" {
+            self.cursor = self.open_submenu.take();
+            return None;
+        }
+        let rows: Vec<_> = if let Some(items) = self.active_submenu() {
+            items
+                .iter()
+                .map(|item| (&item.id, Some(&item.on_select)))
+                .collect()
+        } else {
+            self.sections
+                .iter()
+                .flat_map(|section| &section.items)
+                .map(|entry| match entry {
+                    MenuEntry::Action { id, on_select, .. } => (id, Some(on_select)),
+                    MenuEntry::Choice(item) => (&item.id, Some(&item.on_select)),
+                    MenuEntry::Submenu { id, .. } => (id, None),
+                })
+                .collect()
+        };
+        let count = rows.len();
+        if count == 0 {
+            return None;
+        }
+        let index = rows
+            .iter()
+            .position(|(id, _)| Some(*id) == self.cursor.as_ref());
+        let next = match key {
+            "up" => (index.unwrap_or(0) + count - 1) % count,
+            "down" => index.map_or(0, |i| (i + 1) % count),
+            _ => {
+                let (id, action) = rows[index?];
+                if let Some(action) = action {
+                    return (key == "enter").then(|| action.clone());
                 }
-                rows += 1;
+                self.open_submenu = Some(id.clone());
+                self.cursor = self.active_submenu()?.first().map(|item| item.id.clone());
+                return None;
             }
-        }
+        };
+        self.cursor = Some(rows[next].0.clone());
         None
+    }
+
+    fn active_submenu(&self) -> Option<&[SubmenuEntry]> {
+        let target = self.open_submenu.as_ref()?;
+        self.sections
+            .iter()
+            .flat_map(|section| &section.items)
+            .find_map(|entry| match entry {
+                MenuEntry::Submenu { id, items, .. } if id == target => Some(items.as_slice()),
+                _ => None,
+            })
     }
 }
 
@@ -138,28 +165,8 @@ pub(crate) fn context_menu_overlay(
     on_dismiss: ClickHandler,
     on_submenu: SubmenuToggleHandler,
 ) -> impl IntoElement {
-    let vp_w: f32 = viewport.width.into();
-    let vp_h: f32 = viewport.height.into();
-    let raw_x: f32 = menu.position.x.into();
-    let raw_y: f32 = menu.position.y.into();
-    let max_x =
-        (vp_w - menu.width - tokens::MENU_VIEWPORT_MARGIN).max(tokens::MENU_VIEWPORT_MARGIN);
-    let max_y =
-        (vp_h - menu.height() - tokens::MENU_VIEWPORT_MARGIN).max(tokens::MENU_VIEWPORT_MARGIN);
-    let left = raw_x.clamp(tokens::MENU_VIEWPORT_MARGIN, max_x);
-    let top = raw_y.clamp(tokens::MENU_VIEWPORT_MARGIN, max_y);
-
-    let panel = menu_panel(menu, palette, on_dismiss.clone(), on_submenu.clone());
-    let submenu = menu.active_submenu().map(|(offset, items)| {
-        submenu_panel(
-            items,
-            (left, menu.width),
-            top + offset,
-            size(vp_w, vp_h),
-            palette,
-            on_dismiss.clone(),
-        )
-    });
+    let max_height = viewport.height - px(2.0 * tokens::MENU_VIEWPORT_MARGIN);
+    let panel = menu_panel(menu, max_height, palette, on_dismiss.clone(), on_submenu);
 
     let dismiss_left = on_dismiss.clone();
     let dismiss_right = on_dismiss.clone();
@@ -182,21 +189,13 @@ pub(crate) fn context_menu_overlay(
                 dismiss_esc(window, cx);
             }
         })
-        .child(
-            div()
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .child(panel),
-        )
-        .children(submenu)
+        .child(menu.placement().child(panel))
 }
 
 fn menu_surface(
     id: &'static str,
     width: f32,
+    max_height: Pixels,
     palette: Palette,
 ) -> gpui_kit::base::ObservedElement<Stateful<Div>> {
     div()
@@ -204,6 +203,11 @@ fn menu_surface(
         .test_support()
         .role(Role::Menu)
         .w(px(width))
+        .flex_shrink_0()
+        .max_h(max_height)
+        .overflow_y_scroll()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .p(px(tokens::MENU_PAD))
         .rounded(px(tokens::RADIUS_MENU))
         .popover_surface(palette)
@@ -214,6 +218,7 @@ fn menu_surface(
 
 fn menu_panel(
     menu: &ContextMenuState,
+    max_height: Pixels,
     palette: Palette,
     on_dismiss: ClickHandler,
     on_submenu: SubmenuToggleHandler,
@@ -226,14 +231,15 @@ fn menu_panel(
         for entry in &section.items {
             children.push(menu_entry_row(
                 entry,
-                menu.open_submenu.as_ref(),
+                menu,
+                max_height,
                 palette,
                 on_dismiss.clone(),
                 on_submenu.clone(),
             ));
         }
     }
-    menu_surface("context-menu", menu.width, palette)
+    menu_surface("context-menu", menu.width, max_height, palette)
         .children(children)
         .popover_enter("context-enter")
 }
@@ -273,11 +279,13 @@ fn menu_label(label: SharedString, color: Rgba) -> impl IntoElement {
 
 fn menu_entry_row(
     entry: &MenuEntry,
-    open_submenu: Option<&SharedString>,
+    menu: &ContextMenuState,
+    max_height: Pixels,
     palette: Palette,
     on_dismiss: ClickHandler,
     on_submenu: SubmenuToggleHandler,
 ) -> AnyElement {
+    let cursor = menu.cursor.as_ref();
     match entry {
         MenuEntry::Action {
             id,
@@ -293,6 +301,7 @@ fn menu_entry_row(
             };
             let on_select = on_select.clone();
             menu_row(id.clone(), label.clone(), palette)
+                .when(cursor == Some(id), |d| d.bg(rgba(palette.bg_hover)))
                 .on_hover(move |&hovered, window, cx| {
                     if hovered {
                         on_submenu(None, window, cx);
@@ -316,15 +325,17 @@ fn menu_entry_row(
             id,
             label,
             icon: glyph,
-            ..
+            items,
         } => {
-            let is_open = open_submenu == Some(id);
+            let is_open = menu.open_submenu.as_ref() == Some(id);
             let hover_id = id.clone();
             let click_id = id.clone();
             let hover_cb = on_submenu.clone();
             let click_cb = on_submenu;
             menu_row(id.clone(), label.clone(), palette)
-                .when(is_open, |d| d.bg(rgba(palette.bg_hover)))
+                .when(is_open || cursor == Some(id), |d| {
+                    d.bg(rgba(palette.bg_hover))
+                })
                 .on_hover(move |&hovered, window, cx| {
                     if hovered {
                         hover_cb(Some(hover_id.clone()), window, cx);
@@ -347,9 +358,14 @@ fn menu_entry_row(
                     tokens::SECTION_CHEVRON_SIZE,
                     rgba(palette.icon_tertiary),
                 ))
+                .when(is_open, |row| {
+                    row.child(submenu_panel(items, menu, max_height, palette, on_dismiss))
+                })
                 .into_any_element()
         }
-        MenuEntry::Choice(item) => choice_row(item, palette, on_dismiss).into_any_element(),
+        MenuEntry::Choice(item) => choice_row(item, palette, on_dismiss)
+            .when(cursor == Some(&item.id), |d| d.bg(rgba(palette.bg_hover)))
+            .into_any_element(),
     }
 }
 
@@ -390,37 +406,32 @@ fn choice_row(
 
 fn submenu_panel(
     items: &[SubmenuEntry],
-    parent: (f32, f32),
-    anchor_top: f32,
-    viewport: Size<f32>,
+    menu: &ContextMenuState,
+    max_height: Pixels,
     palette: Palette,
     on_dismiss: ClickHandler,
 ) -> impl IntoElement {
-    let height = stack_height(items.len(), 0);
-    let (parent_left, parent_width) = parent;
-    let right_of = parent_left + parent_width;
-    let left =
-        if right_of + tokens::MENU_SUBMENU_WIDTH + tokens::MENU_VIEWPORT_MARGIN <= viewport.width {
-            right_of
-        } else {
-            (parent_left - tokens::MENU_SUBMENU_WIDTH).max(tokens::MENU_VIEWPORT_MARGIN)
-        };
-    let max_y =
-        (viewport.height - height - tokens::MENU_VIEWPORT_MARGIN).max(tokens::MENU_VIEWPORT_MARGIN);
-    let top = (anchor_top - tokens::MENU_PAD - tokens::BORDER_HAIRLINE)
-        .clamp(tokens::MENU_VIEWPORT_MARGIN, max_y);
+    let inset = px(tokens::MENU_PAD + tokens::BORDER_HAIRLINE);
+    let target = Bounds::new(
+        point(-inset, -inset),
+        size(px(menu.width), px(tokens::MENU_ROW_HEIGHT)),
+    );
+    let rows = items.iter().map(|item| {
+        choice_row(item, palette, on_dismiss.clone())
+            .when(menu.cursor.as_ref() == Some(&item.id), |d| {
+                d.bg(rgba(palette.bg_hover))
+            })
+    });
 
-    let rows = items
-        .iter()
-        .map(|item| choice_row(item, palette, on_dismiss.clone()));
-
-    menu_surface("context-submenu", tokens::MENU_SUBMENU_WIDTH, palette)
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .children(rows)
-        .popover_enter("submenu-enter")
+    let panel = menu_surface(
+        "context-submenu",
+        tokens::MENU_SUBMENU_WIDTH,
+        max_height,
+        palette,
+    )
+    .children(rows)
+    .popover_enter("submenu-enter");
+    local_popover(anchored().attach(target, Anchor::TopRight), panel)
 }
 
 fn menu_separator(palette: Palette) -> impl IntoElement {
@@ -903,7 +914,7 @@ static BOT_ITEMS: [BotItem; 11] = [
 pub(crate) fn build_bot_menu(
     bot: &BotSummary,
     sections: &[String],
-    pointer: Point<Pixels>,
+    anchor: MenuAnchor,
     on_action: BotActionHandler,
 ) -> ContextMenuState {
     let mut groups: [Vec<MenuEntry>; 4] = Default::default();
@@ -920,7 +931,7 @@ pub(crate) fn build_bot_menu(
         .filter(|items| !items.is_empty())
         .map(|items| MenuSection { items })
         .collect();
-    ContextMenuState::at_pointer(pointer, width, sections)
+    ContextMenuState::new(anchor, width, sections)
 }
 
 fn bot_entry(
@@ -986,7 +997,11 @@ pub(crate) fn build_server_menu(
             )],
         });
     }
-    ContextMenuState::above(anchor, tokens::MENU_SERVER_WIDTH, sections)
+    ContextMenuState::new(
+        MenuAnchor::AboveLeft(anchor),
+        tokens::MENU_SERVER_WIDTH,
+        sections,
+    )
 }
 
 fn action_item(
@@ -1115,7 +1130,7 @@ pub(crate) fn build_chat_menu(
             )],
         });
     }
-    ContextMenuState::at_pointer(pointer, tokens::MENU_WIDTH, sections)
+    ContextMenuState::new(MenuAnchor::Pointer(pointer), tokens::MENU_WIDTH, sections)
 }
 
 pub(crate) fn build_section_menu(
@@ -1123,8 +1138,8 @@ pub(crate) fn build_section_menu(
     on_rename: ClickHandler,
     on_delete: ClickHandler,
 ) -> ContextMenuState {
-    ContextMenuState::at_pointer(
-        pointer,
+    ContextMenuState::new(
+        MenuAnchor::Pointer(pointer),
         tokens::MENU_WIDTH,
         vec![MenuSection {
             items: vec![

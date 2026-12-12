@@ -1,30 +1,37 @@
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use async_channel::{Receiver, Sender, bounded};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use gpui_kit::*;
-use hermes_core::{Client, Input, RoutineHttp, RoutineOperation};
-use hermes_net::{Endpoint, HttpClient};
+use hermes_core::{Client, Input, RoutineEdit, RoutineEditRequest, RoutineHttp, RoutineOperation};
+use hermes_net::{Endpoint, HttpClient, HttpError};
 use hermes_proto::{MediaBytes, RoutineRun, SkillProvenance, SkillRow};
-use hermes_ui::{BotWindow, HistoryHit, RoutineRunItem, SkillItem, SkillSource};
+use hermes_ui::{BotWindow, HistoryHit, RoutineIntent, RoutineRunItem, SkillItem, SkillSource};
+
+use crate::app::dispatch;
+
+mod uploads;
+pub(crate) use uploads::Uploads;
+
+mod download;
 
 const REQUEST_CAPACITY: usize = 64;
 const EVENT_CAPACITY: usize = 64;
 const ROUTINE_RUNS_LIMIT: u32 = 10;
 const UPLOAD_LIMIT: usize = 16 * 1024 * 1024;
 const TOO_LARGE: &str = "Over 16 MiB";
-static NEXT_UPLOAD: AtomicU64 = AtomicU64::new(0);
 type UploadTarget = ((String, String), usize);
 
 pub(crate) enum HttpRequest {
+    Download(download::Request),
     Routine(RoutineHttp),
+    EditRoutine(RoutineEditRequest),
     Media {
         profile: String,
         path: String,
@@ -70,7 +77,6 @@ pub(crate) enum HttpEvent {
 pub(crate) struct HttpBridge {
     pub requests: Sender<HttpRequest>,
     pub events: Receiver<HttpEvent>,
-    pub active_profile: Rc<RefCell<Option<String>>>,
 }
 
 pub(crate) fn spawn_worker(
@@ -113,11 +119,7 @@ pub(crate) fn spawn_worker(
             }
         })
         .detach();
-    HttpBridge {
-        requests,
-        events,
-        active_profile: Rc::new(RefCell::new(None)),
-    }
+    HttpBridge { requests, events }
 }
 
 async fn handle_request(
@@ -127,6 +129,7 @@ async fn handle_request(
     ask: &Sender<Input>,
 ) {
     let event = match req {
+        HttpRequest::Download(request) => return request.run(http).await,
         HttpRequest::Media {
             profile,
             path,
@@ -157,6 +160,10 @@ async fn handle_request(
                 name: content.name,
                 content: content.content,
             }
+        }
+        HttpRequest::EditRoutine(request) => {
+            let _ = ask.send(edit_routine(http, request).await).await;
+            return;
         }
         HttpRequest::Routine(request) => {
             let _ = ask.send(routine_request(http, request).await).await;
@@ -209,6 +216,31 @@ async fn routine_history(
         return Err("History does not belong to this bot.".into());
     }
     Ok(reply.runs.into_iter().map(convert_run).collect())
+}
+
+async fn edit_routine(http: &HttpClient, request: RoutineEditRequest) -> Input {
+    let result = match request.edit {
+        RoutineEdit::Load(job) => http
+            .routine_detail(&request.profile, &job)
+            .await
+            .map_err(|_| "Could not load this routine. Reopen details and try again."),
+        RoutineEdit::Save { original, draft } => http
+            .save_routine(&request.profile, original.as_deref(), &draft)
+            .await
+            .map_err(|error| match error {
+                HttpError::Invalid => {
+                    "Hermes rejected the routine. Check the schedule and instructions."
+                }
+                HttpError::StaleRoutine | HttpError::NotFound => {
+                    "This routine changed. Reopen details before editing."
+                }
+                _ => "Save not confirmed. Check the routine list before retrying.",
+            }),
+    };
+    Input::RoutineEdited {
+        ticket: request.ticket,
+        result,
+    }
 }
 
 pub(crate) fn routine_failed(request: RoutineHttp) -> Input {
@@ -289,12 +321,12 @@ pub(crate) fn wire(
     view: &mut BotWindow,
     ask: &Sender<Input>,
     requests: &Sender<HttpRequest>,
-    active_profile: &Rc<RefCell<Option<String>>>,
     on_save_drafts: impl Fn(BTreeMap<String, String>) + 'static,
     cx: &mut Context<BotWindow>,
 ) {
     wire_composer(view, ask, on_save_drafts, cx);
-    wire_details_panel(view, ask, requests, active_profile, cx);
+    wire_details_panel(view, ask, requests);
+    wire_media(view, requests, cx);
     let requests = requests.clone();
     view.set_history_search(Rc::new(move |profile, query| {
         let (reply, result) = bounded(1);
@@ -320,27 +352,24 @@ fn wire_composer(
         on_save_drafts(drafts.clone());
     }));
 
-    let send = ask.clone();
-    view.set_on_send_with_attachments(
-        Rc::new(move |text, interrupt, _, _| {
-            send.try_send(Input::Submit { text, interrupt }).is_ok()
-        }),
-        cx,
-    );
-
     let open_models = ask.clone();
-    view.set_on_open_models(Rc::new(move |_, _| {
-        let _ = open_models.try_send(Input::ListModels);
+    view.set_on_open_models(Rc::new(move |window, cx| {
+        dispatch(&open_models, Input::ListModels, window, cx);
     }));
 
     let pick_model = ask.clone();
-    view.set_on_pick_model(Rc::new(move |profile, choice, confirmed, _, _| {
-        let _ = pick_model.try_send(Input::PickModel {
-            profile: profile.to_owned(),
-            model: choice.model.clone(),
-            provider: choice.provider.clone(),
-            confirmed,
-        });
+    view.set_on_pick_model(Rc::new(move |profile, choice, confirmed, window, cx| {
+        dispatch(
+            &pick_model,
+            Input::PickModel {
+                profile: profile.to_owned(),
+                model: choice.model.clone(),
+                provider: choice.provider.clone(),
+                confirmed,
+            },
+            window,
+            cx,
+        );
     }));
 
     let dismiss_confirm = ask.clone();
@@ -348,190 +377,85 @@ fn wire_composer(
         let _ = dismiss_confirm.try_send(Input::DismissModelConfirm);
     }));
 
-    let open_cmds = ask.clone();
-    view.set_on_open_commands(
-        Rc::new(move |_, _| {
-            let _ = open_cmds.try_send(Input::ListCommands);
-        }),
-        cx,
-    );
-
-    wire_uploads(view, ask, cx);
+    let actions = ask.clone();
+    view.composer().update(cx, |composer, _| {
+        composer.set_actions(move |action| actions.try_send(Input::Composer(action)).is_ok());
+    });
 }
 
-fn wire_uploads(view: &mut BotWindow, ask: &Sender<Input>, cx: &mut Context<BotWindow>) {
-    let detach = ask.clone();
-    view.set_on_detach(
-        Rc::new(move |path, window, cx| {
-            let input = Input::DetachAttachment {
-                path: path.to_owned(),
-            };
-            if detach.try_send(input).is_err() {
-                warn(window, "Could not remove attachment.", cx);
-            }
-        }),
-        cx,
-    );
-
-    let paste = ask.clone();
-    let target = view.attachment_target();
-    view.set_on_paste_image(
-        Rc::new(move |filename, bytes, window, cx| {
-            stage(
-                vec![Source::Clipboard(filename, bytes)],
-                target.borrow().clone(),
-                &paste,
+fn wire_details_panel(view: &mut BotWindow, ask: &Sender<Input>, requests: &Sender<HttpRequest>) {
+    let inspect_ask = ask.clone();
+    let inspect_reqs = requests.clone();
+    let session = ask.clone();
+    view.set_on_inspect_session(Rc::new(move |owner, child| {
+        let input = match child {
+            Some(id) => Input::InspectChild(owner, id),
+            None => Input::InspectSession(owner),
+        };
+        session.try_send(input).is_ok()
+    }));
+    view.set_on_inspect(Rc::new(move |profile, window, cx| {
+        if dispatch(&inspect_ask, Input::Inspect(profile.into()), window, cx) {
+            dispatch(
+                &inspect_reqs,
+                HttpRequest::Skills(profile.into()),
                 window,
                 cx,
             );
-        }),
-        cx,
-    );
-
-    let drop_ask = ask.clone();
-    let target = view.attachment_target();
-    view.set_on_drop_paths(
-        Rc::new(move |paths, window, cx| {
-            stage(
-                paths.into_iter().map(Source::File).collect(),
-                target.borrow().clone(),
-                &drop_ask,
-                window,
-                cx,
-            )
-        }),
-        cx,
-    );
-
-    let file_ask = ask.clone();
-    let target = view.attachment_target();
-    view.set_on_pick_file(
-        Rc::new(move |window, cx| {
-            prompt_and_stage(
-                "Attach file",
-                target.borrow().clone(),
-                &file_ask,
-                window,
-                cx,
-            )
-        }),
-        cx,
-    );
-
-    let image_ask = ask.clone();
-    let target = view.attachment_target();
-    view.set_on_pick_image(
-        Rc::new(move |window, cx| {
-            prompt_and_stage(
-                "Attach image",
-                target.borrow().clone(),
-                &image_ask,
-                window,
-                cx,
-            )
-        }),
-        cx,
-    );
-}
-
-fn wire_details_panel(
-    view: &mut BotWindow,
-    ask: &Sender<Input>,
-    requests: &Sender<HttpRequest>,
-    active_profile: &Rc<RefCell<Option<String>>>,
-    cx: &mut Context<BotWindow>,
-) {
-    let inspect_ask = ask.clone();
-    let inspect_reqs = requests.clone();
-    let inspect_profile = active_profile.clone();
-    view.set_on_inspect(Rc::new(move |_, _| {
-        let _ = inspect_ask.try_send(Input::Inspect);
-        let _ = inspect_ask.try_send(Input::ListMcpServers);
-        if let Some(profile) = inspect_profile.borrow().clone() {
-            let _ = inspect_reqs.try_send(HttpRequest::Skills(profile));
         }
     }));
 
-    let action = |input: fn(String, String) -> Input| -> hermes_ui::RoutineActionHandler {
-        let ask = ask.clone();
-        let owner = active_profile.clone();
-        Rc::new(move |job_id, _, _| {
-            if let Some(profile) = owner.borrow().clone() {
-                let _ = ask.try_send(input(profile, job_id.to_owned()));
-            }
-        })
-    };
-    view.set_on_pause_routine(action(|profile, job_id| Input::PauseRoutine {
-        profile,
-        job_id,
+    let edits = ask.clone();
+    view.set_on_edit_routine(Rc::new(move |request| {
+        edits.try_send(Input::EditRoutine(request)).is_ok()
     }));
-    view.set_on_resume_routine(action(|profile, job_id| Input::ResumeRoutine {
-        profile,
-        job_id,
-    }));
-    view.set_on_delete_routine(action(|profile, job_id| Input::DeleteRoutine {
-        profile,
-        job_id,
-    }));
-    view.set_on_run_routine(action(|profile, job_id| Input::RunRoutine {
-        profile,
-        job_id,
-    }));
-    view.set_on_cancel_routine(action(|profile, job_id| Input::CancelRoutine {
-        profile,
-        job_id,
-    }));
-
-    let runs_reqs = requests.clone();
-    let runs_profile = active_profile.clone();
-    let latest = Arc::new(AtomicU64::new(0));
-    view.set_on_load_routine_runs(Rc::new(move |job_id, _, cx| {
-        if let Some(profile) = runs_profile.borrow().clone() {
-            let req = HttpRequest::RoutineRuns {
-                profile,
-                job_id: job_id.to_owned(),
-                generation: latest.fetch_add(1, Ordering::Relaxed) + 1,
-                latest: latest.clone(),
-            };
-            let sender = runs_reqs.clone();
-            cx.background_executor()
-                .spawn(async move {
-                    let _ = sender.send(req).await;
-                })
-                .detach();
-        }
-    }));
-
     let skill_reqs = requests.clone();
-    let skill_profile = active_profile.clone();
-    view.set_on_load_skill_content(Rc::new(move |name, _, _| {
-        if let Some(profile) = skill_profile.borrow().clone() {
-            let _ = skill_reqs.try_send(HttpRequest::SkillContent {
-                profile,
-                name: name.to_owned(),
-            });
-        }
+    view.set_on_load_skill_content(Rc::new(move |profile, name, window, cx| {
+        let request = HttpRequest::SkillContent {
+            profile: profile.into(),
+            name: name.into(),
+        };
+        dispatch(&skill_reqs, request, window, cx);
     }));
 
-    wire_media(view, requests, active_profile, cx);
+    let actions = ask.clone();
+    let runs = requests.clone();
+    let latest = Arc::new(AtomicU64::new(0));
+    view.set_on_routine(Rc::new(move |profile, job_id, intent, window, cx| {
+        let (profile, job_id) = (profile.to_owned(), job_id.to_owned());
+        let input = match intent {
+            RoutineIntent::Pause => Input::PauseRoutine { profile, job_id },
+            RoutineIntent::Resume => Input::ResumeRoutine { profile, job_id },
+            RoutineIntent::Delete => Input::DeleteRoutine { profile, job_id },
+            RoutineIntent::Run => Input::RunRoutine { profile, job_id },
+            RoutineIntent::Cancel => Input::CancelRoutine { profile, job_id },
+            RoutineIntent::History => {
+                let request = HttpRequest::RoutineRuns {
+                    profile,
+                    job_id,
+                    generation: latest.fetch_add(1, Ordering::Relaxed) + 1,
+                    latest: latest.clone(),
+                };
+                dispatch(&runs, request, window, cx);
+                return;
+            }
+        };
+        dispatch(&actions, input, window, cx);
+    }));
 }
 
-fn wire_media(
-    view: &mut BotWindow,
-    requests: &Sender<HttpRequest>,
-    active_profile: &Rc<RefCell<Option<String>>>,
-    cx: &mut Context<BotWindow>,
-) {
-    let profile = active_profile.clone();
+fn wire_media(view: &mut BotWindow, requests: &Sender<HttpRequest>, cx: &mut Context<BotWindow>) {
+    let owner = view.attachment_target();
     let loader = requests.clone();
     let entity = cx.entity_id();
     view.set_media_loader(Rc::new(move |path, window, cx| {
-        let Some(profile) = profile.borrow().clone() else {
+        let target = owner.borrow();
+        let Some(((profile, _), _)) = target.as_ref() else {
             return Some(Err(media_unavailable()));
         };
         let source = GatewayImage {
             entity,
-            profile,
+            profile: profile.clone(),
             path: path.to_owned(),
             requests: loader.clone(),
         };
@@ -539,34 +463,28 @@ fn wire_media(
     }));
     let requests = requests.clone();
     let view_id = cx.weak_entity();
-    view.set_on_open_file(
-        Arc::new(move |target, window, cx| {
-            if target.starts_with("http://") || target.starts_with("https://") {
-                cx.open_url(target);
-                return;
-            }
-            let Some(view) = view_id.upgrade() else {
-                return;
-            };
-            let owner = view.read(cx).attachment_target();
-            let Some(((profile, _), _)) = owner.borrow().clone() else {
-                warn(window, "Open a chat to download an image.", cx);
-                return;
-            };
-            save_image(target, profile, &requests, window, cx);
-        }),
-        cx,
-    );
+    let open: hermes_ui::OpenFileHandler = Arc::new(move |target, window, cx| {
+        if target.starts_with("http://") || target.starts_with("https://") {
+            cx.open_url(target);
+            return;
+        }
+        let Some(view) = view_id.upgrade() else {
+            return;
+        };
+        let owner = view.read(cx).attachment_target();
+        let Some((chat, _)) = owner.borrow().clone() else {
+            warn(window, "Open a chat to download a file.", cx);
+            return;
+        };
+        download::open(target, chat, &requests, view, window, cx);
+    });
+    view.set_on_open_url(open.clone(), cx);
+    view.set_on_open_file(open, cx);
 }
 
-pub(crate) fn present(
-    client: &Client,
-    active_profile: &Rc<RefCell<Option<String>>>,
-    view: &mut BotWindow,
-    cx: &mut Context<BotWindow>,
-) {
-    *active_profile.borrow_mut() = client.selected().map(str::to_owned);
+pub(crate) fn present(client: &Client, view: &mut BotWindow, cx: &mut Context<BotWindow>) {
     view.set_routine_error(client.routine_error(), cx);
+    view.set_inbox(client.inbox(), cx);
     view.set_models(client.models(), cx);
     view.set_model_confirm(client.model_confirm().cloned(), cx);
     let staged = client.draft_attachments();
@@ -579,7 +497,14 @@ pub(crate) fn present(
         .map(|(profile, session)| ((profile.to_owned(), session.to_owned()), remaining));
     view.set_attachments(&staged, cx);
     view.set_uploads(uploads, cx);
-    view.set_commands(client.commands(), cx);
+    view.composer().update(cx, |composer, cx| {
+        composer.present_actions(
+            client.steer_target(),
+            client.completion(),
+            client.commands(),
+            cx,
+        );
+    });
     view.set_mcp_servers(client.mcp_servers(), cx);
 }
 
@@ -591,32 +516,27 @@ pub(crate) fn apply_event(
 ) {
     match event {
         HttpEvent::ModelAliases(map) => client.set_model_aliases(map),
-        HttpEvent::Skills { profile, items } => {
-            if client.selected() == Some(profile.as_str()) {
-                view.set_skills(Some(&items), cx);
-            }
+        HttpEvent::Skills { profile, items } if view.shows_profile(&profile) => {
+            view.set_skills(Some(&items), cx);
         }
         HttpEvent::SkillContent {
             profile,
             name,
             content,
-        } => {
-            if client.selected() == Some(&profile) {
-                view.set_skill_content(name, content, cx);
-            }
+        } if view.shows_profile(&profile) => {
+            view.set_skill_content(name, content, cx);
         }
         HttpEvent::RoutineRuns {
             profile,
             job_id,
             runs,
-        } => {
-            if client.selected() == Some(&profile) {
-                match runs {
-                    Ok(items) => view.set_routine_runs(job_id, items, cx),
-                    Err(message) => view.routine_history_failed(&job_id, message, cx),
-                }
-            }
-        }
+        } if view.shows_profile(&profile) => match runs {
+            Ok(items) => view.set_routine_runs(job_id, items, cx),
+            Err(message) => view.routine_history_failed(&job_id, message, cx),
+        },
+        HttpEvent::Skills { .. }
+        | HttpEvent::SkillContent { .. }
+        | HttpEvent::RoutineRuns { .. } => {}
     }
 }
 
@@ -685,78 +605,44 @@ fn warn(window: &mut Window, message: &str, cx: &mut App) {
     drop(window.prompt(PromptLevel::Warning, message, None, &["OK"], cx));
 }
 
-fn save_image(
-    target: &str,
-    profile: String,
-    requests: &Sender<HttpRequest>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let path = target.strip_prefix("file://").unwrap_or(target).to_owned();
-    if !guess_mime(Path::new(&path)).starts_with("image/") {
-        warn(
-            window,
-            "This file is on the gateway. Only images can be downloaded here.",
-            cx,
-        );
-        return;
+enum Picker {
+    File,
+    Image,
+}
+
+impl Picker {
+    fn accepts(&self, path: &Path) -> bool {
+        matches!(self, Self::File) || guess_mime(path).starts_with("image/")
     }
-    let handle = window.window_handle();
-    let requests = requests.clone();
-    cx.spawn(async move |cx| {
-        let Some(media) = fetch_image(&requests, profile, path).await else {
-            let _ = handle.update(cx, |_, window, cx| {
-                warn(window, "Could not download image.", cx)
-            });
-            return;
-        };
-        let ext = media.format().extension();
-        let rx =
-            cx.update(|cx| cx.prompt_for_new_path(Path::new(""), Some(&format!("image.{ext}"))));
-        let destination = match rx.await {
-            Ok(Ok(Some(destination))) => destination,
-            Ok(Ok(None)) => return,
-            _ => {
-                let _ = handle.update(cx, |_, window, cx| {
-                    warn(window, "Could not choose a destination.", cx)
-                });
-                return;
-            }
-        };
-        let write = cx
-            .background_executor()
-            .spawn(async move { std::fs::write(destination, media.bytes) });
-        if write.await.is_err() {
-            let _ = handle.update(cx, |_, window, cx| {
-                warn(window, "Could not save image.", cx)
-            });
-        }
-    })
-    .detach();
 }
 
 fn prompt_and_stage(
-    label: &'static str,
+    picker: Picker,
     target: Option<UploadTarget>,
-    ask: &Sender<Input>,
+    uploads: Uploads,
     window: &mut Window,
     cx: &mut App,
 ) {
     let handle = window.window_handle();
+    let label = match picker {
+        Picker::File => "Attach file",
+        Picker::Image => "Attach image",
+    };
     let rx = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,
         multiple: true,
         prompt: Some(label.into()),
     });
-    let ask = ask.clone();
     cx.spawn(async move |cx| {
         let result = rx.await;
         let _ = handle.update(cx, |_, window, cx| match result {
-            Ok(Ok(Some(paths))) => stage(
-                paths.into_iter().map(Source::File).collect(),
+            Ok(Ok(Some(paths))) if paths.iter().any(|path| !picker.accepts(path)) => {
+                warn(window, "Choose image files only.", cx);
+            }
+            Ok(Ok(Some(paths))) => uploads.stage(
+                paths.into_iter().map(Source::file).collect(),
                 target,
-                &ask,
                 window,
                 cx,
             ),
@@ -768,35 +654,59 @@ fn prompt_and_stage(
 }
 
 enum Source {
-    File(PathBuf),
+    File(PathBuf, OnceLock<Box<[u8]>>),
     Clipboard(String, Vec<u8>),
 }
 
 impl Source {
+    fn file(path: PathBuf) -> Self {
+        Self::File(path, OnceLock::new())
+    }
+
     fn name(&self) -> String {
+        let path = match self {
+            Self::File(path, _) => path.as_path(),
+            Self::Clipboard(name, _) => Path::new(name),
+        };
+        path.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn bytes(&self, progress: &mut impl FnMut(u8) -> bool) -> Result<&[u8], String> {
         match self {
-            Self::File(path) => path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            Self::Clipboard(name, _) => name.clone(),
+            Self::Clipboard(_, bytes) => {
+                check_size(bytes.len())?;
+                Ok(bytes)
+            }
+            Self::File(path, saved) => {
+                if let Some(bytes) = saved.get() {
+                    return Ok(bytes);
+                }
+                let data = read_attachment(path, progress)?;
+                check_size(data.len())?;
+                Ok(saved.get_or_init(|| data.into_boxed_slice()))
+            }
         }
     }
 
-    fn encode(self) -> Result<(String, String), String> {
-        let name = self.name();
-        let bytes = match self {
-            Self::Clipboard(_, bytes) => bytes,
-            Self::File(path) => read_attachment(&path)?,
-        };
-        if bytes.is_empty() {
-            return Err("Empty file".into());
+    fn encode(
+        &self,
+        mut progress: impl FnMut(u8) -> bool,
+        preview: &OnceLock<Arc<RenderImage>>,
+    ) -> Result<(String, String), String> {
+        let bytes = self.bytes(&mut progress)?;
+        if !progress(100) {
+            return Err("Cancelled".into());
         }
-        if bytes.len() > UPLOAD_LIMIT {
-            return Err(TOO_LARGE.into());
+        let mime = guess_mime(Path::new(&self.name()));
+        if mime.starts_with("image/")
+            && preview.get().is_none()
+            && let Some(image) = uploads::preview_image(bytes, 48)
+        {
+            let _ = preview.set(image);
         }
-        let mime = guess_mime(Path::new(&name));
         let mut payload = if mime.starts_with("image/") {
             String::new()
         } else {
@@ -807,7 +717,15 @@ impl Source {
     }
 }
 
-fn read_attachment(path: &Path) -> Result<Vec<u8>, String> {
+fn check_size(len: usize) -> Result<(), String> {
+    match len {
+        0 => Err("Empty file".into()),
+        1..=UPLOAD_LIMIT => Ok(()),
+        _ => Err(TOO_LARGE.into()),
+    }
+}
+
+fn read_attachment(path: &Path, progress: &mut impl FnMut(u8) -> bool) -> Result<Vec<u8>, String> {
     let failed = |_| "Read failed".to_owned();
     let metadata = path.metadata().map_err(failed)?;
     if !metadata.is_file() {
@@ -817,61 +735,22 @@ fn read_attachment(path: &Path) -> Result<Vec<u8>, String> {
         return Err(TOO_LARGE.into());
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    std::fs::File::open(path)
+    let mut file = std::fs::File::open(path)
         .map_err(failed)?
-        .take(UPLOAD_LIMIT as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(failed)?;
-    Ok(bytes)
-}
-
-fn stage(
-    sources: Vec<Source>,
-    target: Option<UploadTarget>,
-    ask: &Sender<Input>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some((owner, remaining)) = target else {
-        warn(window, "Open a chat before attaching files.", cx);
-        return;
-    };
-    if sources.len() > remaining {
-        warn(window, "A message can have up to six attachments.", cx);
-        return;
-    }
-    let mut jobs = Vec::new();
-    for source in sources {
-        let id = format!(
-            "upload:{:016x}",
-            NEXT_UPLOAD.fetch_add(1, Ordering::Relaxed)
-        );
-        let begin = Input::BeginUpload {
-            id: id.clone(),
-            owner: owner.clone(),
-            name: source.name(),
-        };
-        if ask.try_send(begin).is_err() {
-            warn(
-                window,
-                "Could not queue all attachments. Check the draft.",
-                cx,
-            );
+        .take(UPLOAD_LIMIT as u64 + 1);
+    let mut chunk = vec![0; 512 * 1024];
+    loop {
+        let read = file.read(&mut chunk).map_err(failed)?;
+        if read == 0 {
             break;
         }
-        jobs.push((id, source));
+        bytes.extend_from_slice(&chunk[..read]);
+        let percent = (100 * bytes.len() / (metadata.len() as usize).max(1)).min(99);
+        if !progress(percent as u8) {
+            return Err("Cancelled".into());
+        }
     }
-    let ask = ask.clone();
-    cx.background_executor()
-        .spawn(async move {
-            for (id, source) in jobs {
-                let result = source.encode();
-                if ask.send(Input::UploadRead { id, result }).await.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+    Ok(bytes)
 }
 
 fn convert_skill(row: SkillRow) -> SkillItem {
@@ -911,29 +790,25 @@ fn convert_run(run: RoutineRun) -> RoutineRunItem {
 }
 
 fn guess_mime(path: &Path) -> String {
-    let ext = path
-        .extension()
+    let name = path
+        .file_name()
         .and_then(|s| s.to_str())
-        .map(str::to_ascii_lowercase);
-    match ext.as_deref() {
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("bmp") => "image/bmp",
-        Some("svg") => "image/svg+xml",
-        Some("ico") => "image/x-icon",
-        Some("pdf") => "application/pdf",
-        Some("json") => "application/json",
-        Some("md" | "txt" | "csv" | "log" | "rs" | "py" | "ts" | "js") => "text/plain",
-        _ => "application/octet-stream",
-    }
-    .to_owned()
+        .unwrap_or_default();
+    hermes_core::attachment_mime(name, false).to_owned()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{HttpRequest, MediaBytes, Source, TOO_LARGE, UPLOAD_LIMIT, bounded, fetch_image};
+    use super::{
+        HttpRequest, MediaBytes, Picker, Source, TOO_LARGE, UPLOAD_LIMIT, bounded, fetch_image,
+    };
+
+    #[test]
+    fn image_picker_rejects_documents_but_file_picker_accepts_them() {
+        assert!(Picker::Image.accepts("photo.JPEG".as_ref()));
+        assert!(!Picker::Image.accepts("photo.png.pdf".as_ref()));
+        assert!(Picker::File.accepts("photo.png.pdf".as_ref()));
+    }
 
     #[test]
     fn preview_uses_the_gateway_profile_and_path() {
@@ -976,24 +851,50 @@ mod tests {
     #[test]
     fn upload_sends_file_bytes_and_only_the_display_name() {
         let path = std::env::temp_dir().join(format!("notes-{}.txt", std::process::id()));
-        std::fs::write(&path, b"hello").unwrap();
-        let source = Source::File(path.clone());
+        std::fs::write(&path, vec![1; 1024 * 1024]).unwrap();
+        let source = Source::file(path.clone());
         assert_eq!(source.name(), path.file_name().unwrap().to_str().unwrap());
-        let result = source.encode();
+        let mut stopped = 0;
+        let cancelled = source.encode(
+            |percent| {
+                stopped = percent;
+                false
+            },
+            &Default::default(),
+        );
+        assert!(cancelled.is_err());
+        assert_eq!(stopped, 50);
+        std::fs::write(&path, b"retry").unwrap();
+        let mut progress = Vec::new();
+        let result = source.encode(
+            |percent| {
+                progress.push(percent);
+                true
+            },
+            &Default::default(),
+        );
+        assert_eq!(progress.last(), Some(&100));
         std::fs::remove_file(&path).unwrap();
+        assert_eq!(source.encode(|_| true, &Default::default()), result);
         assert_eq!(
             result.unwrap(),
             (
                 "text/plain".into(),
-                "data:text/plain;base64,aGVsbG8=".into()
+                "data:text/plain;base64,cmV0cnk=".into()
             )
         );
-        assert!(Source::File(path).encode().is_err());
+        assert!(
+            Source::file(path)
+                .encode(|_| true, &Default::default())
+                .is_err()
+        );
     }
 
     #[test]
     fn image_uploads_reject_empty_and_oversize_before_encoding() {
-        let image = |bytes| Source::Clipboard("clip.png".into(), bytes).encode();
+        let image = |bytes| {
+            Source::Clipboard("clip.png".into(), bytes).encode(|_| true, &Default::default())
+        };
         assert_eq!(
             image(b"hello".to_vec()).unwrap(),
             ("image/png".into(), "aGVsbG8=".into())

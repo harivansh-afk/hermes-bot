@@ -148,6 +148,8 @@ pub enum Question {
     ClarifyBatch {
         questions: Vec<ClarifyItem>,
         #[serde(default)]
+        outcome: Option<hermes_proto::BatchOutcome>,
+        #[serde(default)]
         answers: BTreeMap<String, Option<String>>,
     },
     Masked {

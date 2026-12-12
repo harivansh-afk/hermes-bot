@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -100,7 +100,7 @@ struct Shell {
     stream_pending: bool,
     unread: UnreadTracker,
     palette: PaletteWire,
-    details_profile: Rc<RefCell<Option<String>>>,
+    uploads: wire_details::Uploads,
     next_routine_poll: Duration,
     routine_requests: Sender<wire_details::HttpRequest>,
     sidebar: SidebarWiring,
@@ -176,6 +176,7 @@ fn show(
         })
         .detach();
     let (ask, asked) = bounded::<Input>(COMMAND_CAPACITY);
+    let uploads = wire_details::Uploads::new(ask.clone());
     let http = wire_details::spawn_worker(endpoint_rx, ask.clone(), cx);
     let initial_drafts = cache.as_ref().map(Cache::drafts).unwrap_or_default();
 
@@ -204,16 +205,14 @@ fn show(
         let wire_commands = commands.clone();
         let draft_saves = saves.clone();
         let http_requests = http.requests.clone();
-        let details_profile = http.active_profile.clone();
+        let uploads = uploads.clone();
         let sidebar_tx = sidebar_tx.clone();
         move |window, cx| {
             cx.new(|cx| {
                 let send = ask.clone();
                 let mut view = BotWindow::new(
                     state,
-                    move |text, _, _| {
-                        let _ = send.try_send(Input::Send(text));
-                    },
+                    move |draft, window, cx| dispatch(&send, Input::Submit(draft), window, cx),
                     window,
                     cx,
                 );
@@ -235,11 +234,11 @@ fn show(
                     cx,
                 );
                 view.set_drafts(initial_drafts, window, cx);
+                uploads.wire(&mut view, cx);
                 wire_details::wire(
                     &mut view,
                     &ask,
                     &http_requests,
-                    &details_profile,
                     move |drafts| {
                         let _ = draft_saves.try_send(Save::Drafts(drafts));
                     },
@@ -278,7 +277,7 @@ fn show(
             stream_pending: false,
             unread: UnreadTracker::default(),
             palette: PaletteWire::default(),
-            details_profile: http.active_profile,
+            uploads,
             next_routine_poll: Duration::ZERO,
             routine_requests: http.requests,
             sidebar: SidebarWiring::default(),
@@ -318,6 +317,25 @@ async fn write(cache: Option<Cache>, pending: Receiver<Save>) {
     }
 }
 
+pub(crate) fn dispatch<T>(
+    sender: &Sender<T>,
+    action: T,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    if sender.try_send(action).is_ok() {
+        return true;
+    }
+    drop(window.prompt(
+        PromptLevel::Warning,
+        "Hermes could not accept this action. Please try again.",
+        None,
+        &["OK"],
+        cx,
+    ));
+    false
+}
+
 fn wire(
     view: &mut BotWindow,
     ask: &Sender<Input>,
@@ -325,37 +343,38 @@ fn wire(
     cx: &mut Context<BotWindow>,
 ) {
     let select = ask.clone();
-    view.set_on_select(Rc::new(move |profile, _, _| {
-        let _ = select.try_send(Input::Select(profile.to_owned()));
+    view.set_on_select(Rc::new(move |profile, window, cx| {
+        dispatch(&select, Input::Select(profile.to_owned()), window, cx);
     }));
     let interrupt = ask.clone();
     let queue = ask.clone();
-    view.set_on_queue(Rc::new(move |action| {
-        let _ = queue.try_send(Input::Queue(action));
+    view.set_on_queue(Rc::new(move |action, window, cx| {
+        dispatch(&queue, Input::Queue(action), window, cx);
     }));
     view.set_on_interrupt(
-        Rc::new(move |_, _| {
-            let _ = interrupt.try_send(Input::Interrupt);
+        Rc::new(move |window, cx| {
+            dispatch(&interrupt, Input::Interrupt, window, cx);
         }),
         cx,
     );
     let answer = ask.clone();
     view.set_on_answer(
-        Rc::new(move |prompt_id, choice, _, _| {
-            let _ = answer.try_send(Input::Answer {
-                prompt_id: prompt_id.to_owned(),
-                choice: choice.to_owned(),
-            });
+        Rc::new(move |prompt_id, choice, window, cx| {
+            dispatch(
+                &answer,
+                Input::Answer {
+                    prompt_id: prompt_id.to_owned(),
+                    choice: choice.to_owned(),
+                },
+                window,
+                cx,
+            )
         }),
         cx,
     );
     crate::wire_cards::wire_window(view, ask, cx);
     view.set_on_sign_out(Rc::new(move |_, _| {
         let _ = sign_out.try_send(());
-    }));
-    let inspect = ask.clone();
-    view.set_on_inspect(Rc::new(move |_, _| {
-        let _ = inspect.try_send(Input::Inspect);
     }));
     wire_chrome::wire_handlers(view, ask, cx);
 }
@@ -481,6 +500,7 @@ impl Shell {
         {
             self.client.restore_chat(profile, rows);
         }
+        self.uploads.observe(&input);
         let mut effects = wire_chrome::step_client(&mut self.client, input);
         while !effects.is_empty() {
             let mut refused = Vec::new();
@@ -489,7 +509,24 @@ impl Shell {
             }
             effects = refused;
         }
+        self.uploads.sync(&self.client, cx);
         crate::wire_cards::drain_server_replies(&mut self.client, &self.commands);
+        for request in self.client.take_routine_edits() {
+            let ticket = request.ticket;
+            if self
+                .routine_requests
+                .try_send(wire_details::HttpRequest::EditRoutine(request))
+                .is_err()
+            {
+                let _ = self.client.step(
+                    Input::RoutineEdited {
+                        ticket,
+                        result: Err("Hermes is busy. Try again."),
+                    },
+                    now_unix(),
+                );
+            }
+        }
         for request in self.client.take_routine_http() {
             if self
                 .routine_requests
@@ -562,19 +599,39 @@ impl Shell {
                 chat_copy::present(result, window, cx);
             }
             view.update(cx, |view, cx| {
+                if let Some(accepted) = self.client.take_submission_result() {
+                    view.finish_submission(accepted, window, cx);
+                }
                 view.set_bots(&bots, cx);
                 view.set_selected(selected, window, cx);
                 view.set_chats(&chats, cx);
                 view.sync_preview(|profile| self.client.chats(profile), cx);
                 view.set_selected_chat(selected_chat, window, cx);
-                view.set_conversation(self.client.active_session(), cx);
+                view.set_conversation(self.client.active_session(), self.client.inspection(), cx);
                 view.set_link(link, window, cx);
                 view.set_routines(self.client.routines(), cx);
+                if let Some(result) = self.client.take_routine_edit_result() {
+                    view.routine_edited(result, window, cx);
+                }
                 view.set_creation(self.client.creation(), window, cx);
                 wire_chrome::present_chrome(&self.client, &mut self.unread, &rows, view, cx);
-                view.present_rows(rows, cx);
+                let load = self.client.selected().zip(self.client.selected_chat()).map(
+                    |(profile, session_id)| {
+                        let ask = self.asks.clone();
+                        let input = Input::LoadOlder {
+                            profile: profile.into(),
+                            session_id: session_id.into(),
+                        };
+                        Rc::new(move || {
+                            let _ = ask.try_send(input.clone());
+                        }) as Rc<dyn Fn()>
+                    },
+                );
+                view.present_history(rows, self.client.history(), load, cx);
+                view.set_branch_points(self.client.branch_points(), cx);
                 view.set_queue(self.client.queue_items(), cx);
-                wire_details::present(&self.client, &self.details_profile, view, cx);
+                wire_details::present(&self.client, view, cx);
+                self.uploads.present(&self.client, view, cx);
             });
         });
         self.palette
@@ -626,6 +683,7 @@ impl Shell {
 
     fn shutdown(&mut self) {
         self.closed = true;
+        self.uploads.clear();
         self.routine_requests.close();
         self.commands.close();
         self.asks.close();

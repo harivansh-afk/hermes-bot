@@ -43,7 +43,7 @@ enum Delivery {
 pub(crate) struct Queue {
     deliveries: BTreeMap<String, Delivery>,
     busy: bool,
-    error: Option<String>,
+    pub(super) error: Option<String>,
     edit: Option<(String, String)>,
 }
 

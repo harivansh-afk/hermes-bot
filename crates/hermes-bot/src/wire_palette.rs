@@ -396,7 +396,7 @@ mod tests {
                     avatar_t: 0.0,
                     prefs: WindowPrefs::default(),
                 },
-                |_, _, _| {},
+                |_, _, _| false,
                 window,
                 cx,
             );

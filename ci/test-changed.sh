@@ -11,8 +11,13 @@ changed=$({
   git ls-files --others --exclude-standard
 } | sort -u)
 
+render_hunks=
+if [[ $changed == crates/hermes-ui/tests/render.rs ]]; then
+  render_hunks=$(git diff -U0 "$base" -- "$changed" | sed -n '/^@@ /p')
+fi
+
 if [[ ${1:-} != --ci ]]; then
-  export changed
+  export changed render_hunks
   exec python3 ci/plan.py "$@"
 fi
 
@@ -34,4 +39,4 @@ if ! $tests; then
   echo "No code changes"
   exit 0
 fi
-nix build -L --no-link -f ci/pr.nix --argstr changed "$changed" --arg release "$release"
+nix build -L --no-link -f ci/pr.nix --argstr changed "$changed" --argstr render_hunks "$render_hunks" --arg release "$release"

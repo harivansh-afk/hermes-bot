@@ -217,6 +217,17 @@ fn e2e_sidebar() {
         window.try_find("ctx-bot-new-chat").is_some()
     });
     click(&mut cx, handle, "ctx-bot-new-chat");
+    wait_until(
+        &mut cx,
+        handle,
+        "new conversation without an empty sidebar entry",
+        |window| window.try_find("chat-empty").is_some() && find_side_chat_id(window, "").is_none(),
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.click("composer-input", cx);
+        window.input("keep this draft", cx);
+    })
+    .expect("window open");
     let mut first_sid = String::new();
     wait_until(&mut cx, handle, "first side chat from the menu", |window| {
         if let Some(sid) = find_side_chat_id(window, "") {
@@ -268,6 +279,16 @@ fn e2e_sidebar() {
     });
 
     click(&mut cx, handle, "sidebar-new-chat");
+    wait_until(
+        &mut cx,
+        handle,
+        "empty composer in the second chat",
+        |window| {
+            window.try_find("composer-state-send-ready").is_none()
+                && window.try_find("chat-empty").is_some()
+        },
+    );
+    send(&mut cx, handle, "say hello");
     let mut side_sid = String::new();
     wait_until(&mut cx, handle, "created side chat", |window| {
         if let Some(sid) = find_side_chat_id(window, &first_sid) {
@@ -279,7 +300,6 @@ fn e2e_sidebar() {
     });
     let side_row_id = SharedString::from(format!("chat-row-{side_sid}"));
 
-    send(&mut cx, handle, "say hello");
     wait_until(&mut cx, handle, "side chat reply", |window| {
         counts(window) == (1, 1)
     });

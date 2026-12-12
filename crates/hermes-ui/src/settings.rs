@@ -12,7 +12,7 @@ use hermes_avatar::{DockBody, DockColor, DockEdge, DockIcon};
 use hermes_core::Link;
 
 use crate::context_menu::{
-    ContextMenuState, MenuEntry, MenuSection, SubmenuEntry, context_menu_overlay,
+    ContextMenuState, MenuAnchor, MenuEntry, MenuSection, SubmenuEntry, context_menu_overlay,
 };
 use crate::icon::{Icon, icon};
 use crate::motion::{RoundButton, round_button};
@@ -347,17 +347,13 @@ impl Render for SettingsModal {
                     cx.notify();
                 });
             });
-            let menu = ContextMenuState {
-                position: tokens::unzoom_point(menu.position),
-                ..menu.clone()
-            };
             div()
                 .absolute()
                 .inset_0()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(context_menu_overlay(
-                    &menu,
-                    viewport,
+                    menu,
+                    window.viewport_size(),
                     palette,
                     on_dismiss,
                     Rc::new(|_, _, _| {}),
@@ -804,8 +800,8 @@ fn choice_dropdown(
                     })
                 })
                 .collect();
-            let menu = ContextMenuState::below(
-                anchor,
+            let menu = ContextMenuState::new(
+                MenuAnchor::BelowRight(anchor),
                 tokens::MENU_SUBMENU_WIDTH,
                 vec![MenuSection { items }],
             );

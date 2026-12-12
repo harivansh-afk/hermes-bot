@@ -40,6 +40,8 @@ pub enum Event {
     Subagent(SubagentEvent),
     MessageReaction(MessageReactionEvent),
     CronChanged,
+    SkillsChanged,
+    SessionReclaimed(String),
     SessionReplayGap(SessionReplayGap),
     SessionsChanged(SessionsChanged),
     AgentPrint(AgentPrint),
@@ -264,6 +266,14 @@ pub struct MessageComplete {
     pub reasoning: Option<String>,
     pub status: String,
     pub outcome: String,
+    pub persisted_turn: Option<PersistedTurn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PersistedTurn {
+    pub submission_id: Option<String>,
+    pub user_row_id: Option<u64>,
+    pub final_assistant_row_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -443,6 +453,10 @@ fn extra_event(kind: String, payload: Value) -> serde_json::Result<Event> {
         "todo.updated" => typed(payload).map(Event::TodoUpdated),
         "message.reaction" => typed(payload).map(Event::MessageReaction),
         "cron.changed" => Ok(Event::CronChanged),
+        "skills.changed" => Ok(Event::SkillsChanged),
+        "session.reclaimed" => {
+            typed(payload["stored_session_id"].clone()).map(Event::SessionReclaimed)
+        }
         "session.replay_gap" => typed(payload).map(Event::SessionReplayGap),
         "sessions.changed" => typed(payload).map(Event::SessionsChanged),
         "agent.print" => typed(payload).map(Event::AgentPrint),

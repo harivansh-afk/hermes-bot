@@ -1,7 +1,8 @@
 use gpui_kit::base::{RoleOverride, input::InputBase};
-use hermes_core::RowBody;
+use hermes_core::{History, RowBody};
 
 use super::*;
+use crate::blocks::{find, source_hash};
 use crate::shortcuts::{
     FindInChat, FindNext, FindPrevious, NextChat, OpenSkills, PreviousChat, ToggleRead,
 };
@@ -12,13 +13,91 @@ pub(super) struct Find {
     input: Entity<InputState>,
     _subscription: Subscription,
     focus: FocusHandle,
-    origin: Option<ListOffset>,
+    origin: Option<crate::transcript::ScrollAnchor>,
     snippet: String,
-    matches: Vec<RowId>,
+    matches: Vec<(RowId, usize)>,
+    rendered: std::collections::HashMap<RowId, (u64, bool, String)>,
     index: usize,
 }
 
+impl Find {
+    fn index_messages(&mut self, rows: &[Row]) {
+        for row in rows {
+            let RowBody::Assistant {
+                text, streaming, ..
+            } = &row.body
+            else {
+                continue;
+            };
+            let hash = source_hash(text);
+            if self
+                .rendered
+                .get(&row.id)
+                .is_some_and(|entry| entry.0 == hash && entry.1 == *streaming)
+            {
+                continue;
+            }
+            self.rendered.insert(
+                row.id,
+                (hash, *streaming, find::message_text(text, *streaming)),
+            );
+        }
+    }
+
+    fn update(&mut self, transcript: &Transcript, cx: &App) -> Option<(RowId, usize)> {
+        let query = self.input.read(cx).value();
+        if !query.trim().is_empty() {
+            self.index_messages(transcript.rows());
+        }
+        let rows = transcript.rows().iter().filter_map(|row| match &row.body {
+            RowBody::User { text, .. } | RowBody::Failed { text } => Some((row.id, text.as_str())),
+            RowBody::Assistant { .. } => Some((row.id, self.rendered.get(&row.id)?.2.as_str())),
+            RowBody::Subagent { title, .. } => Some((row.id, title.as_str())),
+            _ => None,
+        });
+        let current = self.matches.get(self.index).copied();
+        let (hits, index, missing) = matches::search(rows, query.as_ref(), &self.snippet, current);
+        if (missing || (hits.is_empty() && !query.trim().is_empty()))
+            && matches!(transcript.history, History::Older | History::Loading)
+        {
+            if transcript.history == History::Older
+                && let Some(load) = &transcript.load_older
+            {
+                load();
+            }
+            self.matches.clear();
+            return None;
+        }
+        self.snippet.clear();
+        self.matches = hits;
+        self.index = index;
+        self.matches.get(index).copied()
+    }
+
+    fn selection(&self, cx: &App) -> Option<find::Selection> {
+        let &(row, ordinal) = self.matches.get(self.index)?;
+        Some(find::Selection::new(
+            row,
+            ordinal,
+            &self.input.read(cx).value(),
+        ))
+    }
+}
+
 impl BotWindow {
+    pub fn present_history(
+        &mut self,
+        rows: Vec<Row>,
+        state: History,
+        load: Option<Rc<dyn Fn()>>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.transcript.read(cx).history != state;
+        self.transcript
+            .update(cx, |transcript, cx| transcript.set_history(state, load, cx));
+        self.update_rows(rows, changed, cx);
+    }
+
     pub fn set_history_search(&mut self, search: crate::HistorySearch) {
         self.history_search = Some(search);
     }
@@ -81,15 +160,19 @@ impl BotWindow {
                     _ => {}
                 },
             );
-        let list = self.transcript.read(cx).list_state();
         let same = self.shown == self.selected && self.shown_chat == self.selected_chat;
         self.find = Some(Find {
             input,
             _subscription: subscription,
             focus,
-            origin: (same && !list.is_following_tail()).then(|| list.logical_scroll_top()),
+            origin: if same {
+                self.transcript.read(cx).anchor()
+            } else {
+                None
+            },
             snippet,
             matches: Vec::new(),
+            rendered: Default::default(),
             index: 0,
         });
         self.refresh_find(cx);
@@ -101,7 +184,7 @@ impl BotWindow {
         self.transcript.update(cx, |transcript, cx| {
             transcript.reveal_match(None, cx);
             match find.origin {
-                Some(origin) => transcript.list_state().scroll_to(origin),
+                Some(origin) => transcript.restore_anchor(origin),
                 None => transcript.scroll_to_bottom(cx),
             }
         });
@@ -114,25 +197,10 @@ impl BotWindow {
         if self.shown != self.selected || self.shown_chat != self.selected_chat {
             return;
         }
-        let query = find.input.read(cx).value();
-        let rows = self
-            .transcript
-            .read(cx)
-            .rows()
-            .iter()
-            .filter_map(|row| match &row.body {
-                RowBody::User { text, .. }
-                | RowBody::Assistant { text, .. }
-                | RowBody::Failed { text } => Some((row.id, text.as_str())),
-                RowBody::Subagent { title, .. } => Some((row.id, title.as_str())),
-                _ => None,
-            });
         let current = find.matches.get(find.index).copied();
-        let (hits, index) = matches::search(rows, query.as_ref(), &find.snippet, current);
-        find.matches = hits;
-        find.index = index;
-        let next = find.matches.get(index).copied();
+        let next = find.update(self.transcript.read(cx), cx);
         if current != next || current.is_none() {
+            let next = find.selection(cx);
             self.transcript
                 .update(cx, |transcript, cx| transcript.reveal_match(next, cx));
         }
@@ -145,9 +213,9 @@ impl BotWindow {
             return;
         };
         find.index = index;
-        self.transcript.update(cx, |transcript, cx| {
-            transcript.reveal_match(Some(find.matches[index]), cx)
-        });
+        let selection = find.selection(cx);
+        self.transcript
+            .update(cx, |transcript, cx| transcript.reveal_match(selection, cx));
         cx.notify();
     }
 
@@ -173,16 +241,27 @@ impl BotWindow {
         let find = self.find.as_ref()?;
         let focus = find.input.read(cx).focus_handle(cx);
         let count = find.matches.len();
+        let transcript = self.transcript.read(cx);
+        let more = match transcript.history {
+            History::Older if count > 0 => Some("Search older"),
+            History::Failed => Some("Retry"),
+            _ => None,
+        }
+        .zip(transcript.load_older.clone());
         let status = if count > 0 {
             format!("{} of {count}", find.index + 1)
         } else if find.input.read(cx).value().trim().is_empty() {
             String::new()
+        } else if transcript.history == History::Failed {
+            "Couldn’t load messages".into()
+        } else if transcript.history != History::Complete {
+            "Searching…".into()
         } else {
             "No matches".into()
         };
         let controls = [
-            ("find-previous", "Previous message", "↑", -1),
-            ("find-next", "Next message", "↓", 1),
+            ("find-previous", "Previous match", "↑", -1),
+            ("find-next", "Next match", "↓", 1),
             ("find-close", "Close find", "×", 0),
         ];
         Some(
@@ -227,6 +306,21 @@ impl BotWindow {
                         .aria_label(status.clone())
                         .child(status),
                 )
+                .when_some(more, |bar, (label, load)| {
+                    bar.child(
+                        div()
+                            .id("find-older")
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label(label)
+                            .cursor_pointer()
+                            .p(px(4.0))
+                            .rounded(px(tokens::RADIUS_SM))
+                            .hover(|s| s.bg(rgba(palette.bg_hover)))
+                            .child(label)
+                            .on_click(move |_, _, _| load()),
+                    )
+                })
                 .children(controls.map(|(id, label, glyph, delta)| {
                     div()
                         .id(id)
@@ -262,7 +356,8 @@ impl BotWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.details_tab = DetailsTab::Library;
+        self.details_tab = DetailsTab::Activity;
+        self.reveal_skills = true;
         if !self.inspector_open {
             self.toggle_details(window, cx);
         }
@@ -303,11 +398,20 @@ impl BotWindow {
         let Some(profile) = self.selected.clone() else {
             return;
         };
-        let chats: Vec<_> = self.chats.iter().filter(|chat| chat.is_chat()).collect();
+        let listed = listed_chats(&self.chats, Some(&profile), &self.drafts);
+        let chats: Vec<_> = listed.iter().filter(|chat| chat.is_chat()).collect();
         let Some(index) = chats
             .iter()
             .position(|chat| Some(&chat.id) == self.selected_chat.as_ref())
         else {
+            if let Some(chat) = if delta < 0 {
+                chats.last()
+            } else {
+                chats.first()
+            } {
+                let session = chat.id.clone();
+                self.select_bot_and_chat(&profile, Some(&session), window, cx);
+            }
             return;
         };
         if let Some(next) = matches::step(index, delta, chats.len()).filter(|&next| next != index) {

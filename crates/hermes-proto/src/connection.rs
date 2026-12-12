@@ -394,13 +394,17 @@ mod tests {
         ApprovalRespondParams, ClarifyRespondParams, CommandsCatalogParams, CronAction,
         CronListParams, CronManageParams, CronSubmitParams, FileAttachParams,
         ImageAttachBytesParams, McpServersStatusParams, MessageReactParams, ModelOptionsParams,
-        ProfilesConfigureParams, ProfilesCreateParams, PromptAttachment, PromptSubmitParams,
-        SessionCreateChatParams, SessionCreateParams, SessionEventsSinceParams,
-        SessionInterruptParams, SessionListParams, SessionMutateParams, SessionResumeParams,
-        SessionScope, SessionTranscriptParams, SubmitPromptParams,
+        ProfilesConfigureParams, ProfilesCreateParams, SessionCreateChatParams,
+        SessionCreateParams, SessionEventsSinceParams, SessionInterruptParams, SessionListParams,
+        SessionMutateParams, SessionResumeParams, SessionScope, SessionTranscriptParams,
     };
 
-    const FIXTURES: [(&str, &str); 22] = [
+    const FIXTURES: [(&str, &str); 24] = [
+        (
+            "inspector",
+            include_str!("../../../fixtures/inspector.jsonl"),
+        ),
+        ("inbox", include_str!("../../../fixtures/inbox.jsonl")),
         ("text", include_str!("../../../fixtures/text.jsonl")),
         (
             "reasoning",
@@ -515,7 +519,22 @@ mod tests {
     fn call_from_recorded(frame: &Value) -> Call {
         let method = frame["method"].as_str().unwrap();
         let params = &frame["params"];
+        let parent = || crate::SessionRead {
+            profile: req_str(&params["profile"]),
+            session_id: req_str(&params["session_id"]),
+        };
         match method {
+            "session.info" => Call::SessionInfo(parent()),
+            "session.stats" => Call::SessionStats(parent()),
+            "session.context_breakdown" => Call::ContextBreakdown(parent()),
+            "subagent.list" => Call::SubagentList(parent()),
+            "subagent.tail" => Call::SubagentTail {
+                parent: parent(),
+                subagent_id: req_str(&params["subagent_id"]),
+            },
+            "profiles.describe" => Call::ProfilesDescribe {
+                name: req_str(&params["name"]),
+            },
             "client.hello" => Call::ClientHello(ClientHelloParams {
                 capabilities: ClientCapabilitiesParams {
                     server_requests: params["capabilities"]["server_requests"].as_bool().unwrap(),
@@ -529,6 +548,16 @@ mod tests {
                 server_requests: params["server_requests"].as_bool().unwrap(),
             }),
             "gateway.ping" => Call::GatewayPing,
+            "inbox.list" => Call::InboxList {
+                profile: req_str(&params["profile"]),
+            },
+            "inbox.read" => Call::InboxRead {
+                target: crate::SessionRead {
+                    profile: req_str(&params["profile"]),
+                    session_id: req_str(&params["session_id"]),
+                },
+                read: params["read"].as_bool().unwrap(),
+            },
             "runtime.describe" => Call::RuntimeDescribe,
             "profiles.list" => Call::ProfilesList,
             "profiles.create" => Call::ProfilesCreate(ProfilesCreateParams {
@@ -603,6 +632,7 @@ mod tests {
                 profile: req_str(&params["profile"]),
                 session_id: req_str(&params["session_id"]),
                 display_projection: params["display_projection"].as_bool().unwrap(),
+                omit_messages: params["omit_messages"].as_bool(),
             }),
             "session.events.since" => Call::SessionEventsSince(SessionEventsSinceParams {
                 profile: req_str(&params["profile"]),
@@ -616,6 +646,7 @@ mod tests {
                 execution_generation: params["execution_generation"].as_u64().unwrap(),
             }),
             "session.transcript" => Call::SessionTranscript(SessionTranscriptParams {
+                subagent_id: opt_str(&params["subagent_id"]),
                 profile: req_str(&params["profile"]),
                 session_id: req_str(&params["session_id"]),
                 cursor: opt_str(&params["cursor"]),
@@ -640,37 +671,8 @@ mod tests {
                 session_id: opt_str(&params["session_id"]),
                 explicit_only: params["explicit_only"].as_bool().unwrap_or(false),
             }),
-            "prompt.submit"
-                if params.get("attachments").is_some() || params.get("clarify_batch").is_some() =>
-            {
-                let attachments = params
-                    .get("attachments")
-                    .and_then(Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .map(|item| PromptAttachment {
-                                path: req_str(&item["path"]),
-                                mime: req_str(&item["mime"]),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                Call::SubmitPrompt(SubmitPromptParams {
-                    profile: req_str(&params["profile"]),
-                    session_id: req_str(&params["session_id"]),
-                    text: req_str(&params["text"]),
-                    submission_id: req_str(&params["submission_id"]),
-                    attachments,
-                    clarify_batch: params["clarify_batch"].as_bool().unwrap_or(false),
-                })
-            }
-            "prompt.submit" => Call::PromptSubmit(PromptSubmitParams {
-                profile: req_str(&params["profile"]),
-                session_id: req_str(&params["session_id"]),
-                text: req_str(&params["text"]),
-                submission_id: req_str(&params["submission_id"]),
-            }),
+            "prompt.submit" => Call::PromptSubmit(serde_json::from_value(params.clone()).unwrap()),
+            "clarify.lock" => Call::ClarifyLock(serde_json::from_value(params.clone()).unwrap()),
             "approval.respond" => Call::ApprovalRespond(ApprovalRespondParams {
                 profile: req_str(&params["profile"]),
                 session_id: req_str(&params["session_id"]),
@@ -679,6 +681,7 @@ mod tests {
                 choice: req_str(&params["choice"]),
             }),
             "clarify.respond" => Call::ClarifyRespond(ClarifyRespondParams {
+                profile: req_str(&params["profile"]),
                 session_id: req_str(&params["session_id"]),
                 execution_generation: params["execution_generation"].as_u64().unwrap(),
                 prompt_id: req_str(&params["prompt_id"]),

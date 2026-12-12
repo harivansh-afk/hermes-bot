@@ -18,12 +18,13 @@ One pure reducer sits between the wire and GPUI. Decoded frames, reconnect snaps
 
 ## Crates
 
-- `hermes-proto` holds the wire types for the calls and events the app uses, and the connection state machine: handshake, heartbeat, replay watermarks and backoff. It performs no I/O. It depends on `serde`, `serde_json` and `thiserror`.
+- `hermes-proto` holds the wire types and the connection state machine: handshake, heartbeat, replay watermarks and backoff. It decodes JSON and Base64 without performing I/O.
 - `hermes-core` holds the reducer. It owns the roster, transcript rows, prompt queue, outbox, attention state, and the presentation rules. It depends on `hermes-proto`, on `serde` so that rows can be saved, and on `markdown` so that a preview can be reduced to plain text. It never reads a clock, a socket or a file. Time arrives as an input.
 - `hermes-avatar` holds the avatar engine: shape outlines, colours, and `pose(state, seed, t)`. It depends on nothing of ours and performs no drawing.
-- `hermes-net` is the only crate that talks to Hermes. It runs one WebSocket on whatever executor polls it, through `async-tungstenite`, `async-io` and `rustls` with the operating system's certificate verifier. It moves bytes and time between the socket and the `hermes-proto` connection state machine and decides nothing about the protocol. It depends on `hermes-proto`.
+- `hermes-net` is the only crate that talks to Hermes. It runs the WebSocket pump and authenticated HTTP requests. It uses `async-net` for TCP, `rustls` with the platform verifier for TLS, `async-tungstenite` for WebSocket frames and `httparse` for HTTP headers.
 - `hermes-cache` reads and writes the cache directory. It depends on `hermes-core`, `hermes-avatar`, `serde_json` and `thiserror`.
-- `hermes-ui` holds the GPUI views, the theme in `tokens.rs`, the icons in `assets/icons`, and the avatar painter. It depends on `hermes-core`, `hermes-avatar` and `gpui-kit`. It takes GPUI only through the `gpui-kit` re-export.
+- `hermes-blocks` splits messages into blocks, classifies links and generated files, groups bubbles and formats timestamps in the supplied time zone.
+- `hermes-ui` holds the GPUI views, the theme in `tokens.rs`, the icons in `assets/icons`, the Mermaid renderer and the avatar painter. It takes GPUI only through the `gpui-kit` re-export.
 - `hermes-bot` is the `.app`. On macOS the package builds `Hermes.app` with bundle id `sh.harivan.hermes-bot`, the workspace version and an icon that `hermes_avatar::DockIcon` draws black, halftone and plain at each of the seven sizes, so the smaller sizes get fewer dots, and links `bin/hermes-bot` to the bundle's executable so `nix run` still works. While the app runs, `src/dock.rs` replaces that icon with the one picked in Settings: it renders the `DockIcon` SVG at 512 px with `resvg` and sets the image as the Dock tile's content view, once when a window opens and again whenever the pick changes. When the app quits, the Dock shows the bundle icon again. It reads the server address from `~/Library/Application Support/hermes-bot/server` and the session token from the Keychain item whose service is `hermes-bot` and whose account is that address. The address file is read on the main thread at launch and decides which window opens. The Keychain is read on a background thread after the window is open. It wires the crates together in `app.rs` and declares the menu bar in `menu.rs`. It reads the local UTC offset through `jiff`, which `gpui-kit` already links.
 - `fixtures/record.py` starts an isolated Hermes with a scripted provider. It records the fixtures and serves the live tests.
 
@@ -36,7 +37,7 @@ Two checks enforce these boundaries.
 
 `hermes-core` exposes one state machine, `Client`, with one entry point: `Client::step(Input, now_unix) -> Vec<Effect>`.
 
-- `Input` is the complete set of things that can happen to the client: a connection state change, a gateway event, the reply to one of its calls, and the user intents `Select`, `Send`, `Answer`, `Interrupt`, `Create`, `Inspect` and `Plugins`.
+- `Input` carries connection changes, gateway events, replies and user actions. Actions that can outlive a selection carry the originating profile and, where applicable, the session ID.
 - `Effect` is a call to make, with a `Tag` the client chose. The reply comes back as `Input::Reply` with the same tag. The wiring maps tags to wire call ids, so the core never sees one.
 - The read model is `link()`, `bots()` as `BotSummary` values, `selected()`, `rows()` and `routines()` for the selected bot, `plugins()`, and `creation()` for a bot that is being created.
 
@@ -48,7 +49,7 @@ A bot's model is its Hermes profile default. `PickModel` sends `profiles.configu
 
 On reconnect the client resumes each chat. When the snapshot carries the same replay epoch, it keeps its rows and asks for the events after its last sequence number. When the epoch changed, or the server says a snapshot is required, it rebuilds the chat from the snapshot. An event that arrives out of order triggers the same catch-up.
 
-A prompt lives in the outbox from the moment it is typed until the server's own state shows it, either as a queued prompt or as a user row. `rows()` appends queued and outbox prompts after the transcript, so a prompt is visible exactly once at every moment. A prompt whose call failed is sent again after the next resume.
+`client/queue.rs` reconciles the outbox with Hermes by submission ID. The client checks `prompt.receipt` after a lost reply. If delivery remains uncertain, the user can retry explicitly. Editing a queued prompt moves it to the back of the server queue.
 
 `Session` is the per-chat reducer under the client. It turns gateway events into rows and reports duplicates, gaps and epoch changes. `Session::from_snapshot` builds the same rows from a `session.resume` reply.
 
@@ -92,7 +93,13 @@ An empty composer shows Stop during a turn. Typing or attaching a file replaces 
 
 Before the first image upload on each connection, the client waits for `runtime.describe` to succeed. This tells Hermes to use only the images listed in `prompt.submit`. Otherwise Hermes can attach a deleted paste to the next text-only message.
 
-Cmd-F searches loaded messages in the current chat. Cmd-K searches server history. Hermes returns snippets, so two identical passages can lead to the same match.
+Cmd-F highlights occurrences in the current chat. The client requests older transcript pages when it cannot find a match. Search older extends the results when the current page already has matches. Escape returns to the previous scroll position. Cmd-K searches server history by profile. Hermes returns snippets, so two identical passages can lead to the same match.
+
+The sidebar omits empty, untitled chats without deleting their server sessions. A draft, pin, unread marker or active turn keeps a chat visible. Ctrl-[ and Ctrl-] follow the history of visited chats.
+
+Details shows the profile default and the session's effective model separately. The client requests context usage, statistics and child transcripts on demand. Library opens generated files through `/api/fs/download` with the originating profile and session. Save As writes the original bytes even when the preview shows only a thumbnail or a text excerpt.
+
+The routine editor reads the current job before updating it. If Hermes returns a different version, the client keeps the local fields and reports the conflict. Hermes owns scheduling, execution and cancellation. The dialog refreshes recent runs after execution ends. The inbox links results to their chats.
 
 The layout follows the Grok Bot desktop app and xAI's design post at `https://grok.com/news/designing-grok-bot`.
 
@@ -169,7 +176,7 @@ The outbox and media blobs are not cached yet. A prompt typed while offline is l
 
 - The bot's computer: screen preview, takeover and wallpapers. Hermes has no per-bot computer.
 - Group chats and threads.
-- Creating or editing a routine, and turning a plugin on or off.
+- Turning a plugin on or off.
 - The draft email card, which needs a send-mail tool.
 - An embedded web view. Pages open in the browser.
 - Voice, dictation, push notifications, a menu-bar item and a global hotkey.
@@ -183,7 +190,8 @@ The outbox and media blobs are not cached yet. A prompt typed while offline is l
 - `crates/hermes-bot/tests/e2e.rs` opens the whole app headlessly against that isolated Hermes and works it by element id. It signs in through the connect window with a wrong token, signs out, and signs in again with a bad address and then the right one. It types five prompts, answers an approval by clicking it, cuts the socket mid-stream and stops a turn. It creates a bot, talks to it, and is refused the same name a second time. It filters the roster, opens the routines panel and the plugin list, and reopens the window offline from the cache. It reopens once more with no token, checks that the call that opens the window returns without asking for the token and that the window then shows the sign-in banner, and signs out. It fails if the app is ever left without a window. Both live tests run inside the Linux `nix flake check` sandbox. They skip on macOS, where the pinned Hermes is not built.
 - `crates/hermes-bot/tests/hosted.rs` runs the same app against a real server when `HERMES_BOT_HOSTED_URL`, `HERMES_BOT_HOSTED_TOKEN_FILE` and `HERMES_BOT_HOSTED_BOTS` are set. It sends one real prompt, so it never runs in CI.
 - `crates/hermes-ui/tests/render.rs` renders each view headlessly, asserts sizes and state by element id, and writes a light and a dark PNG of each view under `target/tmp`. It fails when the dark markdown sample paints a light block, which happens when a markdown element falls back to the light defaults of `gpui-base` instead of the app palette. It also fails when a chat opened after scrolling up in another chat does not show its newest row inside the pane, and when a bubble or a connection banner does not fit the 424 px pane of the reference layout, where a bubble is at most 300 px wide.
-- Each section of `render.rs` is a row of its `SECTIONS` table with an area tag: `sidebar`, `chat`, `chrome`, `avatar`, `cards`, `markdown`, `settings`, `palette` or `details`. `just render` runs every section in its own process, at most eight at a time, and names the sections that failed. `just render sidebar` runs one area and `just render <function>` runs one section, each section in a fresh app context in one process.
+- `just render` runs the sections in `render.rs` in separate processes, at most four at a time. `just render sidebar` runs one area, `just render composer` runs the composer sections and `just render <function>` runs one section.
+- `just test-changed --plan` prints the Cargo commands for the branch diff. A change inside one registered render section selects that section. A shared render helper runs the whole render suite. A recording selects the targets that include it. Unknown inputs select the workspace.
 - `ci/launch.sh <binary>` takes `result/bin/hermes-bot`, the link into the bundle. It seeds a saved server address and a cache of 50 bots with 200 rows each in a scratch home, then launches the app 20 times on `mac-server` with `HERMES_BOT_EXIT_AFTER_FIRST_FRAME` set, which makes the app quit when its second frame starts. It fails when the median wall time exceeds 200 ms, peak RSS exceeds 120 MiB, or the binary exceeds 40 MiB. It also fails when the app discarded the seeded cache, which happens when the script and `hermes-cache` disagree on the schema version.
 
 ## Dependencies

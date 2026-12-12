@@ -14,6 +14,15 @@ const MAX_WORKERS: usize = 4;
 pub(crate) fn run(sections: &[Section], sources: &[(&str, &str)]) {
     let mut picks = Vec::new();
     for arg in std::env::args().skip(1).filter(|arg| !arg.starts_with('-')) {
+        if arg == "composer" {
+            picks.extend(
+                sections
+                    .iter()
+                    .filter(|(name, _, _)| name.contains("composer"))
+                    .map(|(name, _, _)| (*name).to_owned()),
+            );
+            continue;
+        }
         if !arg.contains('/') {
             picks.push(arg);
             continue;

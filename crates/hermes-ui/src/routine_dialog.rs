@@ -4,11 +4,29 @@ use gpui_kit::{prelude::FluentBuilder as _, *};
 use hermes_core::{Routine, RoutineExecution};
 
 use crate::icon::{Icon, icon};
+use crate::inspector::StringHandler;
 use crate::sidebar::{ClickHandler, elevated_round_button};
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
-pub type RoutineActionHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoutineIntent {
+    Pause,
+    Resume,
+    Run,
+    Cancel,
+    Delete,
+    History,
+}
+
+impl RoutineIntent {
+    pub(crate) fn toggle(enabled: bool) -> Self {
+        if enabled { Self::Pause } else { Self::Resume }
+    }
+}
+
+pub type RoutineActionHandler = Rc<dyn Fn(&str, &str, RoutineIntent, &mut Window, &mut App)>;
+pub(crate) type RoutineAction = Rc<dyn Fn(&str, RoutineIntent, &mut Window, &mut App)>;
 
 const PROMPT_TRUNCATE_CHARS: usize = 160;
 const LOADING_RUNS: &str = "Loading recent runs...";
@@ -24,13 +42,8 @@ pub struct RoutineRunItem {
 }
 
 pub(crate) struct RoutineDialogHandlers {
-    pub on_cancel: Option<RoutineActionHandler>,
-    pub on_refresh: Option<RoutineActionHandler>,
-    pub on_run: RoutineActionHandler,
-    pub on_pause: RoutineActionHandler,
-    pub on_resume: RoutineActionHandler,
-    pub on_edit: RoutineActionHandler,
-    pub on_delete: RoutineActionHandler,
+    pub action: RoutineAction,
+    pub on_edit: StringHandler,
     pub on_close: ClickHandler,
 }
 
@@ -39,6 +52,7 @@ pub(crate) struct RoutineDialog {
     runs: Option<Vec<RoutineRunItem>>,
     history_error: Option<String>,
     refresh_history: bool,
+    zone: hermes_blocks::TimeZone,
     appearance: Appearance,
     expanded_prompt: bool,
     confirm_delete: bool,
@@ -51,6 +65,7 @@ impl RoutineDialog {
         routine: Routine,
         runs: Option<Vec<RoutineRunItem>>,
         appearance: Appearance,
+        zone: hermes_blocks::TimeZone,
         handlers: RoutineDialogHandlers,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -60,6 +75,7 @@ impl RoutineDialog {
         Self {
             routine,
             runs,
+            zone,
             history_error: None,
             refresh_history: false,
             appearance,
@@ -112,39 +128,25 @@ impl RoutineDialog {
     }
 
     fn run_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = &self.routine.id;
-        match &self.routine.execution {
-            RoutineExecution::Starting | RoutineExecution::Active { stopping: true, .. } => {}
-            RoutineExecution::Active { .. } => {
-                if let Some(cancel) = &self.handlers.on_cancel {
-                    cancel(id, window, cx);
-                }
-            }
-            _ => (self.handlers.on_run)(id, window, cx),
-        }
+        let intent = match &self.routine.execution {
+            RoutineExecution::Starting | RoutineExecution::Active { stopping: true, .. } => return,
+            RoutineExecution::Active { .. } => RoutineIntent::Cancel,
+            _ => RoutineIntent::Run,
+        };
+        (self.handlers.action)(&self.routine.id, intent, window, cx);
     }
 
     fn toggle_enabled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.routine.id.clone();
-        if self.routine.enabled {
-            (self.handlers.on_pause)(&id, window, cx);
-        } else {
-            (self.handlers.on_resume)(&id, window, cx);
-        }
+        let intent = RoutineIntent::toggle(self.routine.enabled);
+        (self.handlers.action)(&self.routine.id, intent, window, cx);
     }
 
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = format!(
-            "Change the routine \"{}\" (ID {}): ",
-            self.routine.name, self.routine.id
-        );
-        (self.handlers.on_edit)(&prompt, window, cx);
-        (self.handlers.on_close)(window, cx);
+        (self.handlers.on_edit)(&self.routine.id, window, cx);
     }
 
     fn confirm_and_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.routine.id.clone();
-        (self.handlers.on_delete)(&id, window, cx);
+        (self.handlers.action)(&self.routine.id, RoutineIntent::Delete, window, cx);
         self.confirm_delete = false;
         cx.notify();
     }
@@ -152,10 +154,8 @@ impl RoutineDialog {
 
 impl Render for RoutineDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.refresh_history)
-            && let Some(refresh) = &self.handlers.on_refresh
-        {
-            refresh(&self.routine.id, window, cx);
+        if std::mem::take(&mut self.refresh_history) {
+            (self.handlers.action)(&self.routine.id, RoutineIntent::History, window, cx);
         }
         let palette = tokens::palette(self.appearance);
         let entity = cx.entity();
@@ -179,11 +179,15 @@ impl Render for RoutineDialog {
         );
 
         let next_run_text = match (&self.routine.next_run, self.routine.enabled) {
-            (Some(next), true) => next.clone(),
+            (Some(next), true) => hermes_blocks::scheduled_time(next, &self.zone),
             _ => self.routine.state.label().to_owned(),
         };
         let last_run_text = format_last_run(
-            self.routine.last_run.as_deref(),
+            self.routine
+                .last_run
+                .as_deref()
+                .map(|last| hermes_blocks::scheduled_time(last, &self.zone))
+                .as_deref(),
             self.routine.last_status.as_deref(),
         );
         let prompt_len = self.routine.prompt_preview.chars().count();
@@ -229,8 +233,9 @@ impl Render for RoutineDialog {
                 div()
                     .id("routine-dialog-card")
                     .test_support()
-                    .w(px(tokens::ROUTINE_DIALOG_WIDTH))
-                    .max_h(px(620.0))
+                    .w(px(tokens::ROUTINE_DIALOG_WIDTH)
+                        .min(window.viewport_size().width - px(32.0)))
+                    .max_h(px(620.0).min(window.viewport_size().height - px(32.0)))
                     .p(px(tokens::ROUTINE_DIALOG_PAD))
                     .rounded(px(tokens::RADIUS_OVERLAY))
                     .bg(rgb(palette.bg_elevated))
@@ -505,12 +510,15 @@ fn runs_section(
                         .text_color(rgb(palette.text_primary))
                         .child("Refresh")
                         .on_click(cx.listener(|this, _, window, cx| {
-                            if let Some(refresh) = &this.handlers.on_refresh {
-                                refresh(&this.routine.id, window, cx);
-                                this.runs = None;
-                                this.history_error = None;
-                                cx.notify();
-                            }
+                            (this.handlers.action)(
+                                &this.routine.id,
+                                RoutineIntent::History,
+                                window,
+                                cx,
+                            );
+                            this.runs = None;
+                            this.history_error = None;
+                            cx.notify();
                         })),
                 ),
         )
@@ -669,7 +677,7 @@ fn dialog_footer(
                 ))
                 .child(pill_action_button(
                     "routine-dialog-edit",
-                    "Ask bot to edit",
+                    "Edit",
                     Icon::Pencil,
                     palette,
                     move |window, cx| {

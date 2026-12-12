@@ -18,7 +18,7 @@ use crate::avatar::Avatar;
 use crate::avatar_editor::{bot_identity, bot_look};
 use crate::icon::{Icon, icon};
 use crate::motion::{RoundButton, round_button};
-use crate::surface::PopoverSurface as _;
+use crate::surface::{Fade, PopoverSurface as _, local_popover, paint_fade};
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
@@ -322,6 +322,7 @@ pub(crate) struct Sidebar<'a> {
     pub appearance: Appearance,
     pub width: f32,
     pub rail: bool,
+    pub rail_popover: Option<(&'a str, AnyElement)>,
     pub collapsed_sections: &'a HashSet<String>,
     pub hidden_expanded: bool,
     pub inline_rename: Option<InlineRename<'a>>,
@@ -466,6 +467,15 @@ pub(crate) fn sidebar(
     let (pinned, unpinned) = roster_order(&shown);
 
     let header = (!props.rail).then(|| sidebar_header(&props, palette, window, cx));
+    let id = if props.rail {
+        "rail-scroll"
+    } else {
+        "roster-scroll"
+    };
+    let scroll = window
+        .use_keyed_state(id, cx, |_, _| ScrollHandle::new())
+        .read(cx)
+        .clone();
     let roster = if props.rail {
         rail_roster(
             &pinned,
@@ -473,6 +483,7 @@ pub(crate) fn sidebar(
             &mut props,
             &mut visible_profiles,
             palette,
+            &scroll,
             cx,
         )
         .into_any_element()
@@ -484,7 +495,8 @@ pub(crate) fn sidebar(
             row_top: 0.0,
             next_row: 0,
         };
-        expanded_roster(&mut pass, &pinned, &unpinned, &hidden, window, cx).into_any_element()
+        expanded_roster(&mut pass, &pinned, &unpinned, &hidden, &scroll, window, cx)
+            .into_any_element()
     };
     props.avatars.retain_visible(&visible_profiles);
 
@@ -509,6 +521,39 @@ pub(crate) fn sidebar(
         .border_color(rgba(palette.border_tertiary))
         .children(header)
         .child(roster)
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |_, _, window, _| {
+                    let bounds = scroll.bounds();
+                    let offset = -scroll.offset().y;
+                    let limit = px(tokens::SIDEBAR_FOOTER_FADE).min(bounds.size.height / 3.0);
+                    let top = offset.min(limit);
+                    let bottom = (scroll.max_offset().y - offset).min(limit);
+                    if top > px(0.0) {
+                        paint_fade(
+                            Bounds::new(bounds.origin, size(bounds.size.width, top)),
+                            palette.bg_sidebar,
+                            Fade::Top,
+                            window,
+                        );
+                    }
+                    if bottom > px(0.0) {
+                        paint_fade(
+                            Bounds::new(
+                                point(bounds.left(), bounds.bottom() - bottom),
+                                size(bounds.size.width, bottom),
+                            ),
+                            palette.bg_sidebar,
+                            Fade::Bottom,
+                            window,
+                        );
+                    }
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
         .child(footer)
         .child(
             div()
@@ -691,6 +736,7 @@ fn expanded_roster(
     pinned: &[&BotSummary],
     unpinned: &[&BotSummary],
     hidden: &[BotSummary],
+    scroll: &ScrollHandle,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
@@ -731,6 +777,7 @@ fn expanded_roster(
         .pb(px(tokens::SIDEBAR_FOOTER_FADE))
         .flex_1()
         .min_h_0()
+        .track_scroll(scroll)
         .overflow_y_scroll()
         .flex()
         .flex_col()
@@ -1066,7 +1113,20 @@ fn pinned_tile(
                 .child(bot.name.clone()),
         )
         .when(show_card, |d| {
-            d.child(deferred(preview_card(bot, props.appearance, palette)))
+            let tile = Bounds::new(
+                Point::default(),
+                size(
+                    px(tokens::PINNED_TILE_WIDTH),
+                    px(tokens::PINNED_TILE_HEIGHT),
+                ),
+            );
+            d.child(local_popover(
+                anchored().attach(tile, Anchor::TopRight).offset(point(
+                    px(tokens::PREVIEW_CARD_GAP),
+                    px(tokens::PREVIEW_CARD_OFFSET_Y),
+                )),
+                preview_card(bot, props.appearance, palette),
+            ))
         })
         .into_any_element()
 }
@@ -1077,9 +1137,7 @@ fn preview_card(bot: &BotSummary, appearance: Appearance, palette: Palette) -> i
         .test_support()
         .role(Role::Tooltip)
         .aria_label(bot.name.clone())
-        .absolute()
-        .left(px(tokens::PINNED_TILE_WIDTH + tokens::PREVIEW_CARD_GAP))
-        .top(px(tokens::PREVIEW_CARD_OFFSET_Y))
+        .flex_shrink_0()
         .w(px(tokens::PREVIEW_CARD_WIDTH))
         .px(px(tokens::PREVIEW_CARD_PAD_X))
         .pt(px(tokens::PREVIEW_CARD_PAD_TOP))
@@ -1822,6 +1880,7 @@ fn rail_roster(
     props: &mut Sidebar<'_>,
     visible_profiles: &mut HashSet<String>,
     palette: Palette,
+    scroll: &ScrollHandle,
     cx: &mut App,
 ) -> impl IntoElement {
     let mut item = |bot: &&BotSummary, height: f32| {
@@ -1843,8 +1902,9 @@ fn rail_roster(
         .test_support()
         .flex_1()
         .min_h_0()
+        .track_scroll(scroll)
         .overflow_y_scroll()
-        .pt(px(tokens::RAIL_TOP))
+        .mt(px(tokens::RAIL_TOP).max(gpui_kit::px(38.0)))
         .flex()
         .flex_col()
         .items_center()
@@ -1891,6 +1951,7 @@ fn rail_item(
     } else {
         tokens::ROSTER_ROW_PITCH - tokens::RAIL_ROW_HEIGHT
     };
+    let preview = props.rail_popover.take_if(|(name, _)| *name == profile);
 
     div()
         .id(group.clone())
@@ -1910,6 +1971,14 @@ fn rail_item(
         .on_mouse_down(MouseButton::Right, move |event, window, cx| {
             cx.stop_propagation();
             on_ctx(bot_ctx.clone(), event.position, window, cx);
+        })
+        .when_some(preview, |row, (_, panel)| {
+            let x = (props.width + tokens::SIDEBAR_EDGE_WIDTH + tokens::RAIL_ITEM_WIDTH) / 2.0
+                + tokens::RAIL_POPOVER_OFFSET_X;
+            row.child(local_popover(
+                anchored().position(point(px(x), px(height / 2.0 - tokens::CHAT_SUBROW_HEIGHT))),
+                panel,
+            ))
         })
         .child(
             div()
@@ -1961,7 +2030,6 @@ fn rail_item(
 }
 
 pub(crate) struct RailPopoverSpec<'a> {
-    pub anchor_y: Pixels,
     pub on_hover: RailHover,
     pub bot: &'a BotSummary,
     pub chats: &'a [ChatSummary],
@@ -1979,7 +2047,6 @@ pub(crate) fn rail_chats_popover(
     cx: &mut App,
 ) -> impl IntoElement {
     let RailPopoverSpec {
-        anchor_y,
         on_hover,
         bot,
         chats,
@@ -2063,23 +2130,16 @@ pub(crate) fn rail_chats_popover(
     let p_new = profile.clone();
     let on_close_new = on_dismiss;
 
-    let height = window.viewport_size().height - px(tokens::MENU_VIEWPORT_MARGIN);
-    let top = (anchor_y - px(tokens::CHAT_SUBROW_HEIGHT))
-        .min(height - px(8.0 * tokens::CHAT_SUBROW_HEIGHT))
-        .max(px(tokens::MENU_VIEWPORT_MARGIN));
     div()
         .id("rail-chats-popover")
         .test_support()
         .role(Role::Menu)
         .aria_label(format!("{} chats", bot.name))
-        .absolute()
-        .left(px(
-            tokens::SIDEBAR_RAIL_WIDTH + tokens::RAIL_POPOVER_OFFSET_X
-        ))
-        .top(top)
+        .flex_shrink_0()
         .w(px(tokens::RAIL_POPOVER_WIDTH))
-        .max_h(height - top)
+        .max_h(window.viewport_size().height - px(2.0 * tokens::MENU_VIEWPORT_MARGIN))
         .occlude()
+        .on_click(|_, _, cx| cx.stop_propagation())
         .on_hover(move |inside, window, cx| {
             on_hover(&profile, RailPart::Preview, *inside, window, cx)
         })
@@ -2178,18 +2238,6 @@ fn expanded_footer(props: &Sidebar<'_>, palette: Palette) -> impl IntoElement {
         .id("sidebar-footer")
         .test_support()
         .relative()
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px(-tokens::SIDEBAR_FOOTER_FADE))
-                .h(px(tokens::SIDEBAR_FOOTER_FADE))
-                .child(crate::surface::vertical_fade(
-                    palette.bg_sidebar,
-                    crate::surface::Fade::Bottom,
-                )),
-        )
         .flex_shrink_0()
         .h(px(
             tokens::SIDEBAR_FOOTER_HEIGHT + tokens::SIDEBAR_FOOTER_PAD_BOTTOM

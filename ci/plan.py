@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import re
 import shlex
 import subprocess
 from collections import defaultdict
@@ -42,26 +43,73 @@ def affected(seeds, consumers):
     return result
 
 
+def fixture_users(paths):
+    recordings = {p for p in paths if re.fullmatch(r"fixtures/.+\.jsonl?", str(p))}
+    if not recordings:
+        return paths, set()
+    users = set()
+    libraries = set()
+    found = set()
+    for path in Path("crates").glob("*/*/**/*.rs"):
+        refs = set(map(Path, re.findall(r'fixtures/[^"]+\.jsonl?(?=")', path.read_text())))
+        if not refs & recordings:
+            continue
+        found.update(refs)
+        if path.parts[2] == "src":
+            libraries.add(path.parts[1])
+        else:
+            users.add(path)
+    return sorted(set(paths) - found | users), libraries
+
+
+def render_sections(paths):
+    hunks = os.environ.get("render_hunks", "").splitlines()
+    if paths != [Path("crates/hermes-ui/tests/render.rs")]:
+        return []
+    source = Path("crates/hermes-ui/tests/render.rs").read_text()
+    names = set(re.findall(r'^    \("(\w+)", "\w+", \1\),$', source, re.M))
+    sections = set()
+    lines = source.splitlines()
+    for hunk in hunks:
+        match = re.match(r"@@ -[\d,]+ \+(\d+)(?:,(\d+))? @@ fn (\w+)\(", hunk)
+        if not match or match[3] not in names:
+            return []
+        start = int(match[1]) - 1
+        changed = lines[start:start + int(match[2] or 1)]
+        if not changed or any(line and not line.startswith(" ") for line in changed):
+            return []
+        sections.add(match[3])
+    return sorted(sections)
+
+
+def test_targets(path, package_tests):
+    target = package_tests.get(path)
+    if target is None and len(path.parts) > 4:
+        target = package_tests.get(Path(*path.parts[:3]) / f"{path.parts[3]}.rs")
+    return target or set().union(*package_tests.values())
+
+
 def plan(paths):
+    sections = render_sections(paths)
+    if sections:
+        return [["-p", "hermes-ui", "--test", "render", "--", *sections]]
     owners, tests, consumers = workspace()
     sources = defaultdict(list)
     targets = defaultdict(set)
+    paths, libraries = fixture_users(paths)
     for path in paths:
         directory = Path(*path.parts[:3])
         if directory in owners:
             sources[owners[directory]].append(str(path))
         elif directory in tests:
             name, package_tests = tests[directory]
-            target = package_tests.get(path)
-            if target is None and len(path.parts) > 4:
-                target = package_tests.get(directory / f"{path.parts[3]}.rs")
-            targets[name].update(target or set().union(*package_tests.values()))
+            targets[name].update(test_targets(path, package_tests))
         else:
             return [["--workspace"]]
-    return commands(sources, targets, consumers)
+    return commands(sources, targets, consumers, libraries)
 
 
-def commands(sources, targets, consumers):
+def commands(sources, targets, consumers, libraries):
     packages = affected(sources, consumers)
     jobs = []
     ui = "hermes-ui"
@@ -73,8 +121,10 @@ def commands(sources, targets, consumers):
         ]
     if packages:
         jobs.insert(0, [arg for name in sorted(packages) for arg in ("-p", name)])
-    for name in sorted(targets.keys() - packages):
+    for name in sorted((targets.keys() | libraries) - packages):
         flags = [arg for test in sorted(targets[name]) for arg in ("--test", test)]
+        if name in libraries:
+            flags.append("--lib")
         jobs.append(["-p", name, *flags])
     return jobs
 

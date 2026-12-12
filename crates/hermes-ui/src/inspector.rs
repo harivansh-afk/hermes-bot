@@ -16,8 +16,7 @@ use hermes_core::{
 use crate::avatar::Avatar;
 use crate::avatar_editor::bot_identity;
 use crate::icon::{Icon, icon};
-use crate::routine_dialog::RoutineActionHandler;
-use crate::settings::dropdown_button;
+use crate::routine_dialog::{RoutineAction, RoutineIntent};
 use crate::sidebar::{
     BoundsHandler, ClickHandler, DragStartHandler, activity_to_avatar_state, elevated_round_button,
 };
@@ -26,6 +25,8 @@ use crate::surface::PopoverSurface as _;
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
+mod inbox;
+
 const NO_ROUTINES: &str = "No routines yet";
 const NO_AGENT_SKILLS: &str = "No skills made yet";
 const NO_TOOLS: &str = "No MCP servers configured";
@@ -33,21 +34,24 @@ const EMPTY_LIBRARY: &str = "Files and images from this chat show up here.";
 const PAUSED: &str = "Paused";
 
 pub type StringHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+pub type SessionInspector = Rc<dyn Fn(hermes_core::InspectTarget, Option<String>) -> bool>;
 pub(crate) type TabHandler = Rc<dyn Fn(DetailsTab, &mut Window, &mut App)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DetailsTab {
     #[default]
     Activity,
+    Session,
     Library,
 }
 
 impl DetailsTab {
-    const ALL: [Self; 2] = [Self::Activity, Self::Library];
+    const ALL: [Self; 3] = [Self::Activity, Self::Session, Self::Library];
 
     const fn label(self) -> &'static str {
         match self {
             Self::Activity => "Activity",
+            Self::Session => "Session",
             Self::Library => "Library",
         }
     }
@@ -55,6 +59,7 @@ impl DetailsTab {
     const fn id(self) -> &'static str {
         match self {
             Self::Activity => "inspector-tab-activity",
+            Self::Session => "inspector-tab-session",
             Self::Library => "inspector-tab-library",
         }
     }
@@ -102,6 +107,9 @@ pub(crate) struct LibraryItems {
 
 #[derive(Default)]
 pub(crate) struct Conversation {
+    pub(crate) inspection: Option<std::sync::Arc<hermes_core::Inspection>>,
+    pub(crate) running: Option<bool>,
+    pub(crate) failed: bool,
     usage: Option<(String, String)>,
     children: BTreeMap<String, String>,
 }
@@ -110,7 +118,8 @@ impl Conversation {
     pub(crate) fn update(&mut self, session: Option<&Session>) -> bool {
         let Some(session) = session else {
             let changed = self.usage.is_some() || !self.children.is_empty();
-            *self = Self::default();
+            self.usage = None;
+            self.children.clear();
             return changed;
         };
         let usage = session.usage().map(|tokens| {
@@ -137,6 +146,10 @@ impl Conversation {
 }
 
 pub(crate) struct DetailsCallbacks {
+    pub on_refresh_session: ClickHandler,
+    pub on_refresh_inbox: Option<ClickHandler>,
+    pub on_mark_result: Option<crate::sidebar::MarkChatUnreadHandler>,
+    pub on_open_result: crate::sidebar::SelectChatHandler,
     pub on_close: ClickHandler,
     pub on_manage: BoundsHandler,
     pub on_resize_start: DragStartHandler,
@@ -144,9 +157,8 @@ pub(crate) struct DetailsCallbacks {
     pub on_select_tab: TabHandler,
     pub on_edit_avatar: StringHandler,
     pub on_start_rename: ClickHandler,
-    pub on_open_routine: RoutineActionHandler,
-    pub on_pause_routine: RoutineActionHandler,
-    pub on_resume_routine: RoutineActionHandler,
+    pub on_open_routine: StringHandler,
+    pub on_routine: RoutineAction,
     pub on_new_routine: ClickHandler,
     pub on_toggle_skill: StringHandler,
     pub on_toggle_child: StringHandler,
@@ -159,7 +171,10 @@ pub(crate) struct DetailsPanel<'a> {
     pub bot: &'a BotSummary,
     pub routines: Option<&'a [Routine]>,
     pub routine_error: Option<&'a str>,
+    pub inbox: Option<&'a hermes_core::Inbox>,
+    pub clock: (i64, i64),
     pub skills: Option<&'a [SkillItem]>,
+    pub reveal_skills: bool,
     pub expanded_skill: Option<&'a str>,
     pub skill_contents: &'a BTreeMap<String, String>,
     pub other_skills_open: bool,
@@ -344,14 +359,28 @@ fn resize_handle(on_resize_start: DragStartHandler, on_resize_reset: ClickHandle
 }
 
 fn panel_body(props: &DetailsPanel<'_>, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let scroll = window
+        .use_keyed_state("details-scroll", cx, |_, _| ScrollHandle::new())
+        .read(cx)
+        .clone();
     let tab_body = match props.tab {
-        DetailsTab::Activity => activity_tab(props).into_any_element(),
+        DetailsTab::Activity => {
+            let anchor = props.reveal_skills.then(|| {
+                let anchor = ScrollAnchor::for_handle(scroll.clone());
+                anchor.scroll_to(window, cx);
+                window.on_next_frame(|window, _| window.refresh());
+                anchor
+            });
+            activity_tab(props, anchor).into_any_element()
+        }
+        DetailsTab::Session => session_tab(props).into_any_element(),
         DetailsTab::Library => {
             library_tab(props.rows, props.palette, &props.callbacks.on_open_file).into_any_element()
         }
     };
     div()
         .id("inspector-body")
+        .track_scroll(&scroll)
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
@@ -360,6 +389,7 @@ fn panel_body(props: &DetailsPanel<'_>, window: &mut Window, cx: &mut App) -> im
         .flex()
         .flex_col()
         .child(identity(props, window, cx))
+        .child(bot_section(props))
         .child(tab_body)
 }
 
@@ -586,7 +616,7 @@ fn empty_row(id: &'static str, text: &'static str, palette: Palette) -> impl Int
         .child(text)
 }
 
-fn activity_tab(props: &DetailsPanel<'_>) -> impl IntoElement {
+fn activity_tab(props: &DetailsPanel<'_>, anchor: Option<ScrollAnchor>) -> impl IntoElement {
     let palette = props.palette;
     let accent_bg = tokens::bot_accent(bot_identity(props.bot).color, props.appearance).cta_bg;
     div()
@@ -616,8 +646,16 @@ fn activity_tab(props: &DetailsPanel<'_>) -> impl IntoElement {
                 .filter(|rows| !rows.is_empty() || props.routine_error.is_none()),
             |d, routines| d.child(routine_list(routines, accent_bg, palette, &props.callbacks)),
         )
+        .when_some(props.inbox, |d, results| {
+            d.child(inbox::results(props, results))
+        })
         .when_some(props.skills, |d, skills| {
-            d.child(skills_section(props, skills))
+            d.child(
+                div()
+                    .id("skills-anchor")
+                    .anchor_scroll(anchor)
+                    .child(skills_section(props, skills)),
+            )
         })
         .when_some(props.mcp_servers, |d, servers| {
             d.child(tools_section(servers, palette))
@@ -631,7 +669,6 @@ fn activity_tab(props: &DetailsPanel<'_>) -> impl IntoElement {
                 step_list(props.steps, palette),
             ))
         })
-        .child(bot_section(props, palette))
 }
 
 fn usage_section(title: &str, detail: &str, palette: Palette) -> impl IntoElement {
@@ -658,71 +695,175 @@ fn usage_section(title: &str, detail: &str, palette: Palette) -> impl IntoElemen
     )
 }
 
+fn session_tab(props: &DetailsPanel<'_>) -> impl IntoElement {
+    let palette = props.palette;
+    let state = props.conversation.inspection.as_deref();
+    let refresh = SectionLink {
+        id: "inspector-refresh-session",
+        label: "Refresh".into(),
+        on_click: props.callbacks.on_refresh_session.clone(),
+    };
+    let usage = match state {
+        _ if props.conversation.failed => "Could not load session.".into(),
+        None => "Session unavailable.".into(),
+        Some(_) if props.conversation.running.is_none() => "Open a chat to see usage.".into(),
+        Some(s) => s.usage(),
+    };
+    let body = |id, text| card(palette).child(detail_body(id, text, palette));
+    div()
+        .flex()
+        .flex_col()
+        .child(section(
+            "inspector-session",
+            "Session model and usage",
+            Some(refresh),
+            palette,
+            body("inspector-stats", usage),
+        ))
+        .when_some(state, |d, state| {
+            d.when(props.conversation.running.is_some(), |d| {
+                d.child(section(
+                    "inspector-context",
+                    "Context",
+                    None,
+                    palette,
+                    body("inspector-context-content", state.context.clone()),
+                ))
+                .child(subagents_section(props))
+            })
+            .child(section(
+                "inspector-profile",
+                "Profile",
+                None,
+                palette,
+                body("inspector-profile-content", state.profile.clone()),
+            ))
+        })
+}
+
 fn subagents_section(props: &DetailsPanel<'_>) -> impl IntoElement {
     let palette = props.palette;
-    let children = props.rows.iter().enumerate().filter_map(|(index, row)| {
+    let state = props.conversation.inspection.as_deref();
+    let mut children = Vec::new();
+    let mut live = state
+        .into_iter()
+        .flat_map(|s| &s.agents)
+        .map(|(id, title, detail)| (id, (title, detail)))
+        .collect::<BTreeMap<_, _>>();
+    for (index, row) in props.rows.iter().enumerate() {
         let RowBody::Subagent { id, title, status } = &row.body else {
-            return None;
+            continue;
         };
-        let detail = props.conversation.children.get(id)?;
-        let label = match status {
-            SubagentStatus::Queued => "Queued",
-            SubagentStatus::Running => "Running",
-            SubagentStatus::Completed => "Completed",
-            SubagentStatus::Failed => "Failed",
-        };
-        let expanded = props.expanded_child == Some(id);
-        let toggle = props.callbacks.on_toggle_child.clone();
-        let id = id.clone();
-        Some(
-            div()
-                .child(
-                    row_shell(true)
-                        .id(("inspector-child", index))
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label(format!("{title}, {label}"))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgba(palette.bg_hover)))
-                        .on_click(move |_, window, cx| toggle(&id, window, cx))
-                        .child(row_text(title.clone(), Some(label.to_owned()), palette))
-                        .child(disclosure_icon(expanded, palette)),
-                )
-                .when(expanded, |d| {
-                    d.child(detail_body(
-                        "inspector-child-content",
-                        detail.clone(),
-                        palette,
-                    ))
-                }),
-        )
-    });
+        let mut detail = props
+            .conversation
+            .children
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
+        if let Some((_, extra)) = live.remove(id)
+            && *status == SubagentStatus::Running
+        {
+            detail.push('\n');
+            detail.push_str(extra);
+        }
+        children.push(child_row(
+            props,
+            index,
+            id,
+            title,
+            child_label(*status),
+            detail,
+        ));
+    }
+    for (index, (id, (title, detail))) in live.into_iter().enumerate() {
+        children.push(child_row(
+            props,
+            props.rows.len() + index,
+            id,
+            title,
+            "Live",
+            detail.clone(),
+        ));
+    }
+    let status = state.map(|s| s.agent_status.as_str()).unwrap_or_default();
+    let empty = children.is_empty() && status.is_empty();
     section(
         "inspector-subagents",
         "Subagents",
         None,
         palette,
-        card(palette).children(children),
+        card(palette)
+            .children(children)
+            .when(empty, |d| {
+                d.child(empty_row("inspector-no-agents", "No subagents", palette))
+            })
+            .when(!status.is_empty(), |d| {
+                d.child(detail_body(
+                    "inspector-agent-status",
+                    status.to_owned(),
+                    palette,
+                ))
+            }),
     )
 }
 
-fn bot_section(props: &DetailsPanel<'_>, palette: Palette) -> impl IntoElement {
+fn child_label(status: SubagentStatus) -> &'static str {
+    match status {
+        SubagentStatus::Queued => "Queued",
+        SubagentStatus::Running => "Running",
+        SubagentStatus::Completed => "Completed",
+        SubagentStatus::Failed => "Failed",
+    }
+}
+
+fn child_row(
+    props: &DetailsPanel<'_>,
+    index: usize,
+    id: &str,
+    title: &str,
+    label: &str,
+    mut detail: String,
+) -> AnyElement {
+    let palette = props.palette;
+    let expanded = props.expanded_child == Some(id);
+    let toggle = props.callbacks.on_toggle_child.clone();
+    if expanded && props.conversation.failed {
+        detail.push_str("\nCould not load subagent details.");
+    } else if expanded
+        && let Some(extra) = props
+            .conversation
+            .inspection
+            .as_ref()
+            .and_then(|s| s.child_detail(id))
+    {
+        if !detail.is_empty() {
+            detail.push_str("\n\n");
+        }
+        detail.push_str(&extra);
+    }
+    let id = id.to_owned();
+    div()
+        .child(
+            row_shell(true)
+                .id(("inspector-child", index))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(format!("{title}, {label}"))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgba(palette.bg_hover)))
+                .on_click(move |_, window, cx| toggle(&id, window, cx))
+                .child(row_text(title.to_owned(), Some(label.to_owned()), palette))
+                .child(disclosure_icon(expanded, palette)),
+        )
+        .when(expanded, |d| {
+            d.child(detail_body("inspector-child-content", detail, palette))
+        })
+        .into_any_element()
+}
+
+fn bot_section(props: &DetailsPanel<'_>) -> impl IntoElement {
+    let palette = props.palette;
     let bot = props.bot;
-    let label = props.model.clone();
-    let model = (!label.is_empty()).then(|| {
-        row_shell(false)
-            .id("inspector-model")
-            .test_support()
-            .role(Role::Label)
-            .aria_label(label.clone())
-            .child(row_text("Model".to_owned(), None, palette))
-            .child(dropdown_button(
-                "inspector-model-button",
-                label,
-                palette,
-                props.callbacks.on_open_model.clone(),
-            ))
-    });
     let description = (!bot.description.is_empty()).then(|| {
         row_shell(true)
             .id("inspector-description")
@@ -735,16 +876,64 @@ fn bot_section(props: &DetailsPanel<'_>, palette: Palette) -> impl IntoElement {
                 palette,
             ))
     });
-    let empty = model.is_none() && description.is_none();
-    div().when(!empty, |d| {
-        d.child(section(
-            "inspector-bot",
-            "Bot",
-            None,
-            palette,
-            card(palette).children(description).children(model),
-        ))
-    })
+    section(
+        "inspector-bot",
+        "Bot",
+        None,
+        palette,
+        card(palette)
+            .child(default_model(props))
+            .children(description),
+    )
+}
+
+fn default_model(props: &DetailsPanel<'_>) -> impl IntoElement {
+    let palette = props.palette;
+    let label = if props.model.is_empty() {
+        "Choose model".to_owned()
+    } else {
+        props.model.clone()
+    };
+    let bounds = Rc::new(Cell::new(Bounds::default()));
+    let measured = bounds.clone();
+    let open = props.callbacks.on_open_model.clone();
+    row_shell(false)
+        .id("inspector-model")
+        .test_support()
+        .role(Role::Label)
+        .aria_label(label.clone())
+        .text_color(rgb(palette.text_primary))
+        .child(div().flex_shrink_0().child("Default model"))
+        .child(
+            div()
+                .id("inspector-model-button")
+                .test_support()
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
+                .rounded(px(tokens::RADIUS_CONTROL))
+                .bg(rgba(palette.bg_secondary))
+                .hover(|s| s.bg(rgba(palette.bg_hover)))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(tokens::SETTINGS_DROPDOWN_GAP))
+                .px(px(tokens::SETTINGS_DROPDOWN_PAD_RIGHT))
+                .text_size(px(tokens::FONT_SIZE_SM))
+                .on_click(move |_, window, cx| open(bounds.get(), window, cx))
+                .child(
+                    canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .child(disclosure_icon(true, palette)),
+        )
 }
 
 fn routine_list(
@@ -758,7 +947,7 @@ fn routine_list(
         "Routines",
         Some(SectionLink {
             id: "inspector-new-routine",
-            label: "Ask bot to create a routine".into(),
+            label: "Create routine".into(),
             on_click: callbacks.on_new_routine.clone(),
         }),
         palette,
@@ -789,18 +978,10 @@ fn routine_row(
     } else {
         (Icon::Pause, rgba(palette.icon_secondary), PAUSED)
     };
-    let detail = match routine_meta_line(routine) {
-        Some(meta) => format!("{subtitle} · {meta}"),
-        None => subtitle.to_owned(),
-    };
     let open_id = routine.id.clone();
     let on_open = callbacks.on_open_routine.clone();
     let switch_id = routine.id.clone();
-    let on_toggle = if active {
-        callbacks.on_pause_routine.clone()
-    } else {
-        callbacks.on_resume_routine.clone()
-    };
+    let on_toggle = callbacks.on_routine.clone();
 
     row_shell(true)
         .id(("inspector-routine", index))
@@ -816,13 +997,17 @@ fn routine_row(
             tokens::DETAILS_ROW_ICON_SIZE,
             color,
         ))
-        .child(row_text(routine.name.clone(), Some(detail), palette))
+        .child(row_text(
+            routine.name.clone(),
+            Some(subtitle.to_owned()),
+            palette,
+        ))
         .child(routine_switch(
             index,
             active,
             accent_bg,
             palette,
-            move |window, cx| on_toggle(&switch_id, window, cx),
+            move |window, cx| on_toggle(&switch_id, RoutineIntent::toggle(active), window, cx),
         ))
 }
 
@@ -869,25 +1054,6 @@ fn routine_switch(
                 .rounded_full()
                 .bg(rgb(palette.text_on_primary)),
         )
-}
-
-fn routine_meta_line(routine: &Routine) -> Option<String> {
-    let parts: Vec<String> = [
-        routine
-            .next_run
-            .as_deref()
-            .map(|next| format!("Next: {next}")),
-        routine
-            .last_run
-            .as_deref()
-            .map(|last| format!("Last: {last}")),
-        routine.last_status.clone(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|part| !part.is_empty() && !part.ends_with(": "))
-    .collect();
-    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 fn skills_section(props: &DetailsPanel<'_>, skills: &[SkillItem]) -> impl IntoElement {
@@ -1234,38 +1400,13 @@ pub(crate) fn extract_library(rows: &[Row]) -> LibraryItems {
 }
 
 fn extract_text_media(text: &str, items: &mut LibraryItems, seen: &mut HashSet<String>) {
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(raw_path) = trimmed.strip_prefix("MEDIA:") {
-            let path = raw_path.trim();
-            if !path.is_empty() {
-                let name = path_basename(path);
-                let is_image = has_image_extension(path);
-                push_library_item(items, seen, name, path.to_owned(), is_image);
-            }
-        }
-    }
-    let mut rest = text;
-    while let Some(start) = rest.find("![") {
-        let after = &rest[start + 2..];
-        let Some(alt_end) = after.find("](") else {
-            break;
+    for file in hermes_blocks::artifacts(text) {
+        let name = if file.label.is_empty() {
+            path_basename(&file.path)
+        } else {
+            file.label
         };
-        let alt = after[..alt_end].trim();
-        let url_start = &after[alt_end + 2..];
-        let Some(url_end) = url_start.find(')') else {
-            break;
-        };
-        let target = url_start[..url_end].trim();
-        if !target.is_empty() {
-            let name = if alt.is_empty() {
-                path_basename(target)
-            } else {
-                alt.to_owned()
-            };
-            push_library_item(items, seen, name, target.to_owned(), true);
-        }
-        rest = &url_start[url_end + 1..];
+        push_library_item(items, seen, name, file.path, file.is_image);
     }
 }
 
@@ -1305,7 +1446,7 @@ fn has_image_extension(path: &str) -> bool {
 fn path_basename(path: &str) -> String {
     let clean = path.split(['?', '#']).next().unwrap_or(path);
     clean
-        .rsplit('/')
+        .rsplit(['/', '\\'])
         .next()
         .filter(|s| !s.is_empty())
         .unwrap_or(clean)
