@@ -6,14 +6,17 @@ pub(crate) const KEY_HERMES_BOT: &str = "hermes-bot";
 pub(crate) const KEY_HERMES_BOTS: &str = "hermes-bots";
 const KEY_EXTRAS: &str = "extras";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotLook {
+    pub shape: String,
+    pub desktop_shape: String,
+    pub color: String,
+    pub extras: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum BotMetaPatch {
-    Look {
-        shape: String,
-        desktop_shape: String,
-        color: String,
-        extras: Vec<String>,
-    },
+    Look(BotLook),
     Pin {
         pin_order: Option<u64>,
     },
@@ -122,12 +125,12 @@ impl BotMeta {
             self.raw_bots = empty_object();
         }
         match patch {
-            BotMetaPatch::Look {
+            BotMetaPatch::Look(BotLook {
                 shape,
                 desktop_shape,
                 color,
                 extras,
-            } => {
+            }) => {
                 self.shape.clone_from(shape);
                 self.color.clone_from(color);
                 self.extras.clone_from(extras);

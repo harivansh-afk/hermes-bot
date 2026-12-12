@@ -40,22 +40,14 @@ pub type MarkBotUnreadHandler = Rc<dyn Fn(&str, bool, &mut Window, &mut App)>;
 pub type RenameBotHandler = Rc<dyn Fn(&str, &str, &mut Window, &mut App)>;
 pub type SaveLookHandler = Rc<dyn Fn(&str, BotLook, &mut Window, &mut App)>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BotLook {
-    pub shape: String,
-    pub desktop_shape: String,
-    pub color: String,
-    pub extras: Vec<String>,
-}
+pub use hermes_core::BotLook;
 
-impl From<Look> for BotLook {
-    fn from(look: Look) -> Self {
-        Self {
-            shape: look.shape.as_str().to_owned(),
-            desktop_shape: look.nearest_desktop_shape().to_owned(),
-            color: look.color.as_str().to_owned(),
-            extras: look.extras.names().into_iter().map(str::to_owned).collect(),
-        }
+pub(crate) fn saved_look(look: Look) -> BotLook {
+    BotLook {
+        shape: look.shape.as_str().to_owned(),
+        desktop_shape: look.nearest_desktop_shape().to_owned(),
+        color: look.color.as_str().to_owned(),
+        extras: look.extras.names().into_iter().map(str::to_owned).collect(),
     }
 }
 

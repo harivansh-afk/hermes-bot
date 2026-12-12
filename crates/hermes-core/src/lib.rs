@@ -23,6 +23,7 @@ pub use client::{ComposerAction, TurnTarget};
 pub use client::{InspectTarget, Inspection};
 pub use hermes_proto::{RoutineDetail, RoutineDraft};
 pub use hermes_proto::{decode_multi_answer, encode_multi_answer};
+pub use meta::BotLook;
 pub use partial::close_open_markdown;
 pub use plain::plain_text;
 pub use roster::{

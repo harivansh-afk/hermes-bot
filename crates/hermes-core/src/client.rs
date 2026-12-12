@@ -17,7 +17,7 @@ use crate::chat::{
     Attach, BotChat, CHAT_TITLE, Outgoing, StagedAttachment, merge_session_lists, preview_of,
     scope_slot, sorted_chat_summaries,
 };
-use crate::meta::{BotMeta, BotMetaPatch, empty_object, json_object};
+use crate::meta::{BotLook, BotMeta, BotMetaPatch, empty_object, json_object};
 use crate::roster::{
     Attention, BotSummary, ChatSummary, Creation, Link, McpServer, McpStatus, ModelCatalog,
     ModelChoice, ModelConfirm, Plugin, ReactionTarget, Routine, RoutineState, SavedBot,
@@ -95,6 +95,7 @@ pub enum Input {
     Create {
         name: String,
         description: String,
+        look: BotLook,
     },
     Inspect(String),
     InspectSession(InspectTarget),
@@ -146,10 +147,7 @@ pub enum Input {
     DismissModelConfirm,
     SetLook {
         profile: String,
-        shape: String,
-        desktop_shape: String,
-        color: String,
-        extras: Vec<String>,
+        look: BotLook,
     },
     PinBot {
         profile: String,
@@ -334,9 +332,11 @@ enum Purpose {
     },
     Create {
         name: String,
+        look: BotLook,
     },
     Created {
         name: String,
+        look: BotLook,
     },
     Routines {
         profile: String,
@@ -768,7 +768,11 @@ impl Client {
             Input::Interrupt => self.interrupt(),
             Input::Composer(action) => self.composer_action(action),
             Input::Queue(action) => self.queue_action(action),
-            Input::Create { name, description } => self.create(name, description),
+            Input::Create {
+                name,
+                description,
+                look,
+            } => self.create(name, description, look),
             Input::Inspect(profile) => self.inspect(profile),
             Input::InspectSession(owner) => self.inspect_session(owner),
             Input::InspectChild(owner, id) => self.inspect_child(owner, id),
@@ -830,21 +834,9 @@ impl Client {
                 confirmed,
             } => self.pick_model(profile, model, provider, confirmed),
             Input::DismissModelConfirm => self.model_confirm = None,
-            Input::SetLook {
-                profile,
-                shape,
-                desktop_shape,
-                color,
-                extras,
-            } => self.patch_bot_meta(
-                &profile,
-                BotMetaPatch::Look {
-                    shape,
-                    desktop_shape,
-                    color,
-                    extras,
-                },
-            ),
+            Input::SetLook { profile, look } => {
+                self.patch_bot_meta(&profile, BotMetaPatch::Look(look))
+            }
             Input::PinBot { profile, pin_order } => {
                 self.patch_bot_meta(&profile, BotMetaPatch::Pin { pin_order });
             }
@@ -1250,14 +1242,8 @@ impl Client {
                 self.profiles(list);
                 self.send_bot_meta(&profile, patch, true);
             }
-            (Purpose::Create { name }, reply) => self.created(name, reply),
-            (Purpose::Created { name }, reply) => {
-                if let Ok(Reply::ProfilesList(list)) = reply {
-                    self.profiles(list);
-                    self.select(&name);
-                }
-                self.creation = Creation::Idle;
-            }
+            (Purpose::Create { name, look }, reply) => self.created(name, look, reply),
+            (Purpose::Created { name, look }, reply) => self.finish_create(name, look, reply),
             (Purpose::Routines { profile }, reply) => self.routines_listed(&profile, reply),
             (Purpose::InboxList(profile), reply) => self.inbox_listed(&profile, reply),
             (Purpose::InboxRead(target), reply) => self.inbox_read(target, reply),
@@ -2723,7 +2709,7 @@ impl Client {
         );
     }
 
-    fn create(&mut self, name: String, description: String) {
+    fn create(&mut self, name: String, description: String, look: BotLook) {
         if matches!(self.creation, Creation::Pending { .. }) {
             return;
         }
@@ -2741,7 +2727,10 @@ impl Client {
             .map(|bot| bot.profile.clone());
         self.creation = Creation::Pending { name: name.clone() };
         self.call(
-            Purpose::Create { name: name.clone() },
+            Purpose::Create {
+                name: name.clone(),
+                look,
+            },
             Call::ProfilesCreate(ProfilesCreateParams {
                 name,
                 clone_from,
@@ -2750,10 +2739,16 @@ impl Client {
         );
     }
 
-    fn created(&mut self, name: String, reply: Result<Reply, RpcError>) {
+    fn created(&mut self, name: String, look: BotLook, reply: Result<Reply, RpcError>) {
         match reply {
             Ok(Reply::ProfilesCreate(created)) => {
-                self.call(Purpose::Created { name: created.name }, Call::ProfilesList);
+                self.call(
+                    Purpose::Created {
+                        name: created.name,
+                        look,
+                    },
+                    Call::ProfilesList,
+                );
             }
             Ok(_) => {}
             Err(error) => {
@@ -2762,6 +2757,23 @@ impl Client {
                     message: without_cli_hint(&error.message).to_owned(),
                 };
             }
+        }
+    }
+
+    fn finish_create(&mut self, name: String, look: BotLook, reply: Result<Reply, RpcError>) {
+        if let Ok(Reply::ProfilesList(list)) = reply
+            && list.profiles.iter().any(|row| row.name == name)
+        {
+            self.profiles(list);
+            self.select(&name);
+            self.patch_bot_meta(&name, BotMetaPatch::Look(look));
+            self.creation = Creation::Idle;
+        } else {
+            self.creation = Creation::Failed {
+                name,
+                message: "Bot created, but the roster did not load. Reconnect to refresh it."
+                    .into(),
+            };
         }
     }
 

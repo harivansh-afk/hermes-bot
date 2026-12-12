@@ -176,11 +176,38 @@ fn typed<T: serde::de::DeserializeOwned>(outcome: &Result<Json, RpcError>) -> T 
     serde_json::from_value(result).expect("recorded result decodes")
 }
 
+fn star() -> hermes_core::BotLook {
+    hermes_core::BotLook {
+        shape: "star".to_owned(),
+        desktop_shape: "hexagon".to_owned(),
+        color: "blue".to_owned(),
+        extras: vec!["shades".to_owned(), "wings".to_owned()],
+    }
+}
+
 fn create(name: &str, description: &str) -> Input {
     Input::Create {
         name: name.to_owned(),
         description: description.to_owned(),
+        look: star(),
     }
+}
+
+#[test]
+fn missing_created_profile_never_gives_the_selected_bot_its_look() {
+    let rec = Recording::new(ADMIN);
+    let mut client = Client::new(SEED);
+    list_bots(&mut client, &rec);
+    let before = client.bots();
+    let write = one(client.step(create("helper", ""), NOW));
+    let refresh = one(ok(
+        &mut client,
+        &write,
+        Reply::ProfilesCreate(typed(&rec.calls("profiles.create")[0].1)),
+    ));
+    assert!(ok(&mut client, &refresh, rec.profiles()).is_empty());
+    assert_eq!(client.bots(), before);
+    assert!(matches!(client.creation(), Creation::Failed { .. }));
 }
 
 fn list_bots(client: &mut Client, recording: &Recording) -> Vec<Effect> {
@@ -930,10 +957,11 @@ fn a_created_bot_is_cloned_from_the_default_and_selected_once_listed() {
     assert_eq!(
         (
             helper.description.as_str(),
+            helper.look_shape.as_str(),
             helper.is_default,
             helper.pinned
         ),
-        ("Helps with fixtures", false, false)
+        ("Helps with fixtures", "star", false, false)
     );
     assert!(
         bots.iter()
@@ -1930,10 +1958,7 @@ fn look_and_sidebar_state_persist_with_cas_mirror_and_conflict_retry() {
     let look_call = one(client.step(
         Input::SetLook {
             profile: "default".to_owned(),
-            shape: "star".to_owned(),
-            desktop_shape: "hexagon".to_owned(),
-            color: "blue".to_owned(),
-            extras: vec!["shades".to_owned(), "wings".to_owned()],
+            look: star(),
         },
         NOW,
     ));

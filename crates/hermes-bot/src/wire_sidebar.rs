@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use async_channel::Sender;
-use hermes_core::{Client, Creation, Input, Link};
+use hermes_core::{Client, Input, Link};
 use hermes_net::HttpClient;
-use hermes_ui::{BotLook, BotProfileHandler, BotWindow, SelectChatHandler, SidebarActions};
+use hermes_ui::{BotProfileHandler, BotWindow, SelectChatHandler, SidebarActions};
 
 use crate::app::dispatch;
 use crate::wire_details::HttpRequest;
@@ -12,8 +12,6 @@ use crate::wire_details::HttpRequest;
 pub(crate) struct SidebarWiring {
     listed_profile: Option<String>,
     was_online: bool,
-    was_pending_create: bool,
-    pending_look: Option<BotLook>,
 }
 
 impl SidebarWiring {
@@ -30,33 +28,6 @@ impl SidebarWiring {
                 .map(|()| profile.to_owned());
         }
         self.was_online = online;
-
-        match client.creation() {
-            Creation::Pending { .. } => {
-                self.was_pending_create = true;
-            }
-            Creation::Failed { .. } => {
-                self.was_pending_create = false;
-                self.pending_look = None;
-            }
-            Creation::Idle if self.was_pending_create => {
-                self.was_pending_create = false;
-                if let (Some(look), Some(profile)) = (self.pending_look.take(), selected) {
-                    let _ = asks.try_send(Input::SetLook {
-                        profile: profile.to_owned(),
-                        shape: look.shape,
-                        desktop_shape: look.desktop_shape,
-                        color: look.color,
-                        extras: look.extras,
-                    });
-                }
-            }
-            Creation::Idle => {}
-        }
-    }
-
-    pub(crate) fn set_pending_look(&mut self, look: BotLook) {
-        self.pending_look = Some(look);
     }
 }
 
@@ -82,26 +53,19 @@ fn chat_action(
     }))
 }
 
-pub(crate) fn wire(
-    view: &mut BotWindow,
-    ask: &Sender<Input>,
-    looks: &Sender<BotLook>,
-    requests: &Sender<HttpRequest>,
-) {
+pub(crate) fn wire(view: &mut BotWindow, ask: &Sender<Input>, requests: &Sender<HttpRequest>) {
     let create_ask = ask.clone();
-    let create_looks = looks.clone();
     view.set_on_create(Rc::new(move |name, look, window, cx| {
-        if dispatch(
+        dispatch(
             &create_ask,
             Input::Create {
                 name: name.to_owned(),
                 description: String::new(),
+                look,
             },
             window,
             cx,
-        ) {
-            dispatch(&create_looks, look, window, cx);
-        }
+        );
     }));
 
     view.set_sidebar_actions(SidebarActions {
@@ -243,10 +207,7 @@ pub(crate) fn wire(
                     &ask,
                     Input::SetLook {
                         profile: profile.to_owned(),
-                        shape: look.shape,
-                        desktop_shape: look.desktop_shape,
-                        color: look.color,
-                        extras: look.extras,
+                        look,
                     },
                     window,
                     cx,

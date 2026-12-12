@@ -11,7 +11,7 @@ use hermes_cache::{Cache, SavedPrefs};
 use hermes_core::{Activity, Client, Effect, Input, Row, SavedRoster, Tag};
 use hermes_net::{Command, Endpoint};
 use hermes_proto::{CallId, ConnState, Output, Reply, RpcError};
-use hermes_ui::{BotLook, BotWindow, ConnectView, WindowState, tokens};
+use hermes_ui::{BotWindow, ConnectView, WindowState, tokens};
 
 use crate::wire_palette::{self, PaletteWire};
 
@@ -198,7 +198,6 @@ fn show(
         .background_executor()
         .spawn(write(cache.clone(), pending));
     let (sign_out, signed_out) = bounded::<()>(1);
-    let (sidebar_tx, sidebar_rx) = bounded::<BotLook>(COMMAND_CAPACITY);
     let opening = gpui_kit::open_window(window_options(), cx, {
         let ask = ask.clone();
         let pref_saves = saves.clone();
@@ -206,7 +205,6 @@ fn show(
         let draft_saves = saves.clone();
         let http_requests = http.requests.clone();
         let uploads = uploads.clone();
-        let sidebar_tx = sidebar_tx.clone();
         move |window, cx| {
             cx.new(|cx| {
                 let send = ask.clone();
@@ -244,7 +242,7 @@ fn show(
                     },
                     cx,
                 );
-                wire_sidebar::wire(&mut view, &ask, &sidebar_tx, &http_requests);
+                wire_sidebar::wire(&mut view, &ask, &http_requests);
                 chat_copy::wire(&mut view, ask.clone());
                 view
             })
@@ -282,15 +280,7 @@ fn show(
             routine_requests: http.requests,
             sidebar: SidebarWiring::default(),
         });
-        run(
-            &shell,
-            outputs,
-            asked,
-            signed_out,
-            http.events,
-            sidebar_rx,
-            cx,
-        );
+        run(&shell, outputs, asked, signed_out, http.events, cx);
         Ok(handle)
     })
 }
@@ -385,7 +375,6 @@ fn run(
     asked: Receiver<Input>,
     signed_out: Receiver<()>,
     http_events: Receiver<HttpEvent>,
-    sidebar_events: Receiver<BotLook>,
     cx: &mut AsyncApp,
 ) {
     let weak = shell.downgrade();
@@ -429,15 +418,6 @@ fn run(
         async move |cx| {
             while let Ok(event) = http_events.recv().await {
                 shell.update(cx, |shell, cx| shell.http_event(event, cx));
-            }
-        }
-    })
-    .detach();
-    cx.spawn({
-        let shell = shell.downgrade();
-        async move |cx| {
-            while let Ok(look) = sidebar_events.recv().await {
-                let _ = shell.update(cx, |shell, _| shell.sidebar.set_pending_look(look));
             }
         }
     })

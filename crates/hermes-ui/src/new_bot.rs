@@ -192,7 +192,7 @@ impl NewBot {
             return;
         }
         if let Some(handler) = self.on_create.clone() {
-            handler(&name, self.look.into(), window, cx);
+            handler(&name, crate::sidebar::saved_look(self.look), window, cx);
         }
     }
 }

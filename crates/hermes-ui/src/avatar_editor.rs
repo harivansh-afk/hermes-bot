@@ -669,7 +669,7 @@ impl AvatarEditor {
         let on_save = self.on_save.clone();
         let on_close = self.on_close.clone();
         let profile = self.profile.clone();
-        let look = self.selected.into();
+        let look = crate::sidebar::saved_look(self.selected);
         on_save(&profile, look, window, cx);
         on_close(window, cx);
     }
