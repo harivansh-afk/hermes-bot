@@ -59,13 +59,27 @@ fn what_is_stored_is_what_is_read_and_nothing_leaves_the_directory() {
 }
 
 #[test]
-fn another_schema_version_empties_the_directory() {
+fn schema_reset_migrates_drafts_and_only_sign_out_removes_them() {
     let dir = scratch("schema");
     let cache = Cache::open(&dir).expect("cache opens");
     cache.store_roster(&roster()).expect("roster stores");
+    let drafts = [("bot/chat".to_owned(), "still writing".to_owned())].into();
+    cache.store_drafts(&drafts).unwrap();
     fs::write(dir.join("schema_version"), "0").expect("version rewrites");
-    let cache = Cache::open(&dir).expect("cache reopens");
+    let support = scratch("durable");
+    let cache = Cache::open_with_support(&dir, &support).unwrap();
     assert_eq!(cache.roster(), None);
+    assert_eq!(cache.drafts(), drafts);
+    fs::remove_dir_all(&dir).unwrap();
+    let cache = Cache::open_with_support(&dir, &support).unwrap();
+    assert_eq!(cache.drafts(), drafts);
+    cache.clear().unwrap();
+    assert!(
+        Cache::open_with_support(&dir, &support)
+            .unwrap()
+            .drafts()
+            .is_empty()
+    );
 }
 
 #[test]

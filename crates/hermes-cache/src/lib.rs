@@ -83,21 +83,44 @@ pub enum CacheError {
 #[derive(Debug, Clone)]
 pub struct Cache {
     dir: PathBuf,
+    prefs: PathBuf,
 }
 
 impl Cache {
     pub fn open(dir: &Path) -> Result<Self, CacheError> {
+        Self::open_with_support(dir, dir)
+    }
+
+    pub fn open_with_support(dir: &Path, support: &Path) -> Result<Self, CacheError> {
+        fs::create_dir_all(support)?;
+        let prefs = support.join(PREFS_FILE);
+        let legacy = dir.join(PREFS_FILE);
+        if legacy != prefs && legacy.try_exists()? {
+            if !prefs.try_exists()? {
+                fs::rename(&legacy, &prefs)?;
+            } else {
+                fs::remove_file(legacy)?;
+            }
+        }
         let version = dir.join(VERSION_FILE);
         let current = fs::read_to_string(&version).ok();
+        let bots = dir.join(BOTS_DIR);
         if current.as_deref() != Some(SCHEMA_VERSION) {
-            if dir.exists() {
-                fs::remove_dir_all(dir)?;
+            if bots.try_exists()? {
+                fs::remove_dir_all(&bots)?;
             }
-            fs::create_dir_all(dir.join(BOTS_DIR))?;
+            let roster = dir.join(ROSTER_FILE);
+            if roster.try_exists()? {
+                fs::remove_file(roster)?;
+            }
+            fs::create_dir_all(&bots)?;
             fs::write(&version, SCHEMA_VERSION)?;
+        } else {
+            fs::create_dir_all(bots)?;
         }
         Ok(Self {
             dir: dir.to_owned(),
+            prefs,
         })
     }
 
@@ -112,7 +135,7 @@ impl Cache {
     }
 
     pub fn prefs(&self) -> Option<SavedPrefs> {
-        let bytes = fs::read(self.dir.join(PREFS_FILE)).ok()?;
+        let bytes = fs::read(&self.prefs).ok()?;
         let value: Value = serde_json::from_slice(&bytes).ok()?;
         let defaults = SavedPrefs::default();
         Some(SavedPrefs {
@@ -181,11 +204,11 @@ impl Cache {
         {
             obj.insert("drafts".to_owned(), serde_json::to_value(existing_drafts)?);
         }
-        self.replace(&self.dir.join(PREFS_FILE), &serde_json::to_vec(&payload)?)
+        self.replace(&self.prefs, &serde_json::to_vec(&payload)?)
     }
 
     pub fn drafts(&self) -> BTreeMap<String, String> {
-        let Some(bytes) = fs::read(self.dir.join(PREFS_FILE)).ok() else {
+        let Some(bytes) = fs::read(&self.prefs).ok() else {
             return BTreeMap::new();
         };
         let Some(value) = serde_json::from_slice::<Value>(&bytes).ok() else {
@@ -206,7 +229,7 @@ impl Cache {
     }
 
     pub fn store_drafts(&self, drafts: &BTreeMap<String, String>) -> Result<(), CacheError> {
-        let mut payload = fs::read(self.dir.join(PREFS_FILE))
+        let mut payload = fs::read(&self.prefs)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .filter(Value::is_object)
@@ -216,10 +239,13 @@ impl Cache {
                 drafts.iter().filter(|(_, v)| !v.is_empty()).collect();
             obj.insert("drafts".to_owned(), serde_json::to_value(filtered)?);
         }
-        self.replace(&self.dir.join(PREFS_FILE), &serde_json::to_vec(&payload)?)
+        self.replace(&self.prefs, &serde_json::to_vec(&payload)?)
     }
 
     pub fn clear(self) -> Result<(), CacheError> {
+        if self.prefs.try_exists()? {
+            fs::remove_file(self.prefs)?;
+        }
         fs::remove_dir_all(self.dir)?;
         Ok(())
     }
