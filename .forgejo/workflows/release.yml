@@ -12,21 +12,28 @@ jobs:
     runs-on: spark
     timeout-minutes: 60
     steps:
-      - name: Build, sign and notarize on mac-server
-        run: |
-          ssh -T -i /run/credentials/forgejo-runner-spark.service/ci-deploy-key \
-            rathi@mac-server hermes-dmg "$GITHUB_SHA" > Hermes.dmg
-          test -s Hermes.dmg
-          sha256sum Hermes.dmg
+      - uses: actions/checkout@v4
+      - name: Create or verify the signed Forgejo release
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash ci/release.sh
       - uses: actions/upload-artifact@c6a366c94c3e0affe28c06c8df20a878f24da3cf
         with:
           name: Hermes
           path: Hermes.dmg
           if-no-files-found: error
-      - name: Publish at harivan.sh/hermes
+      - name: Publish at hermes.hari.ink
         run: |
-          stage=$(mktemp /srv/hermes-download/.Hermes.XXXXXXXX)
+          root=/srv/hermes-download
+          mkdir -p "$root/releases"
+          stage=$(mktemp "$root/.Hermes.XXXXXXXX")
           trap 'rm -f "$stage"' EXIT
           install -m 644 Hermes.dmg "$stage"
-          mv -f "$stage" /srv/hermes-download/Hermes.dmg
-          echo '[Download Hermes.dmg](https://harivan.sh/hermes)' >> "$GITHUB_STEP_SUMMARY"
+          release="$root/releases/$version.dmg"
+          if test -e "$release"; then
+            cmp "$stage" "$release"
+          else
+            ln "$stage" "$release"
+          fi
+          mv -f "$stage" "$root/Hermes.dmg"
+          echo "[Download Hermes $version](https://hermes.hari.ink/)" >> "$GITHUB_STEP_SUMMARY"
