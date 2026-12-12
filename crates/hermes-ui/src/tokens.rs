@@ -517,6 +517,7 @@ pub const BANNER_DOT_SIZE: f32 = 6.0;
 
 pub const CHAT_COLUMN_MAX_WIDTH: f32 = 768.0;
 pub const CHAT_COLUMN_MARGIN: f32 = 16.0;
+pub const TRANSCRIPT_PAD_TOP: f32 = 64.0;
 pub const TRANSCRIPT_END_GAP: f32 = 16.0;
 pub const TRANSCRIPT_SAME_SENDER_GAP: f32 = 4.0;
 pub const TRANSCRIPT_OVERDRAW: f32 = 200.0;

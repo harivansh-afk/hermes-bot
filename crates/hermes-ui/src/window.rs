@@ -2304,7 +2304,6 @@ impl BotWindow {
             .h_full()
             .flex()
             .flex_col()
-            .child(header)
             .when_some(
                 link_banner(self.link, palette, self.on_reconnect.clone()),
                 |d, banner| d.child(banner),
@@ -2342,7 +2341,8 @@ impl BotWindow {
                         .when_some(self.queue_bar(palette, cx), |d, bar| d.child(bar))
                         .child(self.composer.clone()),
                 )
-            });
+            })
+            .child(header);
 
         div()
             .id("chat-pane")
@@ -3667,6 +3667,7 @@ fn link_banner(
             .test_support()
             .role(Role::Status)
             .aria_label(label.clone())
+            .mt(px(tokens::TRANSCRIPT_PAD_TOP))
             .h(px(tokens::BANNER_HEIGHT))
             .w_full()
             .px(px(tokens::BANNER_PAD_X))

@@ -271,6 +271,7 @@ impl BotWindow {
                 .flex()
                 .items_center()
                 .flex_shrink_0()
+                .mt(px(tokens::TRANSCRIPT_PAD_TOP))
                 .mx(px(12.0))
                 .gap(px(6.0))
                 .p(px(6.0))
