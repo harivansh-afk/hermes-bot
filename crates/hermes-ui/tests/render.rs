@@ -3789,6 +3789,26 @@ fn assert_new_bot_dialog(
         looks.insert(picked_look(window));
     });
     assert_new_bot_geometry(cx, handle);
+    resize_window(cx, handle, 620.0, 560.0);
+    set_zoom(cx, handle, view, 1.5);
+    drive(cx, handle, |window, _| {
+        let card = window.find("new-bot-card").bounds();
+        assert!(
+            card.top() >= px(0.) && card.bottom() <= px(560.),
+            "{card:?}"
+        );
+        assert!(
+            card.left() >= px(0.) && card.right() <= px(620.),
+            "{card:?}"
+        );
+        assert!(window.find("new-bot-create").bounds().bottom() < card.bottom());
+        assert!(
+            window.find("new-bot-name").bounds().bottom()
+                < window.find("new-bot-footer").bounds().top()
+        );
+    });
+    set_zoom(cx, handle, view, 1.0);
+    resize_window(cx, handle, tokens::WINDOW_WIDTH, tokens::WINDOW_HEIGHT);
     drive(cx, handle, |window, cx| {
         window.click("new-bot-color-violet", cx)
     });
