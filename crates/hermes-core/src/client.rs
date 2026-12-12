@@ -267,6 +267,7 @@ struct MutationSpec {
 enum Purpose {
     LockAnswer(String, hermes_proto::ClarifyLock),
     Inspection(InspectTarget, inspector::Part),
+    Profile(String),
     Profiles,
     History {
         profile: String,
@@ -439,6 +440,7 @@ pub struct Client {
     plugins: Option<Vec<Plugin>>,
     models: ModelCatalog,
     model_confirm: Option<ModelConfirm>,
+    model_error: Option<String>,
     model_aliases: BTreeMap<String, (String, String)>,
     commands: Vec<SlashCommand>,
     completion: Option<String>,
@@ -477,6 +479,7 @@ impl Client {
             plugins: None,
             models: ModelCatalog::default(),
             model_confirm: None,
+            model_error: None,
             model_aliases: BTreeMap::new(),
             commands: Vec::new(),
             completion: None,
@@ -595,6 +598,10 @@ impl Client {
 
     pub fn model_confirm(&self) -> Option<&ModelConfirm> {
         self.model_confirm.as_ref()
+    }
+
+    pub fn take_model_error(&mut self) -> Option<String> {
+        self.model_error.take()
     }
 
     pub fn creation(&self) -> &Creation {
@@ -1038,6 +1045,14 @@ impl Client {
             self.chat_copy = Some(Err(CREATE_DROPPED));
         }
         self.composer_disconnected();
+        if self
+            .calls
+            .values()
+            .any(|p| matches!(p, Purpose::PickModel { .. }))
+        {
+            self.model_error =
+                Some("Disconnected before Hermes confirmed the model change.".into());
+        }
         self.calls.clear();
         self.server_replies.clear();
         self.early_requests.clear();
@@ -1206,13 +1221,14 @@ impl Client {
     fn reply_admin(&mut self, pair: (Purpose, Result<Reply, RpcError>)) {
         match pair {
             (Purpose::LockAnswer(sid, lock), reply) => self.lock_result(&sid, lock, reply),
+            (Purpose::Profile(name), reply) => self.profile_reply(&name, reply),
             (
                 Purpose::PickModel {
                     profile,
                     model,
                     provider,
                 },
-                Ok(Reply::ProfilesConfigure(reply)),
+                reply,
             ) => self.model_picked(
                 ModelConfirm {
                     profile,
@@ -2390,8 +2406,12 @@ impl Client {
     fn pick_model(&mut self, profile: String, model: String, provider: String, confirmed: bool) {
         self.model_confirm = None;
         if self.link != Link::Online {
+            self.model_error = Some(CREATE_OFFLINE.into());
             return;
         }
+        self.calls.retain(
+            |_, p| !matches!(p, Purpose::PickModel { profile: owner, .. } if owner == &profile),
+        );
         let params = ProfilesConfigureParams {
             name: profile.clone(),
             ui_meta: None,
@@ -2411,14 +2431,26 @@ impl Client {
         );
     }
 
-    fn model_picked(&mut self, confirm: ModelConfirm, reply: ProfilesConfigureReply) {
-        if reply.confirm_required {
-            self.model_confirm = Some(ModelConfirm {
-                message: reply.confirm_message.unwrap_or_default(),
-                ..confirm
-            });
-        } else if reply.applied.model == Some(true) {
-            self.refresh_profiles();
+    fn model_picked(&mut self, confirm: ModelConfirm, reply: Result<Reply, RpcError>) {
+        match reply {
+            Ok(Reply::ProfilesConfigure(r)) if r.confirm_required => {
+                self.model_confirm = Some(ModelConfirm {
+                    message: r.confirm_message.unwrap_or_default(),
+                    ..confirm
+                });
+            }
+            Ok(Reply::ProfilesConfigure(r)) if r.applied.model == Some(true) => {
+                if let Some(bot) = self.bot_mut(&confirm.profile) {
+                    bot.model = confirm.model;
+                    self.describe_profile(&confirm.profile);
+                }
+            }
+            _ => {
+                self.model_error = Some(format!(
+                    "Hermes could not change the default model for {}.",
+                    confirm.profile
+                ))
+            }
         }
     }
 
@@ -2736,6 +2768,13 @@ impl Client {
     fn inspect(&mut self, profile: String) {
         if self.link != Link::Online || !self.bots.iter().any(|bot| bot.profile == profile) {
             return;
+        }
+        if !self
+            .calls
+            .values()
+            .any(|p| matches!(p, Purpose::Profile(name) if name == &profile))
+        {
+            self.describe_profile(&profile);
         }
         self.refresh_routines(&profile);
         self.list_inbox(profile.clone());
@@ -3276,7 +3315,9 @@ impl Bot {
         bot.name = name;
         bot.raw_display_name = raw_display_name;
         bot.description = row.description;
-        bot.model = row.model.unwrap_or_default();
+        if let Some(model) = row.model.filter(|m| !m.is_empty()) {
+            bot.model = model;
+        }
         bot.is_default = row.is_default;
         bot.routine_owner = row.path;
         bot.meta = meta;

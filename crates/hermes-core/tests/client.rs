@@ -1068,12 +1068,11 @@ fn inspecting_lists_the_routines_of_the_selected_bot_only() {
     assert_eq!(client.routines().map(<[_]>::len), Some(2));
 
     let requests = client.step(Input::Inspect("helper".into()), NOW);
-    assert_eq!(requests.len(), 3);
-    assert!(
-        requests
-            .iter()
-            .all(|effect| effect.call.params()["profile"] == "helper")
-    );
+    assert_eq!(requests.len(), 4);
+    assert!(requests.iter().all(|effect| match &effect.call {
+        Call::ProfilesDescribe { name } => name == "helper",
+        call => call.params()["profile"] == "helper",
+    }));
     assert_eq!(client.selected(), Some("default"));
     client.step(Input::Select("helper".to_owned()), NOW);
     assert_eq!(client.routines(), None);
@@ -1823,7 +1822,12 @@ fn a_picked_model_is_the_bot_default_read_back_from_hermes_after_any_confirm() {
     list_bots(&mut client, &rec);
     assert_eq!(default_model(&client), "fake-model");
     let configures = rec.calls("profiles.configure");
-    let lists = rec.calls("profiles.list");
+    let describe = |model: &str| {
+        let mut details = Recording::new(include_str!("../../../fixtures/inspector.jsonl"))
+            .result("profiles.describe");
+        details["model"]["default"] = json!(model);
+        Reply::ProfilesDescribe(serde_json::from_value(details).unwrap())
+    };
     let pick = |model: &str, provider: &str, confirmed: bool| Input::PickModel {
         profile: "default".to_owned(),
         model: model.to_owned(),
@@ -1838,13 +1842,13 @@ fn a_picked_model_is_the_bot_default_read_back_from_hermes_after_any_confirm() {
         &write,
         Reply::ProfilesConfigure(typed(&configures[0].1)),
     ));
-    assert_eq!(refresh.call, Call::ProfilesList);
-    assert_eq!(default_model(&client), "fake-model");
-    ok(
-        &mut client,
-        &refresh,
-        Reply::ProfilesList(typed(&lists[1].1)),
+    assert_eq!(
+        refresh.call,
+        Call::ProfilesDescribe {
+            name: "default".into()
+        }
     );
+    ok(&mut client, &refresh, describe("alpha-2"));
     assert_eq!(default_model(&client), "alpha-2");
 
     let guarded = one(client.step(pick("openai/gpt-5.5-pro", "openrouter", false), NOW));
@@ -1871,11 +1875,19 @@ fn a_picked_model_is_the_bot_default_read_back_from_hermes_after_any_confirm() {
         &confirmed,
         Reply::ProfilesConfigure(typed(&configures[2].1)),
     ));
+    ok(&mut client, &refresh, describe("alpha-1"));
+    let mut roster = rec.result("profiles.list");
+    roster["profiles"][0]["model"] = json!("");
+    let listing = one(client.step(Input::Conn(ConnState::Ready), NOW));
     ok(
         &mut client,
-        &refresh,
-        Reply::ProfilesList(typed(&lists[2].1)),
+        &listing,
+        Reply::ProfilesList(serde_json::from_value(roster).unwrap()),
     );
+    assert_eq!(default_model(&client), "alpha-1");
+    let failed = one(client.step(pick("alpha-2", "custom:agents-alpha", false), NOW));
+    closed(&mut client, &failed);
+    assert!(client.take_model_error().is_some());
     assert_eq!(default_model(&client), "alpha-1");
 }
 

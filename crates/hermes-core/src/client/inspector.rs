@@ -30,7 +30,6 @@ impl InspectTarget {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Part {
-    Profile,
     Info,
     Stats,
     Context,
@@ -73,12 +72,7 @@ impl Client {
         let mut state = Inspection::new(owner.clone());
         state.agent_status = "Loading subagents…".into();
         self.inspection = Some(Arc::new(state));
-        self.call(
-            Purpose::Inspection(owner.clone(), Part::Profile),
-            Call::ProfilesDescribe {
-                name: owner.profile.clone(),
-            },
-        );
+        self.describe_profile(&owner.profile);
         let Some(session) = owner.session() else {
             return;
         };
@@ -89,6 +83,31 @@ impl Client {
             (Part::Agents, Call::SubagentList(session)),
         ] {
             self.call(Purpose::Inspection(owner.clone(), part), call);
+        }
+    }
+
+    pub(super) fn describe_profile(&mut self, name: &str) {
+        self.calls
+            .retain(|_, p| !matches!(p, Purpose::Profile(owner) if owner == name));
+        self.call(
+            Purpose::Profile(name.into()),
+            Call::ProfilesDescribe { name: name.into() },
+        );
+    }
+
+    pub(super) fn profile_reply(&mut self, name: &str, reply: Result<Reply, RpcError>) {
+        let details = match reply {
+            Ok(Reply::ProfilesDescribe(p)) if p.name == name => {
+                if let Some(bot) = self.bot_mut(name) {
+                    bot.model.clone_from(&p.model.default);
+                }
+                Some(p)
+            }
+            _ => None,
+        };
+        if let Some(state) = self.inspection.as_mut().filter(|s| s.owner.profile == name) {
+            Arc::make_mut(state).profile =
+                details.map_or_else(|| "Profile unavailable.".into(), profile);
         }
     }
 
@@ -183,9 +202,6 @@ impl Inspection {
                 self.loading_stats = false;
                 self.stats = Some(stats);
             }
-            (Part::Profile, Some(Reply::ProfilesDescribe(p))) if p.name == self.owner.profile => {
-                self.profile = profile(p)
-            }
             (Part::Context, Some(Reply::ContextBreakdown(c))) => self.context = context(c),
             (Part::Agents, Some(Reply::SubagentList(list))) => {
                 self.agents = list.subagents.into_iter().map(agent).collect();
@@ -198,7 +214,6 @@ impl Inspection {
 
     fn failed(&mut self, part: Part) {
         match part {
-            Part::Profile => self.profile = "Profile unavailable.".into(),
             Part::Context => self.context = "Context unavailable.".into(),
             Part::Agents => self.agent_status = "Subagent list unavailable.".into(),
             Part::Stats => self.loading_stats = false,

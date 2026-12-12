@@ -595,6 +595,9 @@ impl Shell {
         self.sidebar.on_present(&self.client, &self.asks);
         let view = self.view.clone();
         let _ = cx.update_window(self.window, |_, window, cx| {
+            if let Some(message) = self.client.take_model_error() {
+                drop(window.prompt(PromptLevel::Warning, &message, None, &["OK"], cx));
+            }
             if let Some(result) = self.client.take_chat_copy() {
                 chat_copy::present(result, window, cx);
             }
