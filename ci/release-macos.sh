@@ -33,4 +33,4 @@ xcrun notarytool submit "$image" --keychain-profile hermes --wait
 xcrun stapler staple "$image"
 xcrun stapler validate "$image"
 spctl --assess --type open --context context:primary-signature "$image"
-mv "$image" "$1"
+mv "$image" Hermes.dmg

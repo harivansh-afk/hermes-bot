@@ -7,33 +7,85 @@ concurrency:
   group: hermes-dmg
 
 jobs:
-  release:
+  build:
     if: github.ref == 'refs/heads/main'
-    runs-on: spark
+    runs-on: macos-signing
     timeout-minutes: 60
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      existing: ${{ steps.release.outputs.existing }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Create or verify the signed Forgejo release
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check for a published release
+        id: release
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash ci/release.sh
+        run: |
+          version=$(nix eval --raw .#hermes-bot.version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          auth="Authorization: token $TOKEN"
+          api="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases"
+          status=$(curl -sS -H "$auth" -o /dev/null -w '%{http_code}' "$api/tags/v$version")
+          if [[ $status == 200 ]]; then
+            for file in Hermes.dmg Hermes.dmg.sha256; do
+              curl -fsSL -H "$auth" -o "$file" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$version/$file"
+            done
+            shasum -a 256 -c Hermes.dmg.sha256
+            xcrun stapler validate Hermes.dmg
+            echo "existing=true" >> "$GITHUB_OUTPUT"
+          else
+            [[ $status == 404 ]]
+          fi
+      - name: Build, sign and notarize
+        if: steps.release.outputs.existing != 'true'
+        run: |
+          bash ci/release-macos.sh
+          shasum -a 256 Hermes.dmg > Hermes.dmg.sha256
       - uses: actions/upload-artifact@c6a366c94c3e0affe28c06c8df20a878f24da3cf
         with:
           name: Hermes
-          path: Hermes.dmg
+          path: |
+            Hermes.dmg
+            Hermes.dmg.sha256
           if-no-files-found: error
-      - name: Publish at hermes.hari.ink
+
+  publish:
+    needs: build
+    runs-on: spark
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a
+        with:
+          name: Hermes
+      - run: sha256sum -c Hermes.dmg.sha256
+      - name: Publish the Forgejo release
+        if: needs.build.outputs.existing != 'true'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          root=/srv/hermes-download
+          api="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases"
+          auth="Authorization: token $TOKEN"
+          draft=$(jq -n '{tag_name:("v"+env.VERSION), target_commitish:env.GITHUB_SHA, name:("Hermes "+env.VERSION), draft:true}')
+          id=$(curl -fsS -H "$auth" --json "$draft" "$api" | jq -er .id)
+          for file in Hermes.dmg Hermes.dmg.sha256; do
+            curl -fsS -H "$auth" -F "attachment=@$file" "$api/$id/assets?name=$file" >/dev/null
+          done
+          curl -fsS -H "$auth" -X PATCH --json '{"draft":false}' "$api/$id" | jq -er .html_url
+      - name: Publish at hari.ink/hermes
+        run: |
+          root=/srv/public/hermes
           mkdir -p "$root/releases"
           stage=$(mktemp "$root/.Hermes.XXXXXXXX")
           trap 'rm -f "$stage"' EXIT
           install -m 644 Hermes.dmg "$stage"
-          release="$root/releases/$version.dmg"
+          release="$root/releases/$VERSION.dmg"
           if test -e "$release"; then
             cmp "$stage" "$release"
           else
             ln "$stage" "$release"
           fi
           mv -f "$stage" "$root/Hermes.dmg"
-          echo "[Download Hermes $version](https://hermes.hari.ink/)" >> "$GITHUB_STEP_SUMMARY"
+          echo "[Download Hermes $VERSION](https://hari.ink/hermes)" >> "$GITHUB_STEP_SUMMARY"
