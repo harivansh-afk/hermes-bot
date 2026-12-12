@@ -51,6 +51,19 @@ fn session_search_fixture_decodes() {
 }
 
 #[test]
+fn routine_trigger_and_cancel_identify_the_same_sibling_job() {
+    let trigger: hermes_proto::RoutineTrigger =
+        decode_http_json(include_bytes!("../../../fixtures/http/cron_trigger.json")).unwrap();
+    let cancel: hermes_proto::RoutineCancellation =
+        decode_http_json(include_bytes!("../../../fixtures/http/cron_cancel.json")).unwrap();
+    assert_eq!(trigger.profile, "helper");
+    assert_eq!(trigger.profile, cancel.profile);
+    assert_eq!(trigger.id, cancel.job_id);
+    assert!(!trigger.fire_claim.unwrap().by.is_empty());
+    assert!(!cancel.cancelled);
+}
+
+#[test]
 fn routine_runs_fixture_decodes() {
     let reply: RoutineRunsReply = decode_http_json(CRON_RUNS).expect("cron runs fixture decodes");
     assert_eq!(reply.limit, 10);

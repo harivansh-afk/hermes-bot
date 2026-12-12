@@ -100,6 +100,11 @@ class AnswerServerRequest:
 
 
 @dataclass(frozen=True)
+class ExportChat:
+    pass
+
+
+@dataclass(frozen=True)
 class MutateSession:
     operation: str
     payload: dict
@@ -407,6 +412,18 @@ SCENARIOS = {
             ),
         ],
         steps=DEFAULT_STEPS,
+    ),
+    "chat_copy": Scenario(
+        provider=[Text("Hello from the original.")],
+        create_bot_chat=False,
+        steps=[
+            CreateSideChat(),
+            Submit("hello original", "sub-1"),
+            WaitTurnEnd(),
+            ResumeCurrent(),
+            ExportChat(),
+            MutateSession("branch", {}, "req-branch-1", include_generation=True),
+        ],
     ),
     "chats": Scenario(
         provider=[
@@ -1048,6 +1065,11 @@ async def run_step(step, recorder, port, restart_fn=None):
         else:
             result = step.result or {}
         await recorder.reply_server_request(req["id"], result)
+    elif isinstance(step, ExportChat):
+        await recorder.call(
+            "session.export",
+            {"profile": PROFILE, "session_id": recorder.session_id, "format": "md", "redact": True},
+        )
     elif isinstance(step, MutateSession):
         params = {
             "profile": PROFILE,

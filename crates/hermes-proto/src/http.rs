@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -125,12 +126,37 @@ pub struct RoutineRunsReply {
     pub limit: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RoutineClaim {
+    pub by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RoutineTrigger {
+    pub id: String,
+    pub profile: String,
+    pub fire_claim: Option<RoutineClaim>,
+    pub last_status: Option<String>,
+    pub last_error: Option<String>,
+    pub last_run_at: Option<String>,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RoutineCancellation {
+    pub job_id: String,
+    pub profile: String,
+    pub cancelled: bool,
+}
+
 #[derive(Debug, Error)]
 enum MediaDecodeError {
     #[error("media payload is not a base64 data URL")]
     InvalidDataUrl,
     #[error("media payload contains invalid base64")]
     InvalidBase64,
+    #[error("media payload is too large")]
+    TooLarge,
 }
 
 #[derive(Deserialize)]
@@ -156,10 +182,29 @@ impl TryFrom<RawMediaReply> for MediaBytes {
         let (mime, encoded) = rest
             .split_once(BASE64_MARKER)
             .ok_or(MediaDecodeError::InvalidDataUrl)?;
-        if mime.is_empty() {
+        if !matches!(
+            mime,
+            "image/png"
+                | "image/jpeg"
+                | "image/gif"
+                | "image/webp"
+                | "image/svg+xml"
+                | "image/bmp"
+                | "image/x-icon"
+        ) || encoded.is_empty()
+        {
             return Err(MediaDecodeError::InvalidDataUrl);
         }
-        let bytes = decode_base64(encoded.as_bytes()).ok_or(MediaDecodeError::InvalidBase64)?;
+        let capacity = base64::decoded_len_estimate(encoded.len());
+        if capacity > MEDIA_MAX_BYTES.next_multiple_of(3) {
+            return Err(MediaDecodeError::TooLarge);
+        }
+        let bytes = BASE64_STANDARD
+            .decode(encoded)
+            .map_err(|_| MediaDecodeError::InvalidBase64)?;
+        if bytes.len() > MEDIA_MAX_BYTES {
+            return Err(MediaDecodeError::TooLarge);
+        }
         Ok(Self {
             mime: mime.to_owned(),
             bytes,
@@ -203,55 +248,36 @@ pub fn decode_http_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, DecodeErr
     Ok(serde_json::from_slice(body)?)
 }
 
-fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
-    let (chunks, rem) = input.as_chunks::<4>();
-    if !rem.is_empty() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(chunks.len() * 3);
-    let total = chunks.len();
-    for (idx, chunk) in chunks.iter().enumerate() {
-        let is_last = idx + 1 == total;
-        decode_base64_quad(chunk, is_last, &mut out)?;
-    }
-    Some(out)
-}
-
-fn decode_base64_quad(chunk: &[u8; 4], is_last: bool, out: &mut Vec<u8>) -> Option<()> {
-    let a = b64_val(chunk[0])?;
-    let b = b64_val(chunk[1])?;
-    out.push((a << 2) | (b >> 4));
-    match (chunk[2], chunk[3]) {
-        (b'=', b'=') if is_last => Some(()),
-        (c_byte, b'=') if is_last => {
-            let c = b64_val(c_byte)?;
-            out.push((b << 4) | (c >> 2));
-            Some(())
-        }
-        (c_byte, d_byte) => {
-            let c = b64_val(c_byte)?;
-            let d = b64_val(d_byte)?;
-            out.push((b << 4) | (c >> 2));
-            out.push((c << 6) | d);
-            Some(())
-        }
-    }
-}
-
-fn b64_val(byte: u8) -> Option<u8> {
-    match byte {
-        b'A'..=b'Z' => Some(byte - b'A'),
-        b'a'..=b'z' => Some(byte - b'a' + 26),
-        b'0'..=b'9' => Some(byte - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_rejects_oversized_input_before_decoding() {
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            "!".repeat(MEDIA_MAX_BYTES.div_ceil(3) * 4 + 1)
+        );
+        assert!(matches!(
+            MediaBytes::try_from(RawMediaReply { data_url }),
+            Err(MediaDecodeError::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn fuzz_invalid_media_bytes_and_padding() {
+        for pos in 0..8 {
+            for byte in 0..=u8::MAX {
+                if byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/') {
+                    continue;
+                }
+                let mut value = *b"YWJjYWJj";
+                value[pos] = byte;
+                let data_url = format!("data:image/png;base64,{}", String::from_utf8_lossy(&value));
+                assert!(MediaBytes::try_from(RawMediaReply { data_url }).is_err());
+            }
+        }
+    }
 
     #[test]
     fn provenance_accepts_all_four_variants_and_rejects_unknown() {
@@ -283,6 +309,9 @@ mod tests {
         for bad in [
             br#"{"data_url":"https://example.com/a.png"}"#.as_slice(),
             br#"{"data_url":"data:;base64,YWJj"}"#.as_slice(),
+            br#"{"data_url":"data:text/html;base64,YWJj"}"#.as_slice(),
+            br#"{"data_url":"data:image/png;base64,"}"#.as_slice(),
+            br#"{"data_url":"data:image/png;base64,YR=="}"#.as_slice(),
             br#"{"data_url":"data:image/png;base64,YWJ"}"#.as_slice(),
             br#"{"data_url":"data:image/png;base64,YQ==YWJj"}"#.as_slice(),
             br#"{"data_url":"data:image/png;base64,YW!j"}"#.as_slice(),

@@ -22,6 +22,8 @@ pub enum Call {
     CronList(CronListParams),
     CronManage(CronManageParams),
     CronSubmit(CronSubmitParams),
+    CronStatus(CronSubmitReply),
+    CronCancel(CronSubmitReply),
     PluginsList,
     SessionList(SessionListParams),
     SessionCreate(SessionCreateParams),
@@ -30,10 +32,26 @@ pub enum Call {
     SessionEventsSince(SessionEventsSinceParams),
     SessionInterrupt(SessionInterruptParams),
     SessionTranscript(SessionTranscriptParams),
+    SessionExport {
+        profile: String,
+        session_id: String,
+    },
     SessionMutate(SessionMutateParams),
     ModelOptions(ModelOptionsParams),
     PromptSubmit(PromptSubmitParams),
     SubmitPrompt(SubmitPromptParams),
+    PromptReceipt(PromptTarget),
+    PromptCancel(PromptTarget),
+    PromptSteerQueued(PromptTarget),
+    PromptReplaceQueued {
+        target: PromptTarget,
+        submission_id: String,
+        text: String,
+    },
+    PromptResumeQueue {
+        profile: String,
+        session_id: String,
+    },
     ApprovalRespond(ApprovalRespondParams),
     ClarifyRespond(ClarifyRespondParams),
     MessageReact(MessageReactParams),
@@ -55,6 +73,8 @@ pub(crate) enum CallKind {
     CronList,
     CronManage,
     CronSubmit,
+    CronStatus,
+    CronCancel,
     PluginsList,
     SessionList,
     SessionCreate,
@@ -62,9 +82,11 @@ pub(crate) enum CallKind {
     SessionEventsSince,
     SessionInterrupt,
     SessionTranscript,
+    SessionExport,
     SessionMutate,
     ModelOptions,
     PromptSubmit,
+    PromptResumeQueue,
     ApprovalRespond,
     ClarifyRespond,
     MessageReact,
@@ -86,6 +108,8 @@ impl Call {
             Self::ProfilesConfigure(_) => "profiles.configure",
             Self::CronList(_) | Self::CronManage(_) => "cron.manage",
             Self::CronSubmit(_) => "cron.submit",
+            Self::CronStatus(_) => "cron.status",
+            Self::CronCancel(_) => "cron.cancel",
             Self::PluginsList => "plugins.list",
             Self::SessionList(_) => "session.list",
             Self::SessionCreate(_) | Self::SessionCreateChat(_) => "session.create",
@@ -93,9 +117,15 @@ impl Call {
             Self::SessionEventsSince(_) => "session.events.since",
             Self::SessionInterrupt(_) => "session.interrupt",
             Self::SessionTranscript(_) => "session.transcript",
+            Self::SessionExport { .. } => "session.export",
             Self::SessionMutate(_) => "session.mutate",
             Self::ModelOptions(_) => "model.options",
             Self::PromptSubmit(_) | Self::SubmitPrompt(_) => "prompt.submit",
+            Self::PromptReceipt(_) => "prompt.receipt",
+            Self::PromptCancel(_) => "prompt.cancel",
+            Self::PromptSteerQueued(_) => "prompt.steer_queued",
+            Self::PromptReplaceQueued { .. } => "prompt.replace_queued",
+            Self::PromptResumeQueue { .. } => "prompt.resume_queue",
             Self::ApprovalRespond(_) => "approval.respond",
             Self::ClarifyRespond(_) => "clarify.respond",
             Self::MessageReact(_) => "message.react",
@@ -122,6 +152,7 @@ impl Call {
             }),
             Self::CronManage(p) => to_json(p),
             Self::CronSubmit(p) => to_json(p),
+            Self::CronStatus(p) | Self::CronCancel(p) => to_json(p),
             Self::SessionList(p) => to_json(p),
             Self::SessionCreate(p) => to_json(p),
             Self::SessionCreateChat(p) => to_json(p),
@@ -129,10 +160,35 @@ impl Call {
             Self::SessionEventsSince(p) => to_json(p),
             Self::SessionInterrupt(p) => to_json(p),
             Self::SessionTranscript(p) => to_json(p),
+            Self::SessionExport {
+                profile,
+                session_id,
+            } => json!({
+                "profile": profile, "session_id": session_id, "format": "md", "redact": true
+            }),
             Self::SessionMutate(p) => to_json(p),
             Self::ModelOptions(p) => to_json(p),
             Self::PromptSubmit(p) => to_json(p),
             Self::SubmitPrompt(p) => to_json(p),
+            Self::PromptReceipt(p) | Self::PromptCancel(p) | Self::PromptSteerQueued(p) => {
+                to_json(p)
+            }
+            Self::PromptReplaceQueued {
+                target,
+                submission_id,
+                text,
+            } => {
+                let mut params = to_json(target);
+                params["submission_id"] = json!(submission_id);
+                params["text"] = json!(text);
+                params
+            }
+            Self::PromptResumeQueue {
+                profile,
+                session_id,
+            } => {
+                json!({"profile": profile, "session_id": session_id})
+            }
             Self::ApprovalRespond(p) => to_json(p),
             Self::ClarifyRespond(p) => to_json(p),
             Self::MessageReact(p) => to_json(p),
@@ -155,6 +211,8 @@ impl Call {
             Self::CronList(_) => CallKind::CronList,
             Self::CronManage(_) => CallKind::CronManage,
             Self::CronSubmit(_) => CallKind::CronSubmit,
+            Self::CronStatus(_) => CallKind::CronStatus,
+            Self::CronCancel(_) => CallKind::CronCancel,
             Self::PluginsList => CallKind::PluginsList,
             Self::SessionList(_) => CallKind::SessionList,
             Self::SessionCreate(_) | Self::SessionCreateChat(_) => CallKind::SessionCreate,
@@ -162,9 +220,16 @@ impl Call {
             Self::SessionEventsSince(_) => CallKind::SessionEventsSince,
             Self::SessionInterrupt(_) => CallKind::SessionInterrupt,
             Self::SessionTranscript(_) => CallKind::SessionTranscript,
+            Self::SessionExport { .. } => CallKind::SessionExport,
             Self::SessionMutate(_) => CallKind::SessionMutate,
             Self::ModelOptions(_) => CallKind::ModelOptions,
-            Self::PromptSubmit(_) | Self::SubmitPrompt(_) => CallKind::PromptSubmit,
+            Self::PromptSubmit(_)
+            | Self::SubmitPrompt(_)
+            | Self::PromptReceipt(_)
+            | Self::PromptCancel(_)
+            | Self::PromptSteerQueued(_)
+            | Self::PromptReplaceQueued { .. } => CallKind::PromptSubmit,
+            Self::PromptResumeQueue { .. } => CallKind::PromptResumeQueue,
             Self::ApprovalRespond(_) => CallKind::ApprovalRespond,
             Self::ClarifyRespond(_) => CallKind::ClarifyRespond,
             Self::MessageReact(_) => CallKind::MessageReact,
@@ -364,6 +429,8 @@ pub enum SessionScope {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SessionListParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
     pub profile: String,
     pub scope: SessionScope,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -484,6 +551,8 @@ pub enum Reply {
     CronList(CronListReply),
     CronManage(CronManageReply),
     CronSubmit(CronSubmitReply),
+    CronStatus(CronStatusReply),
+    CronCancel { ok: bool },
     PluginsList(PluginsListReply),
     SessionList(SessionListReply),
     SessionCreate(Box<SessionSnapshot>),
@@ -491,9 +560,11 @@ pub enum Reply {
     SessionEventsSince(SessionEventsSinceReply),
     SessionInterrupt(SessionHandleReply),
     SessionTranscript(SessionTranscriptReply),
+    SessionExport(String),
     SessionMutate(SessionMutateReply),
     ModelOptions(ModelOptionsReply),
     PromptSubmit(PromptSubmitReply),
+    PromptResumeQueue(SessionHandleReply),
     ApprovalRespond(PromptResponseReply),
     ClarifyRespond(PromptResponseReply),
     MessageReact(MessageReactReply),
@@ -505,6 +576,8 @@ pub enum Reply {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ClientCapabilitiesReply {
+    #[serde(default)]
+    pub canonical_clarify_batch: bool,
     #[serde(default)]
     pub server_requests: Vec<String>,
     #[serde(default)]
@@ -559,6 +632,7 @@ pub struct ProfileSessionSummary {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ProfileRow {
     pub name: String,
+    pub path: Option<String>,
     #[serde(default)]
     pub display_name: String,
     #[serde(default)]
@@ -625,12 +699,18 @@ pub struct CronJob {
     pub state: Option<String>,
     pub last_run_at: Option<String>,
     pub last_status: Option<String>,
+    pub last_error: Option<String>,
+    pub last_fire_error: Option<String>,
+    pub last_delivery_error: Option<String>,
+    pub deliver: Option<String>,
     #[serde(default)]
     pub prompt_preview: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CronListReply {
+    pub scoped: Option<String>,
+    pub gateway_running: Option<bool>,
     pub jobs: Option<Vec<CronJob>>,
     pub error: Option<String>,
 }
@@ -639,14 +719,20 @@ pub struct CronListReply {
 pub struct CronManageReply {
     pub success: Option<bool>,
     pub error: Option<String>,
-    pub job: Option<CronJob>,
+    pub job: Option<Box<CronJob>>,
     pub message: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CronSubmitReply {
     pub session_id: String,
     pub admission_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CronStatusReply {
+    pub status: String,
+    pub result: Option<(bool, String, String, Option<String>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -680,6 +766,7 @@ pub struct SessionListReply {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SessionMutateReply {
+    pub branched_session_id: Option<String>,
     pub session_id: String,
     pub operation: String,
     pub revision: Option<u64>,
@@ -882,6 +969,8 @@ pub struct SessionSnapshot {
     #[serde(default)]
     pub pending: Vec<PendingPrompt>,
     #[serde(default)]
+    pub queue_held: bool,
+    #[serde(default)]
     pub prompts: Vec<SnapshotPrompt>,
     #[serde(default)]
     pub open_requests: Option<Vec<OpenRequest>>,
@@ -919,10 +1008,18 @@ pub struct SessionTranscriptReply {
     pub reset: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PromptTarget {
+    pub profile: String,
+    pub session_id: String,
+    pub admission_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct PromptSubmitReply {
     pub admission_id: String,
     pub status: String,
+    pub outcome: Option<String>,
     pub sequence: u64,
     pub authority_epoch: u64,
     pub execution_generation: Option<u64>,
@@ -991,6 +1088,8 @@ pub(crate) fn decode_reply(kind: CallKind, value: Value) -> Result<Reply, RpcErr
         CallKind::CronList => from_value(value).map(Reply::CronList),
         CallKind::CronManage => from_value(value).map(Reply::CronManage),
         CallKind::CronSubmit => from_value(value).map(Reply::CronSubmit),
+        CallKind::CronStatus => from_value(value).map(Reply::CronStatus),
+        CallKind::CronCancel => from_value(value["ok"].clone()).map(|ok| Reply::CronCancel { ok }),
         CallKind::PluginsList => from_value(value).map(Reply::PluginsList),
         CallKind::SessionList => from_value(value).map(Reply::SessionList),
         CallKind::SessionCreate => from_value(value).map(|s| Reply::SessionCreate(Box::new(s))),
@@ -998,9 +1097,11 @@ pub(crate) fn decode_reply(kind: CallKind, value: Value) -> Result<Reply, RpcErr
         CallKind::SessionEventsSince => decode_events_since(value).map(Reply::SessionEventsSince),
         CallKind::SessionInterrupt => from_value(value).map(Reply::SessionInterrupt),
         CallKind::SessionTranscript => from_value(value).map(Reply::SessionTranscript),
+        CallKind::SessionExport => decode_export(value),
         CallKind::SessionMutate => from_value(value).map(Reply::SessionMutate),
         CallKind::ModelOptions => from_value(value).map(Reply::ModelOptions),
         CallKind::PromptSubmit => from_value(value).map(Reply::PromptSubmit),
+        CallKind::PromptResumeQueue => from_value(value).map(Reply::PromptResumeQueue),
         CallKind::ApprovalRespond => from_value(value).map(Reply::ApprovalRespond),
         CallKind::ClarifyRespond => from_value(value).map(Reply::ClarifyRespond),
         CallKind::MessageReact => from_value(value).map(Reply::MessageReact),
@@ -1009,6 +1110,23 @@ pub(crate) fn decode_reply(kind: CallKind, value: Value) -> Result<Reply, RpcErr
         CallKind::McpServersStatus => from_value(value).map(Reply::McpServersStatus),
         CallKind::CommandsCatalog => from_value(value).map(Reply::CommandsCatalog),
     }
+}
+
+fn decode_export(value: Value) -> Result<Reply, RpcError> {
+    #[derive(Deserialize)]
+    struct Export {
+        format: String,
+        content: String,
+    }
+    let export: Export = from_value(value)?;
+    if export.format != "md" || export.content.is_empty() {
+        return Err(RpcError {
+            code: RPC_ERR_DECODE,
+            message: "Expected a Markdown transcript".to_owned(),
+            data: None,
+        });
+    }
+    Ok(Reply::SessionExport(export.content))
 }
 
 fn decode_hello_reply(value: Value) -> Result<ClientHelloReply, RpcError> {

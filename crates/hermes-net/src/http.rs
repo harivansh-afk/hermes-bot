@@ -1,15 +1,17 @@
 use std::fmt;
 use std::io;
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs as _};
 use std::sync::{Arc, OnceLock};
-use std::thread;
 use std::time::Duration;
 
-use async_channel::bounded;
-use async_io::{Async, Timer};
+use async_io::Timer;
+use async_net::TcpStream;
 use futures_rustls::TlsConnector;
-use futures_rustls::client::TlsStream;
-use futures_util::{AsyncReadExt as _, AsyncWriteExt as _, FutureExt as _, pin_mut, select_biased};
+use futures_util::{
+    AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, FutureExt as _,
+    future::Either,
+    io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader},
+    pin_mut, select_biased,
+};
 use hermes_proto::{
     ConfigModelAliases, MEDIA_MAX_BYTES, MediaBytes, RoutineRunsReply, SessionSearchReply,
     SkillContent, SkillsList, decode_http_json,
@@ -17,7 +19,7 @@ use hermes_proto::{
 use rustls::pki_types::ServerName;
 use rustls_platform_verifier::ConfigVerifierExt as _;
 use thiserror::Error;
-use url::Url;
+use url::{Position, Url};
 
 use crate::endpoint::Endpoint;
 
@@ -26,8 +28,6 @@ pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 36 * 1024 * 1024;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_CHUNK_LINE_BYTES: usize = 1024;
-const READ_CHUNK_SIZE: usize = 8 * 1024;
-const INITIAL_BODY_CAP: usize = 64 * 1024;
 const SESSION_TOKEN_HEADER: &str = "X-Hermes-Session-Token";
 static TLS_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, HttpError>> = OnceLock::new();
 
@@ -105,6 +105,53 @@ impl HttpClient {
         decode_http_json(&body).map_err(|_| HttpError::Malformed)
     }
 
+    pub async fn routine_job(
+        &self,
+        profile: &str,
+        job_id: &str,
+    ) -> Result<hermes_proto::RoutineTrigger, HttpError> {
+        let path = build_request_target(&["api", "cron", "jobs", job_id], &[("profile", profile)])?;
+        let body = self.get_bytes(&path).await?;
+        routine_owner(&body, profile, job_id)
+    }
+
+    pub async fn trigger_routine(
+        &self,
+        profile: &str,
+        job_id: &str,
+    ) -> Result<hermes_proto::RoutineTrigger, HttpError> {
+        let current = self.routine_job(profile, job_id).await?;
+        if current.fire_claim.is_some() || current.state == "paused" {
+            return Err(HttpError::Malformed);
+        }
+        let path = build_request_target(
+            &["api", "cron", "jobs", job_id, "trigger"],
+            &[("profile", profile)],
+        )?;
+        let body = self.request_bytes("POST", &path).await?;
+        routine_owner(&body, profile, job_id)
+    }
+
+    pub async fn cancel_routine(
+        &self,
+        profile: &str,
+        job_id: &str,
+        claim: &str,
+    ) -> Result<bool, HttpError> {
+        let current = self.routine_job(profile, job_id).await?;
+        if current.fire_claim.is_none_or(|owner| owner.by != claim) {
+            return Ok(false);
+        }
+        let path = build_request_target(
+            &["api", "cron", "jobs", job_id, "cancel"],
+            &[("profile", profile)],
+        )?;
+        let body = self.request_bytes("POST", &path).await?;
+        let reply: hermes_proto::RoutineCancellation =
+            decode_http_json(&body).map_err(|_| HttpError::Malformed)?;
+        Ok(reply.profile == profile && reply.job_id == job_id && reply.cancelled)
+    }
+
     pub async fn routine_runs(
         &self,
         profile: &str,
@@ -152,8 +199,7 @@ impl HttpClient {
         method: &str,
         request_target: &str,
     ) -> Result<Vec<u8>, HttpError> {
-        let target = parse_target(&self.endpoint)?;
-        let req_fut = self.perform_request(method, &target, request_target).fuse();
+        let req_fut = self.perform_request(method, request_target).fuse();
         let timer = Timer::after(self.timeout).fuse();
         pin_mut!(req_fut, timer);
         select_biased! {
@@ -165,17 +211,19 @@ impl HttpClient {
     async fn perform_request(
         &self,
         method: &str,
-        target: &Target,
         request_target: &str,
     ) -> Result<Vec<u8>, HttpError> {
-        let mut transport = Transport::connect(target).await?;
+        let base = &self.endpoint.base;
+        let host_header = &base[Position::BeforeHost..Position::AfterPort];
         let request =
-            format_http_request(method, request_target, &target.host_header, &target.token)?;
-        transport.write_all(request.as_bytes()).await?;
-        let mut reader = BufferedReader::new(&mut transport);
-        let head = read_head(&mut reader).await?;
-        map_status(head.status)?;
-        read_body(&mut reader, head.framing, self.max_bytes).await
+            format_http_request(method, request_target, host_header, &self.endpoint.token)?;
+        let mut transport = connect(base).await?;
+        transport
+            .write_all(request.as_bytes())
+            .await
+            .map_err(|_| HttpError::Offline)?;
+        transport.flush().await.map_err(|_| HttpError::Offline)?;
+        read_response(&mut BufReader::new(transport), self.max_bytes).await
     }
 }
 
@@ -189,63 +237,31 @@ impl fmt::Debug for HttpClient {
     }
 }
 
-struct Target {
-    https: bool,
-    host: String,
-    host_header: String,
-    port: u16,
-    token: String,
-}
-
-fn parse_target(endpoint: &Endpoint) -> Result<Target, HttpError> {
-    let parsed = Url::parse(&endpoint.ws_url()).map_err(|_| HttpError::Malformed)?;
-    let https = match parsed.scheme() {
-        "ws" => false,
-        "wss" => true,
-        _ => return Err(HttpError::Malformed),
-    };
-    let raw_host = parsed.host_str().ok_or(HttpError::Malformed)?;
-    let default_port = if https { 443 } else { 80 };
-    let port = parsed.port().unwrap_or(default_port);
-    let host_header = if port == default_port {
-        raw_host.to_owned()
-    } else {
-        format!("{raw_host}:{port}")
-    };
-    let host = raw_host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(raw_host)
-        .to_owned();
-    let token = parsed
-        .query_pairs()
-        .find(|(k, _)| k == "token")
-        .map(|(_, v)| v.into_owned())
-        .ok_or(HttpError::Malformed)?;
-    Ok(Target {
-        https,
-        host,
-        host_header,
-        port,
-        token,
-    })
+fn routine_owner(
+    body: &[u8],
+    profile: &str,
+    job_id: &str,
+) -> Result<hermes_proto::RoutineTrigger, HttpError> {
+    let job: hermes_proto::RoutineTrigger =
+        decode_http_json(body).map_err(|_| HttpError::Malformed)?;
+    if job.profile != profile || job.id != job_id {
+        return Err(HttpError::Malformed);
+    }
+    Ok(job)
 }
 
 fn build_request_target(segments: &[&str], query: &[(&str, &str)]) -> Result<String, HttpError> {
     let mut url = Url::parse("http://localhost").map_err(|_| HttpError::Malformed)?;
-    {
-        let mut path = url.path_segments_mut().map_err(|()| HttpError::Malformed)?;
-        for seg in segments {
-            path.push(seg);
-        }
+    if segments.iter().any(|s| matches!(*s, "" | "." | "..")) {
+        return Err(HttpError::Malformed);
     }
+    url.path_segments_mut()
+        .map_err(|()| HttpError::Malformed)?
+        .extend(segments);
     if !query.is_empty() {
-        let mut pairs = url.query_pairs_mut();
-        for (k, v) in query {
-            pairs.append_pair(k, v);
-        }
+        url.query_pairs_mut().extend_pairs(query);
     }
-    Ok(url[url::Position::BeforePath..].to_owned())
+    Ok(url[Position::BeforePath..].to_owned())
 }
 
 fn format_http_request(
@@ -271,78 +287,24 @@ fn has_crlf(value: &str) -> bool {
     value.bytes().any(|b| b == b'\r' || b == b'\n')
 }
 
-enum Transport {
-    Plain(Async<TcpStream>),
-    Tls(Box<TlsStream<Async<TcpStream>>>),
-}
-
-impl Transport {
-    async fn connect(target: &Target) -> Result<Self, HttpError> {
-        let addrs = resolve_addrs(&target.host, target.port).await?;
-        let tcp = connect_tcp(&addrs).await?;
-        if !target.https {
-            return Ok(Self::Plain(tcp));
-        }
-        let server_name =
-            ServerName::try_from(target.host.clone()).map_err(|_| HttpError::Malformed)?;
-        let tls = TlsConnector::from(tls_config()?)
-            .connect(server_name, tcp)
-            .await
-            .map_err(|_| HttpError::Offline)?;
-        Ok(Self::Tls(Box::new(tls)))
-    }
-
-    async fn write_all(&mut self, data: &[u8]) -> Result<(), HttpError> {
-        let written = match self {
-            Self::Plain(tcp) => tcp.write_all(data).await,
-            Self::Tls(tls) => tls.write_all(data).await,
-        };
-        written.map_err(|_| HttpError::Offline)
-    }
-
-    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, HttpError> {
-        let read = match self {
-            Self::Plain(tcp) => tcp.read(buf).await,
-            Self::Tls(tls) => tls.read(buf).await,
-        };
-        match read {
-            Ok(n) => Ok(n),
-            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => Ok(0),
-            Err(_) => Err(HttpError::Offline),
-        }
-    }
-}
-
-async fn resolve_addrs(host: &str, port: u16) -> Result<Vec<SocketAddr>, HttpError> {
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return Ok(vec![SocketAddr::new(ip, port)]);
-    }
-    let owned_host = host.to_owned();
-    let (tx, rx) = bounded(1);
-    thread::spawn(move || {
-        let resolved = (owned_host.as_str(), port)
-            .to_socket_addrs()
-            .map(|iter| iter.collect::<Vec<_>>());
-        let _ = tx.try_send(resolved);
-    });
-    let addrs = rx
-        .recv()
+async fn connect(base: &Url) -> Result<impl AsyncRead + AsyncWrite + Unpin, HttpError> {
+    let host = base
+        .host_str()
+        .ok_or(HttpError::Malformed)?
+        .trim_matches(['[', ']']);
+    let port = base.port_or_known_default().ok_or(HttpError::Malformed)?;
+    let tcp = TcpStream::connect((host, port))
         .await
-        .map_err(|_| HttpError::Offline)?
         .map_err(|_| HttpError::Offline)?;
-    if addrs.is_empty() {
-        return Err(HttpError::Offline);
+    if base.scheme() == "ws" {
+        return Ok(Either::Left(tcp));
     }
-    Ok(addrs)
-}
-
-async fn connect_tcp(addrs: &[SocketAddr]) -> Result<Async<TcpStream>, HttpError> {
-    for &addr in addrs {
-        if let Ok(stream) = Async::<TcpStream>::connect(addr).await {
-            return Ok(stream);
-        }
-    }
-    Err(HttpError::Offline)
+    let name = ServerName::try_from(host.to_owned()).map_err(|_| HttpError::Malformed)?;
+    let tls = TlsConnector::from(tls_config()?)
+        .connect(name, tcp)
+        .await
+        .map_err(|_| HttpError::Offline)?;
+    Ok(Either::Right(Box::new(tls)))
 }
 
 fn tls_config() -> Result<Arc<rustls::ClientConfig>, HttpError> {
@@ -362,169 +324,75 @@ enum BodyFraming {
     CloseDelimited,
 }
 
-struct ResponseHead {
-    status: u16,
-    framing: BodyFraming,
-}
-
-struct BufferedReader<'a> {
-    transport: &'a mut Transport,
-    buf: Vec<u8>,
-    pos: usize,
-}
-
-impl<'a> BufferedReader<'a> {
-    fn new(transport: &'a mut Transport) -> Self {
-        Self {
-            transport,
-            buf: Vec::new(),
-            pos: 0,
-        }
-    }
-
-    fn buffered(&self) -> &[u8] {
-        &self.buf[self.pos..]
-    }
-
-    fn consume(&mut self, count: usize) {
-        self.pos += count;
-        if self.pos == self.buf.len() {
-            self.buf.clear();
-            self.pos = 0;
-        }
-    }
-
-    async fn fill(&mut self) -> Result<usize, HttpError> {
-        if self.pos > 0 {
-            self.buf.drain(..self.pos);
-            self.pos = 0;
-        }
-        let mut scratch = [0u8; READ_CHUNK_SIZE];
-        let n = self.transport.read(&mut scratch).await?;
-        self.buf.extend_from_slice(&scratch[..n]);
-        Ok(n)
-    }
-
-    async fn read_until(&mut self, needle: &[u8], max_len: usize) -> Result<Vec<u8>, HttpError> {
-        loop {
-            if let Some(idx) = find_subslice(self.buffered(), needle) {
-                if idx > max_len {
-                    return Err(HttpError::Malformed);
-                }
-                let out = self.buffered()[..idx].to_vec();
-                self.consume(idx + needle.len());
-                return Ok(out);
-            }
-            if self.buffered().len() > max_len {
-                return Err(HttpError::Malformed);
-            }
-            if self.fill().await? == 0 {
-                return Err(if self.buffered().is_empty() {
-                    HttpError::Offline
-                } else {
-                    HttpError::Malformed
-                });
-            }
-        }
-    }
-
-    async fn read_exact(
-        &mut self,
-        mut remaining: usize,
-        out: &mut Vec<u8>,
-    ) -> Result<(), HttpError> {
-        while remaining > 0 {
-            if !self.buffered().is_empty() {
-                let take = remaining.min(self.buffered().len());
-                out.extend_from_slice(&self.buffered()[..take]);
-                self.consume(take);
-                remaining -= take;
-                continue;
-            }
-            if self.fill().await? == 0 {
-                return Err(HttpError::Malformed);
-            }
-        }
-        Ok(())
-    }
-
-    async fn read_to_eof(&mut self, max_bytes: usize) -> Result<Vec<u8>, HttpError> {
-        let mut out = Vec::new();
-        loop {
-            if !self.buffered().is_empty() {
-                let len = self.buffered().len();
-                if out.len().saturating_add(len) > max_bytes {
-                    return Err(HttpError::TooLarge);
-                }
-                out.extend_from_slice(self.buffered());
-                self.consume(len);
-            }
-            if self.fill().await? == 0 {
-                return Ok(out);
-            }
-        }
+fn read_error(error: io::Error) -> HttpError {
+    match error.kind() {
+        io::ErrorKind::UnexpectedEof => HttpError::Malformed,
+        _ => HttpError::Offline,
     }
 }
 
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
+async fn read_headers(
+    reader: &mut (impl AsyncBufRead + Unpin),
+) -> Result<(Vec<u8>, usize), HttpError> {
+    let mut limited = reader.take((MAX_HEADER_BYTES + 4) as u64);
+    let mut raw = Vec::new();
+    let mut count = 0;
+    loop {
+        let n = limited
+            .read_until(b'\n', &mut raw)
+            .await
+            .map_err(read_error)?;
+        if n < 2 || !raw.ends_with(b"\r\n") {
+            return Err(HttpError::Malformed);
+        }
+        if n == 2 {
+            return Ok((raw, count));
+        }
+        count += 1;
+    }
 }
 
-async fn read_head(reader: &mut BufferedReader<'_>) -> Result<ResponseHead, HttpError> {
-    let raw = reader.read_until(b"\r\n\r\n", MAX_HEADER_BYTES).await?;
-    let text = std::str::from_utf8(&raw).map_err(|_| HttpError::Malformed)?;
-    let mut lines = text.split("\r\n");
-    let status_line = lines.next().ok_or(HttpError::Malformed)?;
-    let status = parse_status_line(status_line)?;
-    let framing = parse_headers(lines)?;
-    Ok(ResponseHead { status, framing })
-}
-
-fn parse_status_line(line: &str) -> Result<u16, HttpError> {
-    let mut parts = line.split_ascii_whitespace();
-    let version = parts.next().ok_or(HttpError::Malformed)?;
-    if !version.starts_with("HTTP/1.") {
+async fn read_head(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<BodyFraming, HttpError> {
+    if reader
+        .fill_buf()
+        .await
+        .map_err(|_| HttpError::Offline)?
+        .is_empty()
+    {
+        return Err(HttpError::Offline);
+    }
+    let (raw, count) = read_headers(reader).await?;
+    let mut headers = vec![httparse::EMPTY_HEADER; count];
+    let mut response = httparse::Response::new(&mut headers);
+    if response.parse(&raw) != Ok(httparse::Status::Complete(raw.len())) {
         return Err(HttpError::Malformed);
     }
-    let code = parts.next().ok_or(HttpError::Malformed)?;
-    if code.len() != 3 {
-        return Err(HttpError::Malformed);
-    }
-    code.parse::<u16>().map_err(|_| HttpError::Malformed)
+    let framing = parse_framing(response.headers)?;
+    map_status(response.code.ok_or(HttpError::Malformed)?)?;
+    Ok(framing)
 }
 
-fn parse_headers<'a>(lines: impl Iterator<Item = &'a str>) -> Result<BodyFraming, HttpError> {
-    let mut chunked = false;
-    let mut content_length: Option<usize> = None;
-    for line in lines {
-        let (name, raw_value) = line.split_once(':').ok_or(HttpError::Malformed)?;
-        let value = raw_value.trim();
-        if name.eq_ignore_ascii_case("transfer-encoding") {
-            chunked |= has_chunked_token(value);
-        } else if name.eq_ignore_ascii_case("content-length") {
-            content_length = Some(merge_content_length(content_length, value)?);
+fn parse_framing(headers: &[httparse::Header<'_>]) -> Result<BodyFraming, HttpError> {
+    use BodyFraming::*;
+    let mut framing = CloseDelimited;
+    for header in headers {
+        if header.name.eq_ignore_ascii_case("transfer-encoding") {
+            if framing != CloseDelimited || !header.value.eq_ignore_ascii_case(b"chunked") {
+                return Err(HttpError::Malformed);
+            }
+            framing = Chunked;
         }
+        if !header.name.eq_ignore_ascii_case("content-length") {
+            continue;
+        }
+        let value = std::str::from_utf8(header.value).map_err(|_| HttpError::Malformed)?;
+        let len = value.parse().map_err(|_| HttpError::Malformed)?;
+        if value.starts_with('+') || ![CloseDelimited, ContentLength(len)].contains(&framing) {
+            return Err(HttpError::Malformed);
+        }
+        framing = ContentLength(len);
     }
-    if chunked {
-        return Ok(BodyFraming::Chunked);
-    }
-    Ok(content_length.map_or(BodyFraming::CloseDelimited, BodyFraming::ContentLength))
-}
-
-fn has_chunked_token(value: &str) -> bool {
-    value
-        .split(',')
-        .any(|part| part.trim().eq_ignore_ascii_case("chunked"))
-}
-
-fn merge_content_length(prev: Option<usize>, raw: &str) -> Result<usize, HttpError> {
-    let parsed = raw.parse::<usize>().map_err(|_| HttpError::Malformed)?;
-    match prev {
-        Some(existing) if existing != parsed => Err(HttpError::Malformed),
-        _ => Ok(parsed),
-    }
+    Ok(framing)
 }
 
 fn map_status(status: u16) -> Result<(), HttpError> {
@@ -538,57 +406,213 @@ fn map_status(status: u16) -> Result<(), HttpError> {
     }
 }
 
-async fn read_body(
-    reader: &mut BufferedReader<'_>,
-    framing: BodyFraming,
+async fn read_response(
+    reader: &mut (impl AsyncBufRead + Unpin),
     max_bytes: usize,
 ) -> Result<Vec<u8>, HttpError> {
+    let framing = read_head(reader).await?;
+    let mut out = Vec::new();
     match framing {
         BodyFraming::ContentLength(len) => {
-            if len > max_bytes {
+            append_body(reader, &mut out, len, max_bytes).await?;
+        }
+        BodyFraming::Chunked => read_chunked_body(reader, &mut out, max_bytes).await?,
+        BodyFraming::CloseDelimited => {
+            let mut limited = reader.take(max_bytes.saturating_add(1) as u64);
+            if let Err(error) = limited.read_to_end(&mut out).await
+                && error.kind() != io::ErrorKind::UnexpectedEof
+            {
+                return Err(HttpError::Offline);
+            }
+            if out.len() > max_bytes {
                 return Err(HttpError::TooLarge);
             }
-            let mut out = Vec::with_capacity(len.min(INITIAL_BODY_CAP));
-            reader.read_exact(len, &mut out).await?;
-            Ok(out)
         }
-        BodyFraming::Chunked => read_chunked_body(reader, max_bytes).await,
-        BodyFraming::CloseDelimited => reader.read_to_eof(max_bytes).await,
     }
+    Ok(out)
+}
+
+async fn append_body(
+    reader: &mut (impl AsyncRead + Unpin),
+    out: &mut Vec<u8>,
+    len: usize,
+    max_bytes: usize,
+) -> Result<(), HttpError> {
+    if len > max_bytes - out.len() {
+        return Err(HttpError::TooLarge);
+    }
+    if reader
+        .take(len as u64)
+        .read_to_end(out)
+        .await
+        .map_err(read_error)?
+        != len
+    {
+        return Err(HttpError::Malformed);
+    }
+    Ok(())
 }
 
 async fn read_chunked_body(
-    reader: &mut BufferedReader<'_>,
+    reader: &mut (impl AsyncBufRead + Unpin),
+    out: &mut Vec<u8>,
     max_bytes: usize,
-) -> Result<Vec<u8>, HttpError> {
-    let mut out = Vec::new();
-    let mut crlf = Vec::with_capacity(2);
+) -> Result<(), HttpError> {
+    let mut line = Vec::new();
     loop {
-        let line = reader.read_until(b"\r\n", MAX_CHUNK_LINE_BYTES).await?;
-        let text = std::str::from_utf8(&line).map_err(|_| HttpError::Malformed)?;
-        let hex = text.split(';').next().unwrap_or("").trim();
-        let size = usize::from_str_radix(hex, 16).map_err(|_| HttpError::Malformed)?;
+        line.clear();
+        reader
+            .take((MAX_CHUNK_LINE_BYTES + 2) as u64)
+            .read_until(b'\n', &mut line)
+            .await
+            .map_err(read_error)?;
+        if !line.first().is_some_and(u8::is_ascii_hexdigit) {
+            return Err(HttpError::Malformed);
+        }
+        let Ok(httparse::Status::Complete((_, size))) = httparse::parse_chunk_size(&line) else {
+            return Err(HttpError::Malformed);
+        };
         if size == 0 {
-            return Ok(out);
+            return read_trailers(reader).await;
         }
-        if out.len().saturating_add(size) > max_bytes {
-            return Err(HttpError::TooLarge);
-        }
-        reader.read_exact(size, &mut out).await?;
-        crlf.clear();
-        reader.read_exact(2, &mut crlf).await?;
-        if crlf != b"\r\n" {
+        let len = usize::try_from(size).map_err(|_| HttpError::TooLarge)?;
+        append_body(reader, out, len, max_bytes).await?;
+        let mut crlf = [0; 2];
+        reader.read_exact(&mut crlf).await.map_err(read_error)?;
+        if crlf != *b"\r\n" {
             return Err(HttpError::Malformed);
         }
     }
 }
 
+async fn read_trailers(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<(), HttpError> {
+    let (raw, count) = read_headers(reader).await?;
+    let mut headers = vec![httparse::EMPTY_HEADER; count];
+    let Ok(httparse::Status::Complete((_, trailers))) = httparse::parse_headers(&raw, &mut headers)
+    else {
+        return Err(HttpError::Malformed);
+    };
+    if parse_framing(trailers)? != BodyFraming::CloseDelimited {
+        return Err(HttpError::Malformed);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use super::*;
 
+    use async_channel::bounded;
     use async_net::TcpListener;
     use futures_lite::future::{block_on, race};
+
+    #[test]
+    fn rejects_ambiguous_or_malformed_framing() {
+        for headers in [
+            "Content-Length: +1",
+            "Content-Length: 1\r\nContent-Length: 2",
+            "Content-Length : 1",
+            "Transfer-Encoding: gzip",
+            "Transfer-Encoding: chunked, gzip",
+            "Transfer-Encoding: chunked\r\nContent-Length: 1",
+            "Content-Length: 1\r\nTransfer-Encoding: chunked",
+            "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked",
+        ] {
+            let raw = format!("HTTP/1.1 200 OK\r\n{headers}\r\n\r\n1\r\nx\r\n0\r\n\r\n");
+            assert_eq!(
+                block_on(read_response(&mut raw.as_bytes(), 8)),
+                Err(HttpError::Malformed),
+                "{headers}"
+            );
+        }
+        for body in [
+            "\r\n\r\n",
+            ";ext\r\n\r\n",
+            "+1\r\nx\r\n0\r\n\r\n",
+            "0\r\n",
+            "1\r\nx!!0\r\n\r\n",
+            "0\r\nContent-Length: 1\r\n\r\n",
+            "0\r\nbad\r\n\r\n",
+        ] {
+            let raw = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{body}");
+            assert_eq!(
+                block_on(read_response(&mut raw.as_bytes(), 8)),
+                Err(HttpError::Malformed),
+                "{body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn framing_survives_fragmentation_and_rejects_every_truncation() {
+        for raw in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\nabc",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;ext=yes\r\na\r\n2\r\nbc\r\n0\r\nX-End: ok\r\n\r\n",
+        ] {
+            for n in 1..=raw.len() {
+                let mut reader = BufReader::with_capacity(n, raw.as_bytes());
+                assert_eq!(block_on(read_response(&mut reader, 3)).unwrap(), b"abc");
+                assert_eq!(
+                    block_on(read_response(&mut &raw.as_bytes()[..n], 3)).is_ok(),
+                    n == raw.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn header_and_chunk_limits_exclude_the_terminator() {
+        for (prefix, suffix, limit) in [
+            ("HTTP/1.1 200 OK\r\nX: ", "\r\n\r\n", MAX_HEADER_BYTES),
+            ("0;", "\r\n\r\n", MAX_CHUNK_LINE_BYTES),
+        ] {
+            let head = if prefix == "0;" {
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+            } else {
+                ""
+            };
+            for extra in 0..=1 {
+                let padding = "x".repeat(limit - prefix.len() + extra);
+                let raw = format!("{head}{prefix}{padding}{suffix}");
+                let result = block_on(read_response(&mut raw.as_bytes(), 0));
+                assert_eq!(
+                    result,
+                    if extra == 0 {
+                        Ok(vec![])
+                    } else {
+                        Err(HttpError::Malformed)
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fuzz_bounded_replies() {
+        let mut rng = fastrand::Rng::with_seed(0x5ece02b);
+        for _ in 0..4096 {
+            let mut raw = rng
+                .choice([
+                    "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc",
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+                    "HTTP/1.0 200 OK\r\n\r\nabc",
+                ])
+                .unwrap()
+                .as_bytes()
+                .to_vec();
+            for _ in 0..rng.usize(1..=5) {
+                let i = rng.usize(0..raw.len());
+                raw[i] = rng.u8(..);
+            }
+            let cap = rng.usize(0..=4);
+            let mut reader = BufReader::with_capacity(rng.usize(1..=16), raw.as_slice());
+            if let Ok(bytes) = block_on(read_response(&mut reader, cap)) {
+                assert!(bytes.len() <= cap);
+            }
+        }
+    }
 
     fn spawn_single_response_server(response: Vec<u8>) -> (u16, async_channel::Receiver<String>) {
         let listener = block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
@@ -893,6 +917,39 @@ mod tests {
         );
         let sent = block_on(req_rx.recv()).unwrap();
         assert!(sent.starts_with("GET /api/config HTTP/1.1\r\n"));
+    }
+
+    #[test]
+    fn routine_actions_refuse_redirected_profiles_and_replaced_claims_before_posting() {
+        let body = include_str!("../../../fixtures/http/cron_trigger.json");
+        for profile in ["default", "helper"] {
+            let (port, requests) = spawn_single_response_server(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .into_bytes(),
+            );
+            let client = HttpClient::new(
+                Endpoint::new(&format!("http://127.0.0.1:{port}"), "tok".to_owned()).unwrap(),
+            );
+            let id = "b0a1c802a0aa";
+            if profile == "helper" {
+                assert_eq!(
+                    block_on(client.cancel_routine(profile, id, "old-claim")),
+                    Ok(false)
+                );
+            } else {
+                assert_eq!(
+                    block_on(client.trigger_routine(profile, id)),
+                    Err(HttpError::Malformed)
+                );
+            }
+            let sent = block_on(requests.recv()).unwrap();
+            assert!(sent.starts_with(&format!(
+                "GET /api/cron/jobs/{id}?profile={profile} HTTP/1.1\r\n"
+            )));
+        }
     }
 
     #[test]

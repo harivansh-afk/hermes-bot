@@ -2,6 +2,7 @@
   "hermes-proto": {
     "owns": "wire types and the connection state machine",
     "deps": [
+      "base64",
       "serde",
       "serde_json",
       "thiserror"
@@ -22,6 +23,7 @@
   "hermes-blocks": {
     "owns": "message text to transcript blocks, links, chrome, dates and collapse rules",
     "deps": [
+      "jiff",
       "markdown",
       "url"
     ]
@@ -31,11 +33,13 @@
     "deps": [
       "async-channel",
       "async-io",
+      "async-net",
       "async-tungstenite",
       "fastrand",
       "futures-rustls",
       "futures-util",
       "hermes-proto",
+      "httparse",
       "rustls",
       "rustls-platform-verifier",
       "thiserror",
@@ -65,6 +69,7 @@
     "owns": "the .app: Keychain, Dock tile, wiring and menus",
     "deps": [
       "async-channel",
+      "base64",
       "gpui-kit",
       "hermes-cache",
       "hermes-core",

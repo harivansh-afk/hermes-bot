@@ -19,8 +19,8 @@ pub enum EndpointError {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Endpoint {
-    base: Url,
-    token: String,
+    pub(super) base: Url,
+    pub(super) token: String,
 }
 
 impl Endpoint {
@@ -64,6 +64,8 @@ fn socket_url(base_url: &str) -> Result<Url, EndpointError> {
         .set_scheme(ws_scheme)
         .map_err(|()| EndpointError::UnsupportedScheme(ws_scheme.to_owned()))?;
     parsed.set_path(WS_PATH);
+    let _ = parsed.set_password(None);
+    let _ = parsed.set_username("");
     parsed.set_query(None);
     parsed.set_fragment(None);
     Ok(parsed)
@@ -100,6 +102,14 @@ mod tests {
             http.ws_url(),
             "ws://127.0.0.1:9120/api/ws?token=super-secret-session-token-999"
         );
+    }
+
+    #[test]
+    fn strips_userinfo_and_query_credentials_from_base() {
+        let endpoint =
+            Endpoint::new("https://user:secret@[::1]:8443/?token=old", "new".into()).unwrap();
+        assert_eq!(endpoint.ws_url(), "wss://[::1]:8443/api/ws?token=new");
+        assert!(!format!("{endpoint:?}").contains("secret"));
     }
 
     #[test]

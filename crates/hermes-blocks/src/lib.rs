@@ -13,8 +13,9 @@ pub use collapse::{
     AgentComm, AgentCommGroup, CollapsedRow, CommDirection, RoutineAction, RoutineChange,
     SystemEntry, collapse_system_rows,
 };
-pub use date::separator_before;
+pub use date::{separator_before, separator_in};
 pub use emoji::emoji_only;
+pub use jiff::tz::TimeZone;
 pub use links::{
     GitHubKind, InlineCodeKind, InlineSpan, LinkKind, bind_trailing_punctuation,
     classify_inline_code, classify_link, inline_spans,
