@@ -1885,10 +1885,25 @@ fn a_picked_model_is_the_bot_default_read_back_from_hermes_after_any_confirm() {
         Reply::ProfilesList(serde_json::from_value(roster).unwrap()),
     );
     assert_eq!(default_model(&client), "alpha-1");
-    let failed = one(client.step(pick("alpha-2", "custom:agents-alpha", false), NOW));
+}
+
+#[test]
+fn only_the_latest_model_write_reports_a_refusal() {
+    let mut client = Client::new(SEED);
+    list_bots(&mut client, &Recording::new(PROFILE_MODEL));
+    let pick = |model: &str| Input::PickModel {
+        profile: "default".into(),
+        model: model.into(),
+        provider: "custom:agents-alpha".into(),
+        confirmed: false,
+    };
+    let old = one(client.step(pick("alpha-1"), NOW));
+    let failed = one(client.step(pick("alpha-2"), NOW));
+    closed(&mut client, &old);
+    assert!(client.take_model_error().is_none());
     closed(&mut client, &failed);
     assert!(client.take_model_error().is_some());
-    assert_eq!(default_model(&client), "alpha-1");
+    assert_eq!(default_model(&client), "fake-model");
 }
 
 #[test]
