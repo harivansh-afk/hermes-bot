@@ -717,7 +717,7 @@ pub fn window_options() -> WindowOptions {
             px(tokens::WINDOW_MIN_HEIGHT),
         )),
         titlebar: Some(TitlebarOptions {
-            title: Some("Hermes Bot".into()),
+            title: Some("Hermes".into()),
             appears_transparent: true,
             traffic_light_position: Some(point(
                 px(tokens::TRAFFIC_LIGHT_X),

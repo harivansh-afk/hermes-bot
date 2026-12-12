@@ -93,7 +93,7 @@ impl Default for UserPrefs {
             accent: AccentMode::Bot,
             send_key: SendKey::Enter,
             busy_send: BusySend::Interrupt,
-            notifications: true,
+            notifications: false,
             notification_sound: true,
             zoom: tokens::ZOOM_DEFAULT,
             dock_icon: DockIcon::default(),
@@ -1288,7 +1288,7 @@ fn about_panel(server_version: Option<&str>, palette: Palette) -> AnyElement {
             card_box(palette)
                 .child(setting_row(
                     true,
-                    "Hermes Bot",
+                    "Hermes",
                     palette,
                     value_label("settings-app-version", app_version, palette),
                 ))

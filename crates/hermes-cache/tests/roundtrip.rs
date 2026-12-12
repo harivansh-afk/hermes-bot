@@ -148,7 +148,7 @@ fn older_prefs_json_loads_with_defaults_for_new_fields() {
     assert!(prefs.accent_follows_bot);
     assert!(!prefs.send_with_cmd_enter);
     assert!(!prefs.queue_while_busy);
-    assert!(prefs.notifications);
+    assert!(!prefs.notifications);
     assert!(prefs.notification_sound);
     assert_eq!(prefs.zoom, 1.0);
     assert_eq!(prefs.dock_icon, DockIcon::default());

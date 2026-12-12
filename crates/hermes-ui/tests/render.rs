@@ -8613,6 +8613,11 @@ fn assert_settings_modal_tabs_and_theme(cx: &mut HeadlessAppContext) {
         let toggle = window.find("settings-notif-toggle").bounds();
         assert_eq!(toggle.size, size(px(40.0), px(24.0)));
         assert_eq!(toggle.right(), px(922.0));
+        assert!(!view.read(cx).user_prefs().notifications);
+        window.click("settings-notif-toggle", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(view.read(cx).user_prefs().notifications);
         window.click("settings-notif-sound-toggle", cx);
     });
     cx.update(|cx| {

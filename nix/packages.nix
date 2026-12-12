@@ -43,8 +43,9 @@ let
       '';
   infoPlist = pkgs.writeText "Info.plist" (
     lib.generators.toPlist { escape = true; } {
-      CFBundleName = "Hermes Bot";
-      CFBundleDisplayName = "Hermes Bot";
+      CFBundleName = "Hermes";
+      CFBundleDisplayName = "Hermes";
+      LSMinimumSystemVersion = "14.0";
       CFBundleIdentifier = "sh.harivan.hermes-bot";
       CFBundleExecutable = "hermes-bot";
       CFBundleIconFile = "hermes-bot";

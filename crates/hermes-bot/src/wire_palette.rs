@@ -10,7 +10,7 @@ use hermes_net::Command;
 use hermes_ui::{AccentMode, BotWindow, BusySend, SendKey, ThemeMode, UserPrefs, WindowPrefs};
 
 const APP_IDENTIFIER: &str = "sh.harivan.hermes-bot";
-const APP_NAME: &str = "Hermes Bot";
+const APP_NAME: &str = "Hermes";
 const PREVIEW_MAX_CHARS: usize = 140;
 
 #[derive(Clone)]
@@ -312,7 +312,7 @@ mod tests {
         AnyWindowHandle, SystemNotificationResponse, TestAppContext, VisualContext as _,
     };
     use hermes_core::{Activity, Attention, BotSummary, Client, Link};
-    use hermes_ui::{BotWindow, WindowPrefs, WindowState};
+    use hermes_ui::{BotWindow, UserPrefs, WindowPrefs, WindowState};
 
     use super::{PREVIEW_MAX_CHARS, PaletteWire, badge_count, init_app, one_line_preview};
 
@@ -398,6 +398,14 @@ mod tests {
                     prefs: WindowPrefs::default(),
                 },
                 |_, _, _| false,
+                window,
+                cx,
+            );
+            view.set_user_prefs(
+                UserPrefs {
+                    notifications: true,
+                    ..UserPrefs::default()
+                },
                 window,
                 cx,
             );

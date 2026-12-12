@@ -64,7 +64,7 @@ impl Default for SavedPrefs {
             accent_follows_bot: true,
             send_with_cmd_enter: false,
             queue_while_busy: false,
-            notifications: true,
+            notifications: false,
             notification_sound: true,
             zoom: 1.0,
             dock_icon: DockIcon::default(),
