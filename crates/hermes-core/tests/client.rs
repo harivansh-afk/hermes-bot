@@ -1206,6 +1206,32 @@ fn assert_idle_chat(client: &Client, id: &str) {
 }
 
 #[test]
+fn offline_interrupt_waits_for_resume_and_precedes_the_new_submission() {
+    let recording = Recording::new(TEXT);
+    let mut client = open_chat(&recording);
+    for (index, event) in recording.events().into_iter().enumerate() {
+        client.step(Input::Event(Box::new(event)), NOW);
+        if client.bots()[0].activity == Activity::Idle {
+            continue;
+        }
+        client.step(Input::Conn(ConnState::Backoff), NOW);
+        let input = Input::Submit {
+            text: "after reconnect".into(),
+            interrupt: true,
+        };
+        assert!(client.step(input, NOW).is_empty());
+        let resume = one(list_bots(&mut client, &recording));
+        let mut snapshot = recording.snapshot(index as u64 + 1);
+        snapshot.running = true;
+        let effects = ok(&mut client, &resume, Reply::SessionResume(snapshot));
+        let methods: Vec<_> = effects.iter().map(|effect| effect.call.method()).collect();
+        assert_eq!(methods, ["session.interrupt", "prompt.submit"]);
+        return;
+    }
+    panic!("turn never started");
+}
+
+#[test]
 fn interrupt_and_send_emits_a_single_ordered_pair() {
     let recording = Recording::new(TEXT);
     let mut client = open_chat(&recording);

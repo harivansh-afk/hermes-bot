@@ -1378,6 +1378,16 @@ impl Client {
             .stop_generation
             .filter(|stopped| session.is_running() && session.generation() == *stopped);
         let stop = chat.stop_generation;
+        if recovering && let Some(generation) = stop {
+            self.call(
+                Purpose::Fire,
+                Call::SessionInterrupt(SessionInterruptParams {
+                    profile: profile.to_owned(),
+                    session_id: session_id.to_owned(),
+                    execution_generation: generation,
+                }),
+            );
+        }
         for (submission_id, target) in checks {
             self.call(
                 Purpose::Submit {
@@ -1397,16 +1407,6 @@ impl Client {
                     submission_id: outgoing.submission_id,
                 },
                 call,
-            );
-        }
-        if recovering && let Some(generation) = stop {
-            self.call(
-                Purpose::Fire,
-                Call::SessionInterrupt(SessionInterruptParams {
-                    profile: profile.to_owned(),
-                    session_id: session_id.to_owned(),
-                    execution_generation: generation,
-                }),
             );
         }
     }
@@ -2368,6 +2368,9 @@ impl Client {
         };
         let generation = chat.generation();
         chat.stop_generation = Some(generation);
+        if chat.attach != Attach::Live {
+            return;
+        }
         self.call(
             Purpose::Fire,
             Call::SessionInterrupt(SessionInterruptParams {
