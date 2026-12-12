@@ -22,6 +22,7 @@ const LOADING_MODELS: &str = "Loading models...";
 const NO_MATCHING_MODELS: &str = "No matching models";
 
 pub(crate) struct ModelMenu {
+    pub(crate) anchor: Bounds<Pixels>,
     filter: Entity<InputState>,
     query: String,
     groups: Vec<ProviderGroup>,
@@ -37,8 +38,8 @@ pub(crate) struct ModelMenu {
 
 impl ModelMenu {
     pub(crate) fn new(
-        models: ModelCatalog,
-        current_model: String,
+        state: &ModelState,
+        anchor: Bounds<Pixels>,
         appearance: Appearance,
         on_choose: ChooseModelHandler,
         on_close: ClickHandler,
@@ -68,11 +69,12 @@ impl ModelMenu {
             },
         );
         let mut menu = Self {
+            anchor,
             filter,
             query: String::new(),
             groups: Vec::new(),
-            models,
-            current_model,
+            models: state.models.clone(),
+            current_model: state.current.clone(),
             scroll: ScrollHandle::new(),
             highlighted: 0,
             appearance,
@@ -250,17 +252,22 @@ impl Render for ModelMenu {
         let palette = tokens::palette(self.appearance);
         let filter_handle = self.filter.read(cx).focus_handle(cx);
         let filter_focused = filter_handle.is_focused(window);
+        let viewport = window.viewport_size();
+        let margin = px(tokens::MENU_VIEWPORT_MARGIN);
+        let space = self
+            .anchor
+            .top()
+            .max(viewport.height - self.anchor.bottom())
+            - margin
+            - px(tokens::MENU_ANCHOR_GAP);
 
         div()
             .id("model-menu")
             .test_support()
             .role(Role::Menu)
             .aria_label("Choose model")
-            .w(px(tokens::MODEL_MENU_WIDTH))
-            .max_h(
-                px(tokens::MODEL_MENU_MAX_HEIGHT)
-                    .min(window.viewport_size().height - px(2. * tokens::MENU_VIEWPORT_MARGIN)),
-            )
+            .w(px(tokens::MODEL_MENU_WIDTH).min(viewport.width - margin * 2.0))
+            .max_h(px(tokens::MODEL_MENU_MAX_HEIGHT).min(space))
             .p(px(tokens::MENU_PAD))
             .rounded(px(tokens::RADIUS_MENU))
             .popover_surface(palette)
@@ -398,7 +405,7 @@ pub(crate) struct ModelState {
     pub on_pick: Option<PickModelHandler>,
     pub on_dismiss_confirm: Option<ClickHandler>,
     pub confirm: Option<ModelConfirm>,
-    pub menu: Option<(Entity<ModelMenu>, Bounds<Pixels>)>,
+    pub menu: Option<Entity<ModelMenu>>,
 }
 
 impl ModelState {

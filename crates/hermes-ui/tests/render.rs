@@ -5422,6 +5422,11 @@ fn assert_composer_states_picker_attachments_reply_drafts_slash(cx: &mut Headles
         },
     ];
     models.swap(1, 2);
+    models.extend((0..30).map(|i| ModelChoice {
+        label: format!("extra-{i}"),
+        model: format!("extra-{i}"),
+        provider: "other".into(),
+    }));
     let commands = vec![
         SlashCommand {
             name: "/help".to_owned(),

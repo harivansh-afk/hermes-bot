@@ -1268,7 +1268,7 @@ impl BotWindow {
         if let Some(palette) = &self.palette {
             palette.update(cx, |palette, cx| palette.set_appearance(appearance, cx));
         }
-        if let Some((menu, _)) = &self.model.menu {
+        if let Some(menu) = &self.model.menu {
             menu.update(cx, |menu, cx| menu.set_appearance(appearance, cx));
         }
         if let Some(sheet) = &self.shortcuts {
@@ -1422,7 +1422,7 @@ impl BotWindow {
             return;
         }
         self.model.models.clone_from(models);
-        if let Some((menu, _)) = &self.model.menu {
+        if let Some(menu) = &self.model.menu {
             menu.update(cx, |menu, cx| menu.set_models(models, cx));
         }
         cx.notify();
@@ -1457,7 +1457,7 @@ impl BotWindow {
     }
 
     fn set_current_model(&mut self, model: String, cx: &mut Context<Self>) {
-        if let Some((menu, _)) = &self.model.menu {
+        if let Some(menu) = &self.model.menu {
             menu.update(cx, |menu, cx| menu.set_current_model(model.clone(), cx));
         }
         self.model.current = model;
@@ -1485,12 +1485,17 @@ impl BotWindow {
             this.restore_focus(window, cx);
             cx.notify();
         });
-        let models = self.model.models.clone();
-        let current = self.model.current.clone();
-        let appearance = self.appearance;
-        let menu = cx
-            .new(|cx| ModelMenu::new(models, current, appearance, on_choose, on_close, window, cx));
-        self.model.menu = Some((menu, anchor));
+        self.model.menu = Some(cx.new(|cx| {
+            ModelMenu::new(
+                &self.model,
+                anchor,
+                self.appearance,
+                on_choose,
+                on_close,
+                window,
+                cx,
+            )
+        }));
         cx.notify();
     }
 
@@ -3208,7 +3213,8 @@ impl Render for BotWindow {
             cx,
         );
 
-        let model_menu_el = self.model.menu.clone().map(|(menu, anchor)| {
+        let model_menu_el = self.model.menu.clone().map(|menu| {
+            let anchor = menu.read(cx).anchor;
             let dismiss = Self::handler(cx, |this, window, cx| {
                 this.model.menu = None;
                 this.restore_focus(window, cx);
