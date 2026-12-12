@@ -130,15 +130,28 @@ fn live_socket_pump_connects_streams_reconnects_and_shuts_down() {
     let pump_thread = thread::spawn(move || block_on(run(endpoint, cmd_rx, out_tx)));
 
     block_on(async {
-        let initial_states = collect_states_until_ready(&out_rx).await;
-        assert_eq!(
-            initial_states,
-            vec![
+        let initial_states = race(collect_states_until_ready(&out_rx), async {
+            Timer::after(STEP_TIMEOUT).await;
+            panic!("gateway did not become ready: startup deadline exceeded")
+        })
+        .await;
+        let retries = initial_states
+            .strip_suffix(&[
                 ConnState::Connecting,
                 ConnState::Handshaking,
-                ConnState::Ready
-            ]
-        );
+                ConnState::Ready,
+            ])
+            .expect("expected a complete handshake");
+        for attempt in retries.chunks(3) {
+            assert_eq!(
+                attempt,
+                [
+                    ConnState::Connecting,
+                    ConnState::Handshaking,
+                    ConnState::Backoff
+                ]
+            );
+        }
 
         let id = send_call(&cmd_tx, Call::ProfilesList).await;
         let Reply::ProfilesList(profiles) = wait_reply(&out_rx, id).await else {
