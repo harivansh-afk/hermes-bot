@@ -25,25 +25,20 @@ jobs:
         run: |
           version=$(nix eval --raw .#hermes-bot.version)
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          auth="Authorization: token $TOKEN"
           api="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases"
-          status=$(curl -sS -H "$auth" -o /dev/null -w '%{http_code}' "$api/tags/v$version")
-          if [[ $status == 200 ]]; then
-            for file in Hermes.dmg Hermes.dmg.sha256; do
-              curl -fsSL -H "$auth" -o "$file" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$version/$file"
-            done
-            shasum -a 256 -c Hermes.dmg.sha256
-            xcrun stapler validate Hermes.dmg
-            echo "existing=true" >> "$GITHUB_OUTPUT"
-          else
-            [[ $status == 404 ]]
-          fi
+          status=$(curl -sS -H "Authorization: token $TOKEN" -o /dev/null -w '%{http_code}' "$api/tags/v$version")
+          case "$status" in
+            200) echo "existing=true" >> "$GITHUB_OUTPUT" ;;
+            404) echo "existing=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Release lookup failed: HTTP $status" >&2; exit 1 ;;
+          esac
       - name: Build, sign and notarize
-        if: steps.release.outputs.existing != 'true'
+        if: steps.release.outputs.existing == 'false'
         run: |
           bash ci/release-macos.sh
           shasum -a 256 Hermes.dmg > Hermes.dmg.sha256
       - uses: actions/upload-artifact@c6a366c94c3e0affe28c06c8df20a878f24da3cf
+        if: steps.release.outputs.existing == 'false'
         with:
           name: Hermes
           path: |
@@ -58,11 +53,28 @@ jobs:
       VERSION: ${{ needs.build.outputs.version }}
     steps:
       - uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a
+        if: needs.build.outputs.existing == 'false'
         with:
           name: Hermes
+      - name: Restore the published DMG from Forgejo
+        if: needs.build.outputs.existing == 'true'
+        shell: bash
+        run: |
+          base="https://git.harivan.sh/$GITHUB_REPOSITORY/releases/download/v$VERSION"
+          printf 'url=%s\n\n' "$base" | git credential fill |
+            sed -n 's/^password=/Authorization: token /p' |
+            curl -fsS -H @- -O "$base/Hermes.dmg" -O "$base/Hermes.dmg.sha256"
       - run: sha256sum -c Hermes.dmg.sha256
+      - uses: actions/upload-artifact@c6a366c94c3e0affe28c06c8df20a878f24da3cf
+        if: needs.build.outputs.existing == 'true'
+        with:
+          name: Hermes
+          path: |
+            Hermes.dmg
+            Hermes.dmg.sha256
+          if-no-files-found: error
       - name: Publish the Forgejo release
-        if: needs.build.outputs.existing != 'true'
+        if: needs.build.outputs.existing == 'false'
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
