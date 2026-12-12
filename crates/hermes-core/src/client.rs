@@ -5,8 +5,8 @@ use hermes_proto::{
     ConnState, CronAction, CronJob, CronListParams, CronManageParams, CronSubmitParams, Envelope,
     Event, FileAttachParams, ImageAttachBytesParams, Json, McpRuntimeStatus, McpServerRow,
     McpServersStatusParams, MessageReactParams, ModelOptionProvider, ModelOptionsParams,
-    ModelOptionsReply, PluginRow, ProfileRow, ProfilesConfigureReply, ProfilesCreateParams,
-    ProfilesListReply, PromptAttachment, PromptSubmitParams, Reply, RpcError,
+    ModelOptionsReply, PluginRow, ProfileRow, ProfilesConfigureParams, ProfilesConfigureReply,
+    ProfilesCreateParams, ProfilesListReply, PromptAttachment, PromptSubmitParams, Reply, RpcError,
     SessionCreateChatParams, SessionCreateParams, SessionEventsSinceParams,
     SessionEventsSinceReply, SessionInterruptParams, SessionListParams, SessionListReply,
     SessionListRow, SessionMutateParams, SessionMutateReply, SessionResumeParams, SessionScope,
@@ -19,8 +19,9 @@ use crate::chat::{
 };
 use crate::meta::{BotMeta, BotMetaPatch, empty_object, json_object};
 use crate::roster::{
-    Attention, BotSummary, ChatSummary, Creation, Link, McpServer, McpStatus, ModelChoice, Plugin,
-    ReactionTarget, Routine, RoutineState, SavedBot, SavedRoster, ServerReply, SlashCommand,
+    Attention, BotSummary, ChatSummary, Creation, Link, McpServer, McpStatus, ModelChoice,
+    ModelConfirm, Plugin, ReactionTarget, Routine, RoutineState, SavedBot, SavedRoster,
+    ServerReply, SlashCommand,
 };
 use crate::row::{ActivityLine, Attachment, Question, Row, RowBody, RowId, Step};
 use crate::schedule::schedule_words;
@@ -100,9 +101,12 @@ pub enum Input {
     },
     ListModels,
     PickModel {
+        profile: String,
         model: String,
-        provider: Option<String>,
+        provider: String,
+        confirmed: bool,
     },
+    DismissModelConfirm,
     SetLook {
         profile: String,
         shape: String,
@@ -220,6 +224,11 @@ enum Purpose {
         profile: String,
         session_id: Option<String>,
     },
+    PickModel {
+        profile: String,
+        model: String,
+        provider: String,
+    },
     ConfigureBot {
         profile: String,
         patch: BotMetaPatch,
@@ -304,6 +313,7 @@ pub struct Client {
     creation: Creation,
     plugins: Option<Vec<Plugin>>,
     models: Vec<ModelChoice>,
+    model_confirm: Option<ModelConfirm>,
     model_aliases: BTreeMap<String, (String, String)>,
     commands: Vec<SlashCommand>,
     clarify_batch: bool,
@@ -327,6 +337,7 @@ impl Client {
             creation: Creation::Idle,
             plugins: None,
             models: Vec::new(),
+            model_confirm: None,
             model_aliases: BTreeMap::new(),
             commands: Vec::new(),
             clarify_batch: false,
@@ -416,18 +427,8 @@ impl Client {
         &self.models
     }
 
-    pub fn selected_model(&self) -> Option<&str> {
-        let bot = self.selected_bot()?;
-        if let Some(chat) = bot.active_chat()
-            && !chat.model.is_empty()
-        {
-            return Some(chat.model.as_str());
-        }
-        (!bot.model.is_empty()).then_some(bot.model.as_str())
-    }
-
-    pub fn pending_model(&self) -> Option<&str> {
-        self.selected_bot()?.active_chat()?.pending_model.as_deref()
+    pub fn model_confirm(&self) -> Option<&ModelConfirm> {
+        self.model_confirm.as_ref()
     }
 
     pub fn creation(&self) -> &Creation {
@@ -559,7 +560,13 @@ impl Client {
                 session_id,
             } => self.delete_chat(&profile, &session_id),
             Input::ListModels => self.list_models(),
-            Input::PickModel { model, provider } => self.pick_model(model, provider),
+            Input::PickModel {
+                profile,
+                model,
+                provider,
+                confirmed,
+            } => self.pick_model(profile, model, provider, confirmed),
+            Input::DismissModelConfirm => self.model_confirm = None,
             Input::SetLook {
                 profile,
                 shape,
@@ -828,6 +835,22 @@ impl Client {
 
     fn reply_admin(&mut self, pair: (Purpose, Result<Reply, RpcError>)) {
         match pair {
+            (
+                Purpose::PickModel {
+                    profile,
+                    model,
+                    provider,
+                },
+                Ok(Reply::ProfilesConfigure(reply)),
+            ) => self.model_picked(
+                ModelConfirm {
+                    profile,
+                    model,
+                    provider,
+                    message: String::new(),
+                },
+                reply,
+            ),
             (
                 Purpose::ConfigureBot {
                     profile,
@@ -1397,9 +1420,6 @@ impl Client {
                 }
                 if let Some(model) = &updated.model {
                     chat.model.clone_from(model);
-                    if chat.pending_model.as_deref() == Some(model.as_str()) {
-                        chat.pending_model = None;
-                    }
                 }
                 if let Some(provider) = &updated.provider {
                     chat.provider.clone_from(provider);
@@ -1871,19 +1891,6 @@ impl Client {
         if let Some(unread) = res.unread {
             chat.unread = unread;
         }
-        if res.operation == "model" {
-            if res.status.as_deref() == Some("deferred") {
-                chat.pending_model = res.model;
-            } else {
-                if let Some(model) = res.model {
-                    chat.model = model;
-                }
-                if let Some(provider) = res.provider {
-                    chat.provider = provider;
-                }
-                chat.pending_model = None;
-            }
-        }
     }
 
     fn list_models(&mut self) {
@@ -1940,21 +1947,39 @@ impl Client {
         })
     }
 
-    fn pick_model(&mut self, model: String, provider: Option<String>) {
+    fn pick_model(&mut self, profile: String, model: String, provider: String, confirmed: bool) {
+        self.model_confirm = None;
         if self.link != Link::Online {
             return;
         }
-        let Some((profile, session_id)) = self.selected_chat_pair() else {
-            return;
+        let params = ProfilesConfigureParams {
+            name: profile.clone(),
+            ui_meta: None,
+            ui_meta_expected_revisions: None,
+            description: None,
+            model: Some(model.clone()),
+            provider: Some(provider.clone()),
+            confirm_expensive_model: confirmed,
         };
-        let mut payload = empty_object();
-        if let Json::Object(map) = &mut payload {
-            map.insert("model".to_owned(), Json::String(model));
-            if let Some(prov) = provider.filter(|p| !p.is_empty()) {
-                map.insert("provider".to_owned(), Json::String(prov));
-            }
+        self.call(
+            Purpose::PickModel {
+                profile,
+                model,
+                provider,
+            },
+            Call::ProfilesConfigure(params),
+        );
+    }
+
+    fn model_picked(&mut self, confirm: ModelConfirm, reply: ProfilesConfigureReply) {
+        if reply.confirm_required {
+            self.model_confirm = Some(ModelConfirm {
+                message: reply.confirm_message.unwrap_or_default(),
+                ..confirm
+            });
+        } else if reply.applied.model == Some(true) {
+            self.refresh_profiles();
         }
-        self.mutate_chat(&profile, &session_id, "model", payload, true);
     }
 
     fn patch_bot_meta(&mut self, profile: &str, patch: BotMetaPatch) {
@@ -2566,9 +2591,6 @@ fn apply_session_info_meta(chat: &mut BotChat, info: &hermes_proto::SessionInfo)
     }
     if let Some(model) = info.model.as_ref().filter(|m| !m.is_empty()) {
         chat.model.clone_from(model);
-        if chat.pending_model.as_deref() == Some(model.as_str()) {
-            chat.pending_model = None;
-        }
     }
     if let Some(provider) = info.provider.as_ref().filter(|p| !p.is_empty()) {
         chat.provider.clone_from(provider);

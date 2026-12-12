@@ -14,7 +14,7 @@ use gpui_kit::{
 use hermes_avatar::{Color, Identity, pose};
 use hermes_core::{
     Activity, ActivityLine, Attachment, Attention, BotSummary, ChatSummary, Creation, Link,
-    McpServer, ModelChoice, Routine, Row, RowId, SlashCommand, Step,
+    McpServer, ModelChoice, ModelConfirm, Routine, Row, RowId, SlashCommand, Step,
 };
 
 use crate::avatar::Avatar;
@@ -35,7 +35,7 @@ use crate::header::{ChatHeader, chat_header};
 use crate::inspector::{
     DetailsCallbacks, DetailsPanel, DetailsTab, SkillItem, StringHandler, inspector,
 };
-use crate::model_menu::PickModelHandler;
+use crate::model_menu::{ChooseModelHandler, ModelMenu, ModelState, PickModelHandler};
 use crate::motion::WindowPrefs;
 use crate::new_bot::{CreateBotHandler, NewBot, NewBotConfig};
 use crate::palette::{CommandPalette, PaletteAction, PaletteChoice, PaletteSpec};
@@ -159,6 +159,7 @@ pub struct BotWindow {
     hidden_expanded: bool,
     rail_chats_open: bool,
     context_menu: Option<ContextMenuState>,
+    model: ModelState,
     confirm: Option<ConfirmSpec>,
     name_prompt: Option<Entity<NamePrompt>>,
     inline_rename: Option<(InlineRenameTarget, Entity<InputState>, Subscription)>,
@@ -196,7 +197,6 @@ impl BotWindow {
             let mut composer = Composer::new(placeholder, appearance, on_send, window, cx);
             composer.set_running(running, cx);
             composer.set_bot_color(bot_color, cx);
-            composer.set_model(bot_model, cx);
             composer.set_on_draft_change(Rc::new(move |text, window, cx| {
                 composer_entity.update(cx, |this, cx| this.record_draft(text, window, cx));
             }));
@@ -281,6 +281,10 @@ impl BotWindow {
             hidden_expanded: false,
             rail_chats_open: false,
             context_menu: None,
+            model: ModelState {
+                current: bot_model,
+                ..ModelState::default()
+            },
             confirm: None,
             name_prompt: None,
             inline_rename: None,
@@ -1005,6 +1009,7 @@ impl BotWindow {
             composer.set_placeholder(placeholder, window, cx);
             composer.close_popups(cx);
         });
+        self.model.menu = None;
         self.restore_current_draft(window, cx);
         self.routines = None;
         self.skills = None;
@@ -1029,6 +1034,9 @@ impl BotWindow {
         }
         if let Some(palette) = &self.palette {
             palette.update(cx, |palette, cx| palette.set_appearance(appearance, cx));
+        }
+        if let Some((menu, _)) = &self.model.menu {
+            menu.update(cx, |menu, cx| menu.set_appearance(appearance, cx));
         }
         if let Some(sheet) = &self.shortcuts {
             sheet.update(cx, |sheet, cx| sheet.set_appearance(appearance, cx));
@@ -1117,20 +1125,77 @@ impl BotWindow {
     }
 
     pub fn set_models(&mut self, models: &[ModelChoice], cx: &mut Context<Self>) {
-        self.composer
-            .update(cx, |composer, cx| composer.set_models(models, cx));
-    }
-
-    pub fn set_selected_model(&mut self, model: Option<String>, cx: &mut Context<Self>) {
-        if let Some(model) = model {
-            self.composer
-                .update(cx, |composer, cx| composer.set_model(model, cx));
+        self.model.models = models.to_vec();
+        if let Some((menu, _)) = &self.model.menu {
+            menu.update(cx, |menu, cx| menu.set_models(models, cx));
         }
+        cx.notify();
     }
 
-    pub fn set_pending_model(&mut self, pending: Option<String>, cx: &mut Context<Self>) {
-        self.composer
-            .update(cx, |composer, cx| composer.set_pending_model(pending, cx));
+    pub fn set_model_confirm(&mut self, confirm: Option<ModelConfirm>, cx: &mut Context<Self>) {
+        if confirm == self.model.confirm {
+            return;
+        }
+        self.model.confirm.clone_from(&confirm);
+        let Some(confirm) = confirm else {
+            return;
+        };
+        let Some(on_pick) = self.model.on_pick.clone() else {
+            return;
+        };
+        let label = self.model.label(&confirm.model);
+        let choice = ModelChoice {
+            label: label.clone(),
+            model: confirm.model,
+            provider: confirm.provider,
+        };
+        let profile = confirm.profile;
+        self.confirm = Some(ConfirmSpec {
+            title: format!("Use {label}?").into(),
+            body: confirm.message.into(),
+            confirm_label: "Use model".into(),
+            danger: false,
+            on_confirm: Rc::new(move |window, cx| on_pick(&profile, &choice, true, window, cx)),
+        });
+        cx.notify();
+    }
+
+    fn set_current_model(&mut self, model: String, cx: &mut Context<Self>) {
+        if let Some((menu, _)) = &self.model.menu {
+            menu.update(cx, |menu, cx| menu.set_current_model(model.clone(), cx));
+        }
+        self.model.current = model;
+        cx.notify();
+    }
+
+    fn open_model_menu(
+        &mut self,
+        anchor: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(handler) = self.model.on_open.clone() {
+            handler(window, cx);
+        }
+        let on_pick = self.model.on_pick.clone();
+        let profile = self.selected.clone().unwrap_or_default();
+        let on_choose: ChooseModelHandler = Rc::new(move |choice, window, cx| {
+            if let Some(on_pick) = &on_pick {
+                on_pick(&profile, &choice, false, window, cx);
+            }
+        });
+        let on_close = Self::handler(cx, |this, window, cx| {
+            this.model.menu = None;
+            this.restore_focus(window, cx);
+            cx.notify();
+        });
+        let models = self.model.models.clone();
+        let current = self.model.current.clone();
+        let appearance = self.appearance;
+        let menu = cx
+            .new(|cx| ModelMenu::new(models, current, appearance, on_choose, on_close, window, cx));
+        self.model.menu = Some((menu, anchor));
+        cx.notify();
     }
 
     pub fn set_attachments(&mut self, attachments: &[Attachment], cx: &mut Context<Self>) {
@@ -1191,14 +1256,16 @@ impl BotWindow {
             .update(cx, |c, _| c.set_on_send_with_attachments(handler));
     }
 
-    pub fn set_on_open_models(&mut self, handler: ClickHandler, cx: &mut Context<Self>) {
-        self.composer
-            .update(cx, |c, _| c.set_on_open_models(handler));
+    pub fn set_on_open_models(&mut self, handler: ClickHandler) {
+        self.model.on_open = Some(handler);
     }
 
-    pub fn set_on_pick_model(&mut self, handler: PickModelHandler, cx: &mut Context<Self>) {
-        self.composer
-            .update(cx, |c, _| c.set_on_pick_model(handler));
+    pub fn set_on_pick_model(&mut self, handler: PickModelHandler) {
+        self.model.on_pick = Some(handler);
+    }
+
+    pub fn set_on_dismiss_model_confirm(&mut self, handler: ClickHandler) {
+        self.model.on_dismiss_confirm = Some(handler);
     }
 
     pub fn set_on_pick_file(&mut self, handler: ClickHandler, cx: &mut Context<Self>) {
@@ -1494,6 +1561,12 @@ impl BotWindow {
                 .on_open_file
                 .clone()
                 .unwrap_or_else(|| Rc::new(|_, _, _| {})),
+            on_open_model: Rc::new({
+                let entity = cx.entity();
+                move |anchor, window, cx| {
+                    entity.update(cx, |this, cx| this.open_model_menu(anchor, window, cx));
+                }
+            }),
         }
     }
 
@@ -1514,8 +1587,8 @@ impl BotWindow {
         self.composer.update(cx, |composer, cx| {
             composer.set_running(running, cx);
             composer.set_bot_color(color, cx);
-            composer.set_model(model, cx);
         });
+        self.set_current_model(model, cx);
         self.transcript.update(cx, |transcript, cx| {
             transcript.set_bot_identity(identity, cx);
             transcript.set_activity(&activity, cx);
@@ -1757,6 +1830,7 @@ impl BotWindow {
                     mcp_servers: self.mcp_servers.as_deref(),
                     steps: &self.steps,
                     rows: &self.rows,
+                    model: self.model.label(&self.model.current),
                     tab: self.details_tab,
                     name_editor: self.name_editor.as_ref().map(|(e, _)| e),
                     avatar_t: self.avatar_t,
@@ -2570,6 +2644,36 @@ impl Render for BotWindow {
                 })
                 .into_any_element()
             });
+        let model_menu_el = self.model.menu.clone().map(|(menu, anchor)| {
+            let dismiss = Self::handler(cx, |this, window, cx| {
+                this.model.menu = None;
+                this.restore_focus(window, cx);
+                cx.notify();
+            });
+            let anchor = Bounds {
+                origin: tokens::unzoom_point(anchor.origin),
+                size: tokens::unzoom_size(anchor.size),
+            };
+            let viewport_h = tokens::unzoom(window.viewport_size().height);
+            let below = f32::from(anchor.bottom()) + tokens::MENU_ANCHOR_GAP;
+            let fits_below =
+                below + tokens::MODEL_MENU_MAX_HEIGHT + tokens::MENU_VIEWPORT_MARGIN <= viewport_h;
+            let above = viewport_h - f32::from(anchor.top()) + tokens::MENU_ANCHOR_GAP;
+            div()
+                .id("model-menu-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| dismiss(window, cx))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(f32::from(anchor.right()) - tokens::MODEL_MENU_WIDTH))
+                        .when(fits_below, |d| d.top(px(below)))
+                        .when(!fits_below, |d| d.bottom(px(above)))
+                        .child(menu),
+                )
+        });
         let menu_el = self.context_menu.as_ref().map(|menu| {
             let dismiss = Self::handler(cx, |this, _, cx| {
                 this.context_menu = None;
@@ -2596,8 +2700,13 @@ impl Render for BotWindow {
             context_menu_overlay(&menu, viewport, palette, dismiss, on_submenu).into_any_element()
         });
         let confirm_el = self.confirm.clone().map(|spec| {
-            let on_close = Self::handler(cx, |this, _, cx| {
+            let on_close = Self::handler(cx, |this, window, cx| {
                 this.confirm = None;
+                if this.model.confirm.take().is_some()
+                    && let Some(dismiss) = this.model.on_dismiss_confirm.clone()
+                {
+                    dismiss(window, cx);
+                }
                 cx.notify();
             });
             confirm_dialog(&spec, palette, on_close, window, cx).into_any_element()
@@ -2724,6 +2833,7 @@ impl Render for BotWindow {
             .child(main)
             .children(rail_popover)
             .children(menu_el)
+            .children(model_menu_el)
             .children(self.new_bot.clone())
             .children(self.avatar_editor.clone())
             .children(self.name_prompt.clone())

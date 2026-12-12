@@ -5,7 +5,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use hermes_core::ModelChoice;
+use hermes_core::{ModelChoice, ModelConfirm};
 
 use crate::form::field_editor_style;
 use crate::icon::{Icon, icon};
@@ -14,7 +14,8 @@ use crate::surface::PopoverSurface as _;
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
-pub type PickModelHandler = Rc<dyn Fn(String, Option<String>, &mut Window, &mut App)>;
+pub type PickModelHandler = Rc<dyn Fn(&str, &ModelChoice, bool, &mut Window, &mut App)>;
+pub(crate) type ChooseModelHandler = Rc<dyn Fn(ModelChoice, &mut Window, &mut App)>;
 
 const FILTER_PLACEHOLDER: &str = "Filter models...";
 const LOADING_MODELS: &str = "Loading models...";
@@ -26,7 +27,7 @@ pub(crate) struct ModelMenu {
     current_model: String,
     highlighted: usize,
     appearance: Appearance,
-    on_pick: PickModelHandler,
+    on_choose: ChooseModelHandler,
     on_close: ClickHandler,
     _subscription: Subscription,
 }
@@ -36,7 +37,7 @@ impl ModelMenu {
         models: Vec<ModelChoice>,
         current_model: String,
         appearance: Appearance,
-        on_pick: PickModelHandler,
+        on_choose: ChooseModelHandler,
         on_close: ClickHandler,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -76,7 +77,7 @@ impl ModelMenu {
             current_model,
             highlighted,
             appearance,
-            on_pick,
+            on_choose,
             on_close,
             _subscription: subscription,
         }
@@ -144,8 +145,7 @@ impl ModelMenu {
         let Some(choice) = self.models.get(idx).cloned() else {
             return;
         };
-        let provider = (!choice.provider.is_empty()).then_some(choice.provider);
-        (self.on_pick)(choice.model, provider, window, cx);
+        (self.on_choose)(choice, window, cx);
         (self.on_close)(window, cx);
     }
 
@@ -237,7 +237,7 @@ impl Render for ModelMenu {
             .w(px(tokens::MODEL_MENU_WIDTH))
             .max_h(px(tokens::MODEL_MENU_MAX_HEIGHT))
             .p(px(tokens::MENU_PAD))
-            .rounded(px(tokens::RADIUS_OVERLAY))
+            .rounded(px(tokens::RADIUS_MENU))
             .popover_surface(palette)
             .flex()
             .flex_col()
@@ -307,8 +307,7 @@ fn model_row(
     palette: Palette,
     entity: Entity<ModelMenu>,
 ) -> AnyElement {
-    let show_subtitle =
-        choice.label != choice.model && choice.label != crate::composer::short_model(&choice.model);
+    let show_subtitle = choice.label != choice.model && choice.label != short_model(&choice.model);
     let subtitle = choice.model.clone();
     let label = choice.label.clone();
     div()
@@ -318,8 +317,8 @@ fn model_row(
         .aria_label(label.clone())
         .aria_selected(is_current)
         .h(px(tokens::MENU_ROW_HEIGHT))
-        .px(px(tokens::ROUTINE_ROW_PAD_X))
-        .rounded(px(tokens::RADIUS_ROW))
+        .px(px(tokens::MENU_ROW_PAD_X))
+        .rounded(px(tokens::RADIUS_MENU_ITEM))
         .when(is_highlighted, |d| d.bg(rgba(palette.bg_active)))
         .hover(|s| s.bg(rgba(palette.bg_hover)))
         .cursor_pointer()
@@ -375,6 +374,39 @@ fn model_row(
         .into_any_element()
 }
 
+#[derive(Default)]
+pub(crate) struct ModelState {
+    pub models: Vec<ModelChoice>,
+    pub current: String,
+    pub on_open: Option<ClickHandler>,
+    pub on_pick: Option<PickModelHandler>,
+    pub on_dismiss_confirm: Option<ClickHandler>,
+    pub confirm: Option<ModelConfirm>,
+    pub menu: Option<(Entity<ModelMenu>, Bounds<Pixels>)>,
+}
+
+impl ModelState {
+    pub(crate) fn label(&self, model: &str) -> String {
+        self.models
+            .iter()
+            .find(|choice| choice.model == model)
+            .map_or_else(
+                || short_model(model).to_owned(),
+                |choice| choice.label.clone(),
+            )
+    }
+}
+
+pub(crate) fn short_model(model: &str) -> &str {
+    model
+        .trim()
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .trim()
+}
+
 pub(crate) struct ProviderGroup {
     pub(crate) provider: String,
     pub(crate) indices: Vec<usize>,
@@ -423,8 +455,17 @@ fn display_provider_name(provider: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{filter_model_indices, group_by_provider};
+    use super::{filter_model_indices, group_by_provider, short_model};
     use hermes_core::ModelChoice;
+
+    #[test]
+    fn short_model_takes_last_path_segment() {
+        assert_eq!(short_model("anthropic/claude-sonnet-4"), "claude-sonnet-4");
+        assert_eq!(short_model("openrouter/openai/gpt-5"), "gpt-5");
+        assert_eq!(short_model("fake-model"), "fake-model");
+        assert_eq!(short_model("provider/model/"), "model");
+        assert_eq!(short_model("  "), "");
+    }
 
     fn sample_models() -> Vec<ModelChoice> {
         vec![

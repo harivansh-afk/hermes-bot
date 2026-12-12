@@ -325,6 +325,12 @@ pub struct ProfilesConfigureParams {
     pub ui_meta_expected_revisions: Option<BTreeMap<String, u64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub confirm_expensive_model: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -594,6 +600,7 @@ pub struct ProfilesConfigureApplied {
     pub ui_meta_revisions: Option<BTreeMap<String, u64>>,
     pub ui_meta_conflicts: Option<BTreeMap<String, UiMetaConflict>>,
     pub description: Option<bool>,
+    pub model: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -601,6 +608,9 @@ pub struct ProfilesConfigureReply {
     pub ok: bool,
     #[serde(default)]
     pub applied: ProfilesConfigureApplied,
+    #[serde(default)]
+    pub confirm_required: bool,
+    pub confirm_message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

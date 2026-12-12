@@ -388,7 +388,7 @@ mod tests {
         SessionScope, SessionTranscriptParams, SubmitPromptParams,
     };
 
-    const FIXTURES: [(&str, &str); 20] = [
+    const FIXTURES: [(&str, &str); 21] = [
         ("text", include_str!("../../../fixtures/text.jsonl")),
         (
             "reasoning",
@@ -417,6 +417,10 @@ mod tests {
         (
             "profile_look",
             include_str!("../../../fixtures/profile_look.jsonl"),
+        ),
+        (
+            "profile_model",
+            include_str!("../../../fixtures/profile_model.jsonl"),
         ),
         (
             "clarify_batch",
@@ -489,6 +493,11 @@ mod tests {
                 }),
                 ui_meta_expected_revisions: params.get("ui_meta_expected_revisions").map(map_u64),
                 description: opt_str(&params["description"]),
+                model: opt_str(&params["model"]),
+                provider: opt_str(&params["provider"]),
+                confirm_expensive_model: params["confirm_expensive_model"]
+                    .as_bool()
+                    .unwrap_or(false),
             }),
             "cron.manage" => match params["action"].as_str().unwrap() {
                 "list" => Call::CronList(CronListParams {

@@ -35,14 +35,21 @@ fn click(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, id: impl Into<Ele
 }
 
 fn verify_model_picker(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, http: &HttpClient) {
-    wait_until(cx, handle, "initial model label", |window| {
-        window
-            .try_find("composer-model")
-            .and_then(|el| el.label().map(str::to_owned))
-            .as_deref()
-            == Some("fake-model")
-    });
-    click(cx, handle, "composer-model");
+    click(cx, handle, "chat-header-identity");
+    wait_until(
+        cx,
+        handle,
+        "initial model label on a settled panel",
+        |window| {
+            window
+                .try_find("inspector")
+                .is_some_and(|el| el.bounds().size.width >= px(319.0))
+                && window
+                    .try_find("inspector-model-button")
+                    .is_some_and(|el| el.visible() && el.label() == Some("fake-model"))
+        },
+    );
+    click(cx, handle, "inspector-model-button");
     wait_until(cx, handle, "model menu populated", |window| {
         window.try_find("model-menu").is_some()
             && window.try_find(("model-menu-item", 0usize)).is_some()
@@ -56,10 +63,11 @@ fn verify_model_picker(cx: &mut HeadlessAppContext, handle: AnyWindowHandle, htt
     wait_until(cx, handle, "picked model applied", |window| {
         window.try_find("model-menu").is_none()
             && window
-                .try_find("composer-model")
+                .try_find("inspector-model-button")
                 .and_then(|el| el.label().map(str::to_owned))
                 .is_some_and(|label| label == "a1" || label == "alpha-1")
     });
+    click(cx, handle, "inspector-close");
 
     send(cx, handle, "verify picked model on server");
     wait_until(cx, handle, "reply on picked model", |window| {

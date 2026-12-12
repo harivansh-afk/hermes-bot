@@ -13,10 +13,9 @@ use gpui_kit::{
     *,
 };
 use hermes_avatar::Color;
-use hermes_core::{Attachment, ModelChoice, SlashCommand};
+use hermes_core::{Attachment, SlashCommand};
 
 use crate::icon::{Icon, icon};
-use crate::model_menu::{ModelMenu, PickModelHandler};
 use crate::motion::{RoundButton, round_button};
 use crate::settings::BusySend;
 use crate::sidebar::ClickHandler;
@@ -38,10 +37,6 @@ pub struct Composer {
     input: Entity<TextareaState>,
     appearance: Appearance,
     bot_color: Color,
-    model: String,
-    pending_model: Option<String>,
-    models: Vec<ModelChoice>,
-    model_menu: Option<Entity<ModelMenu>>,
     attach_menu_open: bool,
     attachments: Vec<Attachment>,
     reply: Option<String>,
@@ -61,8 +56,6 @@ pub struct Composer {
     on_send: SendHandler,
     on_send_with_attachments: Option<SendAttachmentsHandler>,
     on_interrupt: Option<InterruptHandler>,
-    on_open_models: Option<ClickHandler>,
-    on_pick_model: Option<PickModelHandler>,
     on_pick_file: Option<ClickHandler>,
     on_pick_image: Option<ClickHandler>,
     on_detach: Option<DetachHandler>,
@@ -111,10 +104,6 @@ impl Composer {
             input,
             appearance,
             bot_color: Color::Blue,
-            model: String::new(),
-            pending_model: None,
-            models: Vec::new(),
-            model_menu: None,
             attach_menu_open: false,
             attachments: Vec::new(),
             reply: None,
@@ -134,8 +123,6 @@ impl Composer {
             on_send: Box::new(on_send),
             on_send_with_attachments: None,
             on_interrupt: None,
-            on_open_models: None,
-            on_pick_model: None,
             on_pick_file: None,
             on_pick_image: None,
             on_detach: None,
@@ -205,9 +192,6 @@ impl Composer {
             state.set_editor_style(editor_style(appearance));
             cx.notify();
         });
-        if let Some(menu) = &self.model_menu {
-            menu.update(cx, |menu, cx| menu.set_appearance(appearance, cx));
-        }
         cx.notify();
     }
 
@@ -216,36 +200,6 @@ impl Composer {
             return;
         }
         self.bot_color = color;
-        cx.notify();
-    }
-
-    pub fn set_model(&mut self, model: String, cx: &mut Context<Self>) {
-        if self.model == model {
-            return;
-        }
-        self.model = model.clone();
-        if let Some(menu) = &self.model_menu {
-            menu.update(cx, |menu, cx| menu.set_current_model(model, cx));
-        }
-        cx.notify();
-    }
-
-    pub fn set_pending_model(&mut self, pending: Option<String>, cx: &mut Context<Self>) {
-        if self.pending_model == pending {
-            return;
-        }
-        self.pending_model = pending;
-        cx.notify();
-    }
-
-    pub fn set_models(&mut self, models: &[ModelChoice], cx: &mut Context<Self>) {
-        if self.models == models {
-            return;
-        }
-        self.models = models.to_vec();
-        if let Some(menu) = &self.model_menu {
-            menu.update(cx, |menu, cx| menu.set_models(models, cx));
-        }
         cx.notify();
     }
 
@@ -306,14 +260,6 @@ impl Composer {
         self.on_send_with_attachments = Some(handler);
     }
 
-    pub fn set_on_open_models(&mut self, handler: ClickHandler) {
-        self.on_open_models = Some(handler);
-    }
-
-    pub fn set_on_pick_model(&mut self, handler: PickModelHandler) {
-        self.on_pick_model = Some(handler);
-    }
-
     pub fn set_on_pick_file(&mut self, handler: ClickHandler) {
         self.on_pick_file = Some(handler);
     }
@@ -343,7 +289,7 @@ impl Composer {
     }
 
     pub fn close_popups(&mut self, cx: &mut Context<Self>) {
-        let changed = self.model_menu.take().is_some() || self.attach_menu_open;
+        let changed = self.attach_menu_open;
         self.attach_menu_open = false;
         if changed {
             cx.notify();
@@ -434,40 +380,7 @@ impl Composer {
         cx.notify();
     }
 
-    fn toggle_model_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.attach_menu_open = false;
-        if self.model_menu.take().is_some() {
-            self.focus(window, cx);
-            cx.notify();
-            return;
-        }
-        if let Some(handler) = self.on_open_models.clone() {
-            handler(window, cx);
-        }
-        let entity = cx.entity();
-        let on_pick: PickModelHandler = match self.on_pick_model.clone() {
-            Some(handler) => handler,
-            None => Rc::new(|_, _, _, _| {}),
-        };
-        let on_close: ClickHandler = Rc::new(move |window, cx| {
-            entity.update(cx, |this, cx| {
-                this.model_menu = None;
-                this.focus(window, cx);
-                cx.notify();
-            });
-        });
-        let models = self.models.clone();
-        let current = self.model.clone();
-        let appearance = self.appearance;
-        self.model_menu =
-            Some(cx.new(|cx| {
-                ModelMenu::new(models, current, appearance, on_pick, on_close, window, cx)
-            }));
-        cx.notify();
-    }
-
     fn toggle_attach_menu(&mut self, cx: &mut Context<Self>) {
-        self.model_menu = None;
         self.attach_menu_open = !self.attach_menu_open;
         cx.notify();
     }
@@ -605,24 +518,10 @@ impl Composer {
         }
         false
     }
-
-    fn display_model_name(&self) -> (String, bool) {
-        if let Some(pending) = &self.pending_model {
-            return (self.resolve_label(pending), true);
-        }
-        (self.resolve_label(&self.model), false)
-    }
-
-    fn resolve_label(&self, model: &str) -> String {
-        if let Some(choice) = self.models.iter().find(|c| c.model == model) {
-            return choice.label.clone();
-        }
-        short_model(model).to_owned()
-    }
 }
 
 impl Composer {
-    fn measure_rows(&self, text: &str, label: &str, window: &Window) -> Option<usize> {
+    fn measure_rows(&self, text: &str, window: &Window) -> Option<usize> {
         let capsule_w = tokens::chat_column_width(self.pane_width);
         let font = window.text_style().font();
         let run = |len: usize| TextRun {
@@ -634,20 +533,8 @@ impl Composer {
             strikethrough: None,
         };
         let system = window.text_system();
-        let label_w = if label.is_empty() {
-            0.0
-        } else {
-            let shaped = system.shape_line(
-                SharedString::from(label.to_owned()),
-                px(tokens::FONT_SIZE_XS),
-                &[run(label.len())],
-                None,
-            );
-            tokens::unzoom(shaped.width) + tokens::COMPOSER_GAP
-        };
         let one_row_w = capsule_w
-            - 2.0 * (tokens::COMPOSER_PAD_X + tokens::COMPOSER_GAP + tokens::COMPOSER_BUTTON_SIZE)
-            - label_w;
+            - 2.0 * (tokens::COMPOSER_PAD_X + tokens::COMPOSER_GAP + tokens::COMPOSER_BUTTON_SIZE);
         if !text.contains('\n') {
             let shaped = system.shape_line(
                 SharedString::from(text.to_owned()),
@@ -736,9 +623,6 @@ impl Composer {
             .when_some(attach_popup, |d, popup| {
                 d.child(above(div()).left(px(-tokens::BORDER_CONTROL)).child(popup))
             })
-            .when_some(self.model_menu.clone(), |d, menu| {
-                d.child(above(div()).right_0().child(menu))
-            })
             .when_some(slash_popup, |d, popup| {
                 d.child(above(div()).left_0().right_0().child(popup))
             })
@@ -753,8 +637,7 @@ impl Render for Composer {
         let raw_value = self.input.read(cx).value().to_string();
         let has_payload = !raw_value.trim().is_empty() || !self.attachments.is_empty();
         let show_stop = self.running && !has_payload;
-        let (model_label, is_pending) = self.display_model_name();
-        let wrapped_rows = self.measure_rows(&raw_value, &model_label, window);
+        let wrapped_rows = self.measure_rows(&raw_value, window);
         let expanded =
             wrapped_rows.is_some() || !self.attachments.is_empty() || self.reply.is_some();
         self.sync_soft_wrap(expanded, window, cx);
@@ -849,14 +732,6 @@ impl Render for Composer {
             .items_center()
             .gap(px(tokens::COMPOSER_GAP))
             .flex_shrink_0()
-            .when(!model_label.is_empty(), |d| {
-                d.child(model_trigger(
-                    model_label,
-                    is_pending,
-                    palette,
-                    entity.clone(),
-                ))
-            })
             .child(trailing_btn);
         let input_field = self.input_field(focused, palette);
         let reply_bar = self
@@ -1064,48 +939,6 @@ fn action_button(
         window,
         cx,
     )
-}
-
-fn model_trigger(
-    label: String,
-    pending: bool,
-    palette: Palette,
-    entity: Entity<Composer>,
-) -> impl IntoElement {
-    let text_color = if pending {
-        rgba(palette.text_quaternary)
-    } else {
-        rgba(palette.text_tertiary)
-    };
-    let aria = if pending {
-        format!("{label} (pending)")
-    } else {
-        label.clone()
-    };
-    div()
-        .id("composer-model")
-        .test_support()
-        .role(Role::Button)
-        .aria_label(aria)
-        .cursor_pointer()
-        .whitespace_nowrap()
-        .text_size(px(tokens::FONT_SIZE_XS))
-        .line_height(px(tokens::LINE_HEIGHT_XS))
-        .text_color(text_color)
-        .hover(|s| s.text_color(rgb(palette.text_primary)))
-        .on_click(move |_, window, cx| {
-            entity.update(cx, |this, cx| this.toggle_model_menu(window, cx));
-        })
-        .child(
-            div()
-                .id(if pending {
-                    "composer-model-pending"
-                } else {
-                    "composer-model-label"
-                })
-                .test_support()
-                .child(label),
-        )
 }
 
 fn attach_menu(can_attach: bool, palette: Palette, entity: Entity<Composer>) -> AnyElement {
@@ -1540,16 +1373,6 @@ fn image_filename(format: ImageFormat) -> String {
     format!("pasted.{ext}")
 }
 
-pub(crate) fn short_model(model: &str) -> &str {
-    model
-        .trim()
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .unwrap_or("")
-        .trim()
-}
-
 fn editor_style(appearance: Appearance) -> InputEditorStyle {
     let palette = tokens::palette(appearance);
     InputEditorStyle {
@@ -1565,19 +1388,8 @@ fn editor_style(appearance: Appearance) -> InputEditorStyle {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        end_position, filter_slash_commands, format_reply_payload, short_model, slash_query,
-    };
+    use super::{end_position, filter_slash_commands, format_reply_payload, slash_query};
     use hermes_core::SlashCommand;
-
-    #[test]
-    fn short_model_takes_last_path_segment() {
-        assert_eq!(short_model("anthropic/claude-sonnet-4"), "claude-sonnet-4");
-        assert_eq!(short_model("openrouter/openai/gpt-5"), "gpt-5");
-        assert_eq!(short_model("fake-model"), "fake-model");
-        assert_eq!(short_model("provider/model/"), "model");
-        assert_eq!(short_model("  "), "");
-    }
 
     #[test]
     fn reply_payload_formats_markdown_blockquote() {

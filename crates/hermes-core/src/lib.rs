@@ -14,8 +14,9 @@ pub use client::{Client, Effect, Input, Tag};
 pub use partial::close_open_markdown;
 pub use plain::plain_text;
 pub use roster::{
-    Attention, BotSummary, ChatSummary, Creation, Link, McpServer, McpStatus, ModelChoice, Plugin,
-    ReactionTarget, Routine, RoutineState, SavedBot, SavedRoster, ServerReply, SlashCommand,
+    Attention, BotSummary, ChatSummary, Creation, Link, McpServer, McpStatus, ModelChoice,
+    ModelConfirm, Plugin, ReactionTarget, Routine, RoutineState, SavedBot, SavedRoster,
+    ServerReply, SlashCommand,
 };
 pub use row::{
     ActivityLine, Attachment, ChecklistItem, ChecklistStatus, ClarifyItem, MaskedKind, Question,

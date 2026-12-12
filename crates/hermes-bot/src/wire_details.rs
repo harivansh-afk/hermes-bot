@@ -161,20 +161,24 @@ fn wire_composer(
     );
 
     let open_models = ask.clone();
-    view.set_on_open_models(
-        Rc::new(move |_, _| {
-            let _ = open_models.try_send(Input::ListModels);
-        }),
-        cx,
-    );
+    view.set_on_open_models(Rc::new(move |_, _| {
+        let _ = open_models.try_send(Input::ListModels);
+    }));
 
     let pick_model = ask.clone();
-    view.set_on_pick_model(
-        Rc::new(move |model, provider, _, _| {
-            let _ = pick_model.try_send(Input::PickModel { model, provider });
-        }),
-        cx,
-    );
+    view.set_on_pick_model(Rc::new(move |profile, choice, confirmed, _, _| {
+        let _ = pick_model.try_send(Input::PickModel {
+            profile: profile.to_owned(),
+            model: choice.model.clone(),
+            provider: choice.provider.clone(),
+            confirmed,
+        });
+    }));
+
+    let dismiss_confirm = ask.clone();
+    view.set_on_dismiss_model_confirm(Rc::new(move |_, _| {
+        let _ = dismiss_confirm.try_send(Input::DismissModelConfirm);
+    }));
 
     let open_cmds = ask.clone();
     view.set_on_open_commands(
@@ -312,8 +316,7 @@ pub(crate) fn present(
 ) {
     *active_profile.borrow_mut() = client.selected().map(str::to_owned);
     view.set_models(client.models(), cx);
-    view.set_selected_model(client.selected_model().map(str::to_owned), cx);
-    view.set_pending_model(client.pending_model().map(str::to_owned), cx);
+    view.set_model_confirm(client.model_confirm().cloned(), cx);
     view.set_attachments(&client.draft_attachments(), cx);
     view.set_commands(client.commands(), cx);
     view.set_mcp_servers(client.mcp_servers(), cx);

@@ -16,8 +16,8 @@ use hermes_avatar::{
 };
 use hermes_core::{
     Activity, ActivityLine, Attachment, Attention, BotSummary, ChatSummary, Creation, Link,
-    McpServer, McpStatus, ModelChoice, ReactionTarget, Routine, RoutineState, Row, Session,
-    SlashCommand, Step, ToolCall, ToolOutcome,
+    McpServer, McpStatus, ModelChoice, ModelConfirm, ReactionTarget, Routine, RoutineState, Row,
+    Session, SlashCommand, Step, ToolCall, ToolOutcome,
 };
 use hermes_proto::{Envelope, Event, Inbound, Json, MessageComplete, MessageDelta, decode};
 use hermes_ui::{
@@ -1528,9 +1528,6 @@ fn assert_composer_shape_model_and_keys(cx: &mut HeadlessAppContext) {
         assert_eq!(send.size, size(px(28.0), px(28.0)));
         assert_eq!(comp.right() - send.right(), px(8.0));
         assert_eq!(send.center().y, comp.center().y);
-        let model = window.find("composer-model");
-        assert_eq!(model.label(), Some("claude-sonnet-4"));
-        assert_eq!(send.left() - model.bounds().right(), px(8.0));
     });
 
     let sidebar: f32 = cx
@@ -5014,7 +5011,8 @@ fn assert_details_sections_and_routine_dialog(cx: &mut HeadlessAppContext) {
 
 fn assert_composer_states_picker_attachments_reply_drafts_slash(cx: &mut HeadlessAppContext) {
     let sent: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
-    let picked = Rc::new(RefCell::new(Vec::<(String, Option<String>)>::new()));
+    let picked = Rc::new(RefCell::new(Vec::<(String, String, bool)>::new()));
+    let dismissed = Rc::new(Cell::new(0usize));
     let detached: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let opened_models = Rc::new(Cell::new(0usize));
 
@@ -5022,6 +5020,7 @@ fn assert_composer_states_picker_attachments_reply_drafts_slash(cx: &mut Headles
         let sent = sent.clone();
         let picked = picked.clone();
         let detached = detached.clone();
+        let dismissed = dismissed.clone();
         let opened_models = opened_models.clone();
         move |window, cx| {
             cx.new(|cx| {
@@ -5045,16 +5044,17 @@ fn assert_composer_states_picker_attachments_reply_drafts_slash(cx: &mut Headles
                     Rc::new(move |text, _, _| sent.borrow_mut().push(text)),
                     cx,
                 );
-                view.set_on_open_models(
-                    Rc::new(move |_, _| opened_models.set(opened_models.get() + 1)),
-                    cx,
-                );
-                view.set_on_pick_model(
-                    Rc::new(move |model, provider, _, _| {
-                        picked.borrow_mut().push((model, provider));
-                    }),
-                    cx,
-                );
+                view.set_on_open_models(Rc::new(move |_, _| {
+                    opened_models.set(opened_models.get() + 1)
+                }));
+                view.set_on_pick_model(Rc::new(move |profile, choice, confirmed, _, _| {
+                    picked
+                        .borrow_mut()
+                        .push((profile.to_owned(), choice.model.clone(), confirmed));
+                }));
+                view.set_on_dismiss_model_confirm(Rc::new(move |_, _| {
+                    dismissed.set(dismissed.get() + 1);
+                }));
                 view.set_on_detach(
                     Rc::new(move |path, _, _| detached.borrow_mut().push(path.to_owned())),
                     cx,
@@ -5137,14 +5137,32 @@ fn assert_composer_states_picker_attachments_reply_drafts_slash(cx: &mut Headles
     advance(cx, handle, 170);
     drive(cx, handle, |window, cx| {
         assert!(window.try_find("composer-state-send-disabled").is_some());
-        window.click("composer-model", cx);
+        assert!(window.try_find("composer-model").is_none());
+        window.press("cmd-shift-i", cx);
+    });
+    advance(cx, handle, 400);
+    drive(cx, handle, |window, cx| {
+        assert_eq!(
+            window.find("inspector-model-button").bounds().size.height,
+            px(32.0)
+        );
+        window.click("inspector-model-button", cx);
     });
     assert_eq!(opened_models.get(), 1);
     drive(cx, handle, |window, _| {
         let menu = window.find("model-menu").bounds();
-        let composer = window.find("composer").bounds();
+        let button = window.find("inspector-model-button").bounds();
         assert_eq!(menu.size.width, px(260.0));
-        assert!(menu.bottom() <= composer.top());
+        assert_eq!(menu.right(), button.right());
+        assert!(
+            menu.top() == button.bottom() + px(4.0) || menu.bottom() == button.top() - px(4.0),
+            "model menu {menu:?} should sit 4 px from its button {button:?}"
+        );
+        assert_eq!(
+            window.find(("model-menu-item", 1usize)).bounds().top()
+                - window.find(("model-menu-item", 0usize)).bounds().top(),
+            px(34.0)
+        );
         assert_eq!(
             window.find(("model-menu-provider", 0usize)).label(),
             Some("agents-alpha")
@@ -5164,7 +5182,7 @@ fn assert_composer_states_picker_attachments_reply_drafts_slash(cx: &mut Headles
         handle,
         &view,
         BotWindow::set_appearance,
-        "composer-model-menu",
+        "details-model-menu",
     );
     drive(cx, handle, |window, cx| {
         window.click("model-menu-filter", cx);
@@ -5173,16 +5191,36 @@ fn assert_composer_states_picker_attachments_reply_drafts_slash(cx: &mut Headles
     });
     assert_eq!(
         picked.borrow().as_slice(),
-        &[("alpha-2".to_owned(), Some("custom:agents-alpha".to_owned()))]
+        &[("kenny".to_owned(), "alpha-2".to_owned(), false)]
     );
     drive(cx, handle, |_, cx| {
         view.update(cx, |this, cx| {
-            this.set_pending_model(Some("alpha-2".to_owned()), cx);
+            this.set_model_confirm(
+                Some(ModelConfirm {
+                    profile: "kenny".to_owned(),
+                    model: "alpha-2".to_owned(),
+                    provider: "custom:agents-alpha".to_owned(),
+                    message: "alpha-2 costs more than the threshold.".to_owned(),
+                }),
+                cx,
+            );
         });
     });
-    drive(cx, handle, |window, _| {
-        assert!(window.try_find("composer-model-pending").is_some());
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("model-menu").is_none());
+        assert_eq!(window.find("confirm-dialog").label(), Some("Use alpha-2?"));
+        window.click("confirm-accept", cx);
     });
+    assert_eq!(dismissed.get(), 1);
+    assert_eq!(
+        picked.borrow().last(),
+        Some(&("kenny".to_owned(), "alpha-2".to_owned(), true))
+    );
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("confirm-dialog").is_none());
+        window.press("cmd-shift-i", cx);
+    });
+    advance(cx, handle, 400);
 
     let attachments = vec![
         Attachment {
@@ -5205,7 +5243,6 @@ fn assert_composer_states_picker_attachments_reply_drafts_slash(cx: &mut Headles
         assert!(window.try_find("composer-attach-image").is_some());
         window.click("composer-attach", cx);
         view.update(cx, |this, cx| {
-            this.set_pending_model(None, cx);
             this.set_attachments(&attachments, cx);
             this.set_reply(Some("Original bot line".to_owned()), cx);
         });

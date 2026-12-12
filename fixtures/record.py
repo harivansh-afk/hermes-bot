@@ -527,6 +527,40 @@ SCENARIOS = {
             Rpc("profiles.list", {}),
         ],
     ),
+    "profile_model": Scenario(
+        provider=[],
+        steps=[
+            Rpc(
+                "profiles.configure",
+                {"name": PROFILE, "model": "alpha-2", "provider": "custom:agents-alpha"},
+            ),
+            Rpc("profiles.list", {}),
+            Rpc(
+                "profiles.configure",
+                {"name": PROFILE, "model": "openai/gpt-5.5-pro", "provider": "openrouter"},
+            ),
+            Rpc(
+                "profiles.configure",
+                {
+                    "name": PROFILE,
+                    "model": "alpha-1",
+                    "provider": "custom:agents-alpha",
+                    "confirm_expensive_model": True,
+                },
+            ),
+            Rpc("profiles.list", {}),
+        ],
+        extra_config=(
+            "providers:\n"
+            "  agents-alpha:\n"
+            "    name: Agents Alpha\n"
+            "    base_url: {base_url}\n"
+            "    api_key: dummy-key\n"
+            "    models:\n"
+            "      - alpha-1\n"
+            "      - alpha-2\n"
+        ),
+    ),
     "clarify_batch": Scenario(
         provider=[
             ToolCall(

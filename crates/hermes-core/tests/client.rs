@@ -25,6 +25,7 @@ const ADMIN_REFUSED: &str = include_str!("../../../fixtures/admin_refused.jsonl"
 const CHATS: &str = include_str!("../../../fixtures/chats.jsonl");
 const MODELS: &str = include_str!("../../../fixtures/models.jsonl");
 const PROFILE_LOOK: &str = include_str!("../../../fixtures/profile_look.jsonl");
+const PROFILE_MODEL: &str = include_str!("../../../fixtures/profile_model.jsonl");
 const CLARIFY_BATCH: &str = include_str!("../../../fixtures/clarify_batch.jsonl");
 const MASKED_PROMPTS: &str = include_str!("../../../fixtures/masked_prompts.jsonl");
 const ROUTINES: &str = include_str!("../../../fixtures/routines.jsonl");
@@ -1112,7 +1113,7 @@ fn side_chat_keeps_outbox_and_resumes_across_reconnect() {
 }
 
 #[test]
-fn model_picker_orders_user_providers_retries_stale_generation_and_defers() {
+fn model_picker_orders_user_providers() {
     let rec = Recording::new(MODELS);
     let (mut client, _sid) = open_side_chat(&rec);
     let mut aliases = BTreeMap::new();
@@ -1136,42 +1137,78 @@ fn model_picker_orders_user_providers_retries_stale_generation_and_defers() {
             .iter()
             .any(|c| c.provider == "openai-api" && c.label == c.model)
     );
+}
 
-    let mutates = rec.calls("session.mutate");
-    let stale_err = mutates[0].1.clone().expect_err("stale generation recorded");
-    let ok_reply: SessionMutateReply = typed(&mutates[1].1);
-    let deferred_reply: SessionMutateReply = typed(&mutates[2].1);
+fn default_model(client: &Client) -> String {
+    client
+        .bots()
+        .into_iter()
+        .find(|bot| bot.profile == "default")
+        .map(|bot| bot.model)
+        .unwrap_or_default()
+}
 
-    let pick = one(client.step(
-        Input::PickModel {
-            model: "alpha-1".to_owned(),
-            provider: Some("custom:agents-alpha".to_owned()),
-        },
-        NOW,
-    ));
-    let retry = one(client.step(
-        Input::Reply {
-            tag: pick.tag,
-            reply: Err(stale_err),
-        },
-        NOW,
-    ));
-    assert_eq!(retry.call.method(), "session.mutate");
-    assert_eq!(retry.call.params()["operation"], json!("model"));
-    assert_eq!(retry.call.params()["expected_generation"], json!(0));
-    ok(&mut client, &retry, Reply::SessionMutate(ok_reply));
-    assert_eq!(client.selected_model(), Some("alpha-1"));
+#[test]
+fn a_picked_model_is_the_bot_default_read_back_from_hermes_after_any_confirm() {
+    let rec = Recording::new(PROFILE_MODEL);
+    let mut client = Client::new(SEED);
+    list_bots(&mut client, &rec);
+    assert_eq!(default_model(&client), "fake-model");
+    let configures = rec.calls("profiles.configure");
+    let lists = rec.calls("profiles.list");
+    let pick = |model: &str, provider: &str, confirmed: bool| Input::PickModel {
+        profile: "default".to_owned(),
+        model: model.to_owned(),
+        provider: provider.to_owned(),
+        confirmed,
+    };
 
-    let pick2 = one(client.step(
-        Input::PickModel {
-            model: "alpha-2".to_owned(),
-            provider: Some("custom:agents-alpha".to_owned()),
-        },
-        NOW,
+    let write = one(client.step(pick("alpha-2", "custom:agents-alpha", false), NOW));
+    assert_eq!(write.call.params(), *configures[0].0);
+    let refresh = one(ok(
+        &mut client,
+        &write,
+        Reply::ProfilesConfigure(typed(&configures[0].1)),
     ));
-    ok(&mut client, &pick2, Reply::SessionMutate(deferred_reply));
-    assert_eq!(client.selected_model(), Some("alpha-1"));
-    assert_eq!(client.pending_model(), Some("alpha-2"));
+    assert_eq!(refresh.call, Call::ProfilesList);
+    assert_eq!(default_model(&client), "fake-model");
+    ok(
+        &mut client,
+        &refresh,
+        Reply::ProfilesList(typed(&lists[1].1)),
+    );
+    assert_eq!(default_model(&client), "alpha-2");
+
+    let guarded = one(client.step(pick("openai/gpt-5.5-pro", "openrouter", false), NOW));
+    assert_eq!(guarded.call.params(), *configures[1].0);
+    assert!(
+        ok(
+            &mut client,
+            &guarded,
+            Reply::ProfilesConfigure(typed(&configures[1].1)),
+        )
+        .is_empty()
+    );
+    let confirm = client.model_confirm().expect("confirm asked");
+    assert_eq!(confirm.model, "openai/gpt-5.5-pro");
+    assert!(confirm.message.contains("EXPENSIVE MODEL WARNING"));
+    assert_eq!(default_model(&client), "alpha-2");
+    assert!(client.step(Input::DismissModelConfirm, NOW).is_empty());
+    assert!(client.model_confirm().is_none());
+
+    let confirmed = one(client.step(pick("alpha-1", "custom:agents-alpha", true), NOW));
+    assert_eq!(confirmed.call.params(), *configures[2].0);
+    let refresh = one(ok(
+        &mut client,
+        &confirmed,
+        Reply::ProfilesConfigure(typed(&configures[2].1)),
+    ));
+    ok(
+        &mut client,
+        &refresh,
+        Reply::ProfilesList(typed(&lists[2].1)),
+    );
+    assert_eq!(default_model(&client), "alpha-1");
 }
 
 #[test]

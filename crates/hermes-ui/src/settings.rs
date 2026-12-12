@@ -655,19 +655,20 @@ fn setting_row(
         .child(control)
 }
 
-fn dropdown_button(
+pub(crate) fn dropdown_button(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     palette: Palette,
     on_open: BoundsHandler,
 ) -> impl IntoElement {
     let bounds = Rc::new(Cell::new(Bounds::default()));
+    let label: SharedString = label.into();
     let measured = bounds.clone();
     let button = div()
         .id(id)
         .test_support()
         .role(Role::Button)
-        .aria_label(label)
+        .aria_label(label.clone())
         .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
         .pl(px(tokens::SETTINGS_DROPDOWN_PAD_LEFT))
         .pr(px(tokens::SETTINGS_DROPDOWN_PAD_RIGHT))

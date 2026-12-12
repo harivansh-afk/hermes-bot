@@ -92,6 +92,14 @@ pub struct ModelChoice {
     pub provider: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelConfirm {
+    pub profile: String,
+    pub model: String,
+    pub provider: String,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RoutineState {
     #[default]

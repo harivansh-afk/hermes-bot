@@ -15,6 +15,7 @@ use crate::avatar::Avatar;
 use crate::avatar_editor::bot_identity;
 use crate::icon::{Icon, icon};
 use crate::routine_dialog::RoutineActionHandler;
+use crate::settings::dropdown_button;
 use crate::sidebar::{
     BoundsHandler, ClickHandler, DragStartHandler, activity_to_avatar_state, elevated_round_button,
 };
@@ -112,6 +113,7 @@ pub(crate) struct DetailsCallbacks {
     pub on_toggle_skill: StringHandler,
     pub on_toggle_other_skills: ClickHandler,
     pub on_open_file: StringHandler,
+    pub on_open_model: BoundsHandler,
 }
 
 pub(crate) struct DetailsPanel<'a> {
@@ -124,6 +126,7 @@ pub(crate) struct DetailsPanel<'a> {
     pub mcp_servers: Option<&'a [McpServer]>,
     pub steps: &'a [Step],
     pub rows: &'a [Row],
+    pub model: String,
     pub tab: DetailsTab,
     pub name_editor: Option<&'a Entity<InputState>>,
     pub avatar_t: f32,
@@ -567,23 +570,25 @@ fn activity_tab(props: &DetailsPanel<'_>) -> impl IntoElement {
                 step_list(props.steps, palette),
             ))
         })
-        .child(bot_section(props.bot, palette))
+        .child(bot_section(props, palette))
 }
 
-fn bot_section(bot: &BotSummary, palette: Palette) -> impl IntoElement {
-    let model = (!bot.model.is_empty()).then(|| {
+fn bot_section(props: &DetailsPanel<'_>, palette: Palette) -> impl IntoElement {
+    let bot = props.bot;
+    let label = props.model.clone();
+    let model = (!label.is_empty()).then(|| {
         row_shell(false)
             .id("inspector-model")
             .test_support()
             .role(Role::Label)
-            .aria_label(bot.model.clone())
+            .aria_label(label.clone())
             .child(row_text("Model".to_owned(), None, palette))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_color(rgba(palette.text_secondary))
-                    .child(bot.model.clone()),
-            )
+            .child(dropdown_button(
+                "inspector-model-button",
+                label,
+                palette,
+                props.callbacks.on_open_model.clone(),
+            ))
     });
     let description = (!bot.description.is_empty()).then(|| {
         row_shell(true)

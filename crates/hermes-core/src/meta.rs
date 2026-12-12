@@ -195,6 +195,9 @@ impl BotMeta {
             ui_meta: Some(ui_meta),
             ui_meta_expected_revisions: Some(expected),
             description: None,
+            model: None,
+            provider: None,
+            confirm_expensive_model: false,
         }
     }
 
