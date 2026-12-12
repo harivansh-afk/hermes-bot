@@ -8979,6 +8979,28 @@ fn assert_cards_batch_and_form(cx: &mut HeadlessAppContext) {
         "cards-batch-open",
     );
 
+    resize_window(cx, handle, 620.0, 560.0);
+    set_zoom(cx, handle, &view, 1.5);
+    drive(cx, handle, |_, cx| {
+        view.read(cx).transcript().clone().update(cx, |chat, cx| {
+            chat.set_activity(
+                &Activity::Working {
+                    tool: "clarify".into(),
+                },
+                cx,
+            );
+        });
+    });
+    advance(cx, handle, 300);
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("transcript-working").is_none());
+        let progress = window.find("card-batch-progress").bounds();
+        assert!(progress.top() >= px(75.0), "{progress:?}");
+        assert!(window.find("card-batch-next").bounds().bottom() < px(470.0));
+    });
+    set_zoom(cx, handle, &view, 1.0);
+    resize_window(cx, handle, tokens::WINDOW_WIDTH, tokens::WINDOW_HEIGHT);
+
     drive(cx, handle, |window, cx| {
         window.click(("card-batch-choice", 0usize), cx);
         window.click("card-batch-next", cx);

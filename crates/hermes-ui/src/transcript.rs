@@ -646,16 +646,6 @@ impl Transcript {
         cx.notify();
     }
 
-    fn last_row_streaming(&self) -> bool {
-        matches!(
-            self.rows.last().map(|row| &row.body),
-            Some(RowBody::Assistant {
-                streaming: true,
-                ..
-            })
-        )
-    }
-
     fn effective_activity_label(&self) -> Option<String> {
         if let Some(line) = &self.activity_line {
             return Some(non_empty_or_thinking(&line.label));
@@ -664,7 +654,15 @@ impl Transcript {
     }
 
     fn activity_visible(&self) -> bool {
-        self.effective_activity_label().is_some() && !self.last_row_streaming()
+        !matches!(
+            self.rows.last().map(|row| &row.body),
+            Some(
+                RowBody::Assistant {
+                    streaming: true,
+                    ..
+                } | RowBody::Ask { settled: false, .. }
+            )
+        ) && self.effective_activity_label().is_some()
     }
 
     fn toggle_steps(&mut self, cx: &mut Context<Self>) {
@@ -1288,7 +1286,7 @@ impl Transcript {
                     question,
                     settled: *settled,
                     answer: answer.as_deref(),
-                    max_w,
+                    max_w: tokens::chat_column_width(self.pane_width),
                     appearance: self.appearance,
                     on_answer: self.on_answer.clone(),
                     on_batch: self.on_batch.clone(),
