@@ -761,7 +761,7 @@ impl Client {
             Input::Submit(draft) => self.submit(draft, now_unix),
             Input::Answer { prompt_id, choice } => self.answer(&prompt_id, choice),
             Input::AnswerBatch { prompt_id, answers } => self.answer_batch(&prompt_id, answers),
-            Input::Interrupt => self.interrupt(),
+            Input::Interrupt => self.interrupt(true),
             Input::Composer(action) => self.composer_action(action),
             Input::Queue(action) => self.queue_action(action),
             Input::Create {
@@ -1613,11 +1613,13 @@ impl Client {
             );
             submits.push(outgoing.clone());
         }
-        if session.pages.needs_first_page() {
-            self.load_history(profile, session_id);
-        }
+        let load_history = session.pages.needs_first_page();
         if recovering && let Some(generation) = stop {
-            self.request_stop(profile, session_id, generation);
+            let hold_queue = chat.outbox.iter().all(|item| item.sent);
+            self.request_stop(profile, session_id, generation, hold_queue);
+        }
+        if load_history {
+            self.load_history(profile, session_id);
         }
         for (submission_id, target) in checks {
             self.call(
@@ -2552,7 +2554,7 @@ impl Client {
             return;
         }
         if self.interrupt_target(&draft).is_some() {
-            self.interrupt();
+            self.interrupt(false);
         }
         self.send(draft.text, None, now_unix);
         self.submission_accepted = Some(true);
@@ -2702,7 +2704,7 @@ impl Client {
         });
     }
 
-    fn interrupt(&mut self) {
+    fn interrupt(&mut self, hold_queue: bool) {
         let Some((profile, session_id)) = self.selected_chat_pair() else {
             return;
         };
@@ -2717,15 +2719,15 @@ impl Client {
         if chat.attach != Attach::Live {
             return;
         }
-        self.request_stop(&profile, &session_id, generation);
+        self.request_stop(&profile, &session_id, generation, hold_queue);
     }
 
-    fn request_stop(&mut self, profile: &str, session_id: &str, generation: u64) {
+    fn request_stop(&mut self, profile: &str, session_id: &str, generation: u64, hold_queue: bool) {
         let target = SessionInterruptParams {
             profile: profile.into(),
             session_id: session_id.into(),
             execution_generation: generation,
-            hold_queue: true,
+            hold_queue,
         };
         self.call(
             Purpose::Interrupt(target.clone()),

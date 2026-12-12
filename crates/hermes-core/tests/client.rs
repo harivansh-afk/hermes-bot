@@ -229,6 +229,7 @@ fn a_stop_lost_with_the_socket_is_sent_again_while_the_turn_still_runs() {
         }
         let stop = one(client.step(Input::Interrupt, NOW));
         assert_eq!(stop.call.method(), "session.interrupt");
+        assert_eq!(stop.call.params()["hold_queue"], true);
         assert!(closed(&mut client, &stop).is_empty());
         assert!(client.step(Input::Conn(ConnState::Backoff), NOW).is_empty());
 
@@ -1454,6 +1455,7 @@ fn offline_interrupt_waits_for_resume_and_precedes_the_new_submission() {
         let effects = ok(&mut client, &resume, Reply::SessionResume(snapshot));
         let methods: Vec<_> = effects.iter().map(|effect| effect.call.method()).collect();
         assert_eq!(methods, ["session.interrupt"]);
+        assert!(effects[0].call.params().get("hold_queue").is_none());
         assert!(client.queue_items().is_empty());
         return;
     }
@@ -1470,6 +1472,7 @@ fn interrupt_waits_for_the_running_turn_to_release_before_submitting_once() {
     }
     let stop = one(client.step(interrupting_draft(&client, "change of plan"), NOW));
     assert_eq!(stop.call.method(), "session.interrupt");
+    assert!(stop.call.params().get("hold_queue").is_none());
     assert!(client.step(Input::Interrupt, NOW).is_empty());
     let mut sends = Vec::new();
     for event in events {

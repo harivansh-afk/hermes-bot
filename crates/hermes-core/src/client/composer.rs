@@ -93,7 +93,7 @@ impl Client {
                 notice,
             })) if self.draft_matches(&draft) && !message.trim().is_empty() => {
                 if generation.is_some() && generation == self.interrupt_target(&draft) {
-                    self.interrupt();
+                    self.interrupt(false);
                 }
                 self.send(display, Some(message), now);
                 (true, notice)
