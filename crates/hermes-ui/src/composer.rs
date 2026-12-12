@@ -24,7 +24,7 @@ use crate::tokens::px;
 use crate::tokens::{self, Appearance, BotAccent, Palette};
 
 pub type SendHandler = Box<dyn Fn(String, &mut Window, &mut App)>;
-pub type SendAttachmentsHandler = Rc<dyn Fn(String, &mut Window, &mut App)>;
+pub type SendAttachmentsHandler = Rc<dyn Fn(String, bool, &mut Window, &mut App) -> bool>;
 pub type InterruptHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type DetachHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 pub type PasteImageHandler = Rc<dyn Fn(String, Vec<u8>, &mut Window, &mut App)>;
@@ -39,6 +39,7 @@ pub struct Composer {
     bot_color: Color,
     attach_menu_open: bool,
     attachments: Vec<Attachment>,
+    uploads: Vec<Attachment>,
     reply: Option<String>,
     commands: Vec<SlashCommand>,
     slash_index: usize,
@@ -106,6 +107,7 @@ impl Composer {
             bot_color: Color::Blue,
             attach_menu_open: false,
             attachments: Vec::new(),
+            uploads: Vec::new(),
             reply: None,
             commands: Vec::new(),
             slash_index: 0,
@@ -209,6 +211,13 @@ impl Composer {
         }
         self.attachments = attachments.to_vec();
         cx.notify();
+    }
+
+    pub(crate) fn set_uploads(&mut self, uploads: Vec<Attachment>, cx: &mut Context<Self>) {
+        if self.uploads != uploads {
+            self.uploads = uploads;
+            cx.notify();
+        }
     }
 
     pub fn set_commands(&mut self, commands: &[SlashCommand], cx: &mut Context<Self>) {
@@ -315,26 +324,30 @@ impl Composer {
 
     pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.input.read(cx).value().to_string();
-        if raw.trim().is_empty() && self.attachments.is_empty() {
+        if !self.uploads.is_empty() || (raw.trim().is_empty() && self.attachments.is_empty()) {
             return;
         }
-        let body = match self.reply.take() {
-            Some(quote) => format_reply_payload(&quote, &raw),
+        let body = match &self.reply {
+            Some(quote) => format_reply_payload(quote, &raw),
             None => raw,
         };
+        let interrupt = self.running && self.busy_send == BusySend::Interrupt;
+        if let Some(handler) = &self.on_send_with_attachments {
+            if !handler(body, interrupt, window, cx) {
+                return;
+            }
+        } else {
+            if interrupt {
+                self.interrupt(window, cx);
+            }
+            (self.on_send)(body, window, cx);
+        }
+        self.reply = None;
         self.input.update(cx, |state, cx| state.clean(window, cx));
         self.slash_dismissed = None;
         self.slash_index = 0;
         if let Some(handler) = self.on_draft_change.clone() {
             handler(String::new(), window, cx);
-        }
-        if self.running && self.busy_send == BusySend::Interrupt {
-            self.interrupt(window, cx);
-        }
-        if let Some(handler) = self.on_send_with_attachments.clone() {
-            handler(body, window, cx);
-        } else {
-            (self.on_send)(body, window, cx);
         }
         cx.notify();
     }
@@ -502,7 +515,7 @@ impl Composer {
             match entry {
                 ClipboardEntry::Image(image) => {
                     if let Some(handler) = self.on_paste_image.clone() {
-                        let filename = image_filename(image.format());
+                        let filename = format!("pasted.{}", image.format().extension());
                         handler(filename, image.bytes().to_vec(), window, cx);
                         return true;
                     }
@@ -608,7 +621,7 @@ impl Composer {
         });
         let attach_popup = self.attach_menu_open.then(|| {
             attach_menu(
-                self.attachments.len() < tokens::COMPOSER_MAX_ATTACHMENTS,
+                self.attachments.len() + self.uploads.len() < tokens::COMPOSER_MAX_ATTACHMENTS,
                 palette,
                 entity,
             )
@@ -635,15 +648,16 @@ impl Render for Composer {
         let accent = tokens::bot_accent(self.bot_color, self.appearance);
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let raw_value = self.input.read(cx).value().to_string();
-        let has_payload = !raw_value.trim().is_empty() || !self.attachments.is_empty();
-        let show_stop = self.running && !has_payload;
+        let has_payload = self.uploads.is_empty()
+            && (!raw_value.trim().is_empty() || !self.attachments.is_empty());
+        let has_chips = !self.attachments.is_empty() || !self.uploads.is_empty();
+        let show_stop = self.running && raw_value.trim().is_empty() && !has_chips;
         let wrapped_rows = self.measure_rows(&raw_value, window);
-        let expanded =
-            wrapped_rows.is_some() || !self.attachments.is_empty() || self.reply.is_some();
+        let expanded = wrapped_rows.is_some() || has_chips || self.reply.is_some();
         self.sync_soft_wrap(expanded, window, cx);
         self.height = expanded_height(
             expanded.then(|| wrapped_rows.unwrap_or(1)),
-            !self.attachments.is_empty(),
+            has_chips,
             self.reply.is_some(),
         );
         let target_radius = if expanded {
@@ -737,8 +751,8 @@ impl Render for Composer {
             .reply
             .as_deref()
             .map(|quote| reply_banner(quote, accent, palette, entity.clone()));
-        let attach_strip = (!self.attachments.is_empty())
-            .then(|| attachment_strip(&self.attachments, palette, entity.clone()));
+        let attach_strip = has_chips
+            .then(|| attachment_strip(&self.attachments, &self.uploads, palette, entity.clone()));
 
         let inside = |outer: f32| px(outer - tokens::BORDER_HAIRLINE);
         let frame = div()
@@ -1089,6 +1103,7 @@ fn reply_banner(
 
 fn attachment_strip(
     attachments: &[Attachment],
+    uploads: &[Attachment],
     palette: Palette,
     entity: Entity<Composer>,
 ) -> AnyElement {
@@ -1102,100 +1117,102 @@ fn attachment_strip(
         .flex_row()
         .flex_wrap()
         .gap(px(6.0))
-        .children(attachments.iter().enumerate().map(|(index, att)| {
-            let is_image = att.mime.starts_with("image/");
-            let remove_path = att.path.clone();
-            let remove_entity = entity.clone();
-            let leading = if is_image {
-                let path = PathBuf::from(&att.path);
-                let thumb = if path.is_file() {
-                    img(path)
-                        .w(px(tokens::COMPOSER_ATTACH_THUMB_SIZE))
-                        .h(px(tokens::COMPOSER_ATTACH_THUMB_SIZE))
-                        .rounded(px(tokens::RADIUS_SM))
-                        .object_fit(ObjectFit::Cover)
-                        .into_any_element()
-                } else {
-                    div()
-                        .w(px(tokens::COMPOSER_ATTACH_THUMB_SIZE))
-                        .h(px(tokens::COMPOSER_ATTACH_THUMB_SIZE))
-                        .rounded(px(tokens::RADIUS_SM))
-                        .bg(rgba(palette.bg_active))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon(
-                            Icon::Image,
+        .children(
+            attachments
+                .iter()
+                .chain(uploads)
+                .enumerate()
+                .map(|(index, att)| {
+                    let is_image = att.mime.starts_with("image/");
+                    let remove_path = att.path.clone();
+                    let remove_entity = entity.clone();
+                    let leading = if is_image {
+                        let thumb = crate::blocks::gateway_image(&att.path)
+                            .size(px(tokens::COMPOSER_ATTACH_THUMB_SIZE))
+                            .rounded(px(tokens::RADIUS_SM))
+                            .object_fit(ObjectFit::Cover)
+                            .with_fallback(move || {
+                                div()
+                                    .size(px(tokens::COMPOSER_ATTACH_THUMB_SIZE))
+                                    .rounded(px(tokens::RADIUS_SM))
+                                    .bg(rgba(palette.bg_active))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon(
+                                        Icon::Image,
+                                        tokens::ROUTINE_ICON_SIZE,
+                                        tokens::ROUTINE_ICON_SIZE,
+                                        rgba(palette.icon_secondary),
+                                    ))
+                                    .into_any_element()
+                            });
+                        div()
+                            .id(("composer-attachment-thumb", index))
+                            .test_support()
+                            .flex_shrink_0()
+                            .child(thumb)
+                            .into_any_element()
+                    } else {
+                        icon(
+                            Icon::Paperclip,
                             tokens::ROUTINE_ICON_SIZE,
                             tokens::ROUTINE_ICON_SIZE,
                             rgba(palette.icon_secondary),
-                        ))
+                        )
                         .into_any_element()
-                };
-                div()
-                    .id(("composer-attachment-thumb", index))
-                    .test_support()
-                    .flex_shrink_0()
-                    .child(thumb)
-                    .into_any_element()
-            } else {
-                icon(
-                    Icon::Paperclip,
-                    tokens::ROUTINE_ICON_SIZE,
-                    tokens::ROUTINE_ICON_SIZE,
-                    rgba(palette.icon_secondary),
-                )
-                .into_any_element()
-            };
+                    };
 
-            div()
-                .id(("composer-attachment", index))
-                .test_support()
-                .role(Role::ListItem)
-                .aria_label(att.name.clone())
-                .h(px(tokens::COMPOSER_ATTACH_CHIP_HEIGHT))
-                .max_w(px(180.0))
-                .px(px(8.0))
-                .rounded(px(tokens::RADIUS_ROW))
-                .bg(rgba(palette.bg_secondary))
-                .border(px(tokens::BORDER_HAIRLINE))
-                .border_color(rgba(palette.border_tertiary))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .child(leading)
-                .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(tokens::FONT_SIZE_XS))
-                        .line_height(px(tokens::LINE_HEIGHT_XS))
-                        .text_color(rgb(palette.text_primary))
-                        .child(att.name.clone()),
-                )
-                .child(
-                    div()
-                        .id(("composer-attachment-remove", index))
+                        .id(("composer-attachment", index))
                         .test_support()
-                        .role(Role::Button)
-                        .aria_label(format!("Remove {}", att.name))
-                        .w(px(18.0))
-                        .h(px(18.0))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgba(palette.bg_hover)))
+                        .role(Role::ListItem)
+                        .aria_label(att.name.clone())
+                        .h(px(tokens::COMPOSER_ATTACH_CHIP_HEIGHT))
+                        .max_w(px(180.0))
+                        .px(px(8.0))
+                        .rounded(px(tokens::RADIUS_ROW))
+                        .bg(rgba(palette.bg_secondary))
+                        .border(px(tokens::BORDER_HAIRLINE))
+                        .border_color(rgba(palette.border_tertiary))
                         .flex()
+                        .flex_row()
                         .items_center()
-                        .justify_center()
-                        .on_click(move |_, window, cx| {
-                            remove_entity
-                                .update(cx, |this, cx| this.detach(&remove_path, window, cx));
-                        })
-                        .child(icon(Icon::Close, 9.0, 9.0, rgba(palette.icon_secondary))),
-                )
-        }))
+                        .gap(px(6.0))
+                        .child(leading)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(tokens::FONT_SIZE_XS))
+                                .line_height(px(tokens::LINE_HEIGHT_XS))
+                                .text_color(rgb(palette.text_primary))
+                                .child(att.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .id(("composer-attachment-remove", index))
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label(format!("Remove {}", att.name))
+                                .w(px(18.0))
+                                .h(px(18.0))
+                                .rounded_full()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgba(palette.bg_hover)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_click(move |_, window, cx| {
+                                    remove_entity.update(cx, |this, cx| {
+                                        this.detach(&remove_path, window, cx)
+                                    });
+                                })
+                                .child(icon(Icon::Close, 9.0, 9.0, rgba(palette.icon_secondary))),
+                        )
+                }),
+        )
         .into_any_element()
 }
 
@@ -1355,21 +1372,6 @@ pub(crate) fn format_reply_payload(quote: &str, text: &str) -> String {
     } else {
         format!("{quoted}\n\n{text}")
     }
-}
-
-fn image_filename(format: ImageFormat) -> String {
-    let ext = match format {
-        ImageFormat::Png => "png",
-        ImageFormat::Jpeg => "jpg",
-        ImageFormat::Webp => "webp",
-        ImageFormat::Gif => "gif",
-        ImageFormat::Bmp => "bmp",
-        ImageFormat::Tiff => "tiff",
-        ImageFormat::Svg => "svg",
-        ImageFormat::Ico => "ico",
-        ImageFormat::Pnm => "pnm",
-    };
-    format!("pasted.{ext}")
 }
 
 fn editor_style(appearance: Appearance) -> InputEditorStyle {

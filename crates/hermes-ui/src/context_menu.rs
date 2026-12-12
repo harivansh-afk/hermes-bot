@@ -439,7 +439,7 @@ fn menu_separator(palette: Palette) -> impl IntoElement {
 pub(crate) struct ConfirmSpec {
     pub title: SharedString,
     pub body: SharedString,
-    pub confirm_label: SharedString,
+    pub confirm_label: &'static str,
     pub danger: bool,
     pub on_confirm: ClickHandler,
 }
@@ -473,7 +473,7 @@ pub(crate) fn confirm_dialog(
     let accept_btn = if spec.danger {
         danger_button(
             "confirm-accept",
-            spec.confirm_label.clone(),
+            spec.confirm_label.into(),
             palette,
             Rc::new(move |window, cx| {
                 close_after(window, cx);
@@ -485,7 +485,7 @@ pub(crate) fn confirm_dialog(
         card_button(
             CardButton {
                 id: "confirm-accept",
-                label: "Confirm",
+                label: spec.confirm_label,
                 kind: ButtonKind::Primary,
                 enabled: true,
                 palette,
@@ -1046,6 +1046,7 @@ fn move_to_section_entry(
 }
 
 pub(crate) struct ChatMenuCallbacks {
+    pub copy: Option<(ClickHandler, ClickHandler)>,
     pub on_rename: ClickHandler,
     pub on_pin_toggle: ClickHandler,
     pub on_unread_toggle: ClickHandler,
@@ -1089,6 +1090,20 @@ pub(crate) fn build_chat_menu(
         ),
     ];
     let mut sections = vec![MenuSection { items: first }];
+    if let Some((branch, export)) = cb.copy {
+        sections.push(MenuSection {
+            items: vec![
+                action_item("ctx-chat-branch", "Branch chat", Icon::Copy, false, branch),
+                action_item(
+                    "ctx-chat-export",
+                    "Export Markdown…",
+                    Icon::File,
+                    false,
+                    export,
+                ),
+            ],
+        });
+    }
     if !chat.is_bot_chat {
         sections.push(MenuSection {
             items: vec![action_item(

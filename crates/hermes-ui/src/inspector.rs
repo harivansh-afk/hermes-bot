@@ -1,6 +1,5 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::{
@@ -9,7 +8,10 @@ use gpui_kit::{
     *,
 };
 use hermes_avatar::pose;
-use hermes_core::{BotSummary, McpServer, McpStatus, Routine, RoutineState, Row, RowBody, Step};
+use hermes_core::{
+    BotSummary, McpServer, McpStatus, Routine, RoutineState, Row, RowBody, Session, Step,
+    SubagentStatus,
+};
 
 use crate::avatar::Avatar;
 use crate::avatar_editor::bot_identity;
@@ -98,6 +100,42 @@ pub(crate) struct LibraryItems {
     pub files: Vec<LibraryItem>,
 }
 
+#[derive(Default)]
+pub(crate) struct Conversation {
+    usage: Option<(String, String)>,
+    children: BTreeMap<String, String>,
+}
+
+impl Conversation {
+    pub(crate) fn update(&mut self, session: Option<&Session>) -> bool {
+        let Some(session) = session else {
+            let changed = self.usage.is_some() || !self.children.is_empty();
+            *self = Self::default();
+            return changed;
+        };
+        let usage = session.usage().map(|tokens| {
+            let mut detail = format!("{} in · {} out", tokens.input, tokens.output);
+            if let Some((used, limit)) = tokens.context {
+                let estimate = if tokens.estimated { "≈" } else { "" };
+                detail.push_str(&format!("\nContext: {estimate}{used} of {limit} tokens"));
+            }
+            (
+                format!("{} · {} tokens", tokens.model, tokens.total),
+                detail,
+            )
+        });
+        let children_changed = &self.children != session.subagents();
+        if children_changed {
+            self.children.clone_from(session.subagents());
+        }
+        if self.usage == usage {
+            return children_changed;
+        }
+        self.usage = usage;
+        true
+    }
+}
+
 pub(crate) struct DetailsCallbacks {
     pub on_close: ClickHandler,
     pub on_manage: BoundsHandler,
@@ -111,6 +149,7 @@ pub(crate) struct DetailsCallbacks {
     pub on_resume_routine: RoutineActionHandler,
     pub on_new_routine: ClickHandler,
     pub on_toggle_skill: StringHandler,
+    pub on_toggle_child: StringHandler,
     pub on_toggle_other_skills: ClickHandler,
     pub on_open_file: StringHandler,
     pub on_open_model: BoundsHandler,
@@ -119,12 +158,15 @@ pub(crate) struct DetailsCallbacks {
 pub(crate) struct DetailsPanel<'a> {
     pub bot: &'a BotSummary,
     pub routines: Option<&'a [Routine]>,
+    pub routine_error: Option<&'a str>,
     pub skills: Option<&'a [SkillItem]>,
     pub expanded_skill: Option<&'a str>,
     pub skill_contents: &'a BTreeMap<String, String>,
     pub other_skills_open: bool,
     pub mcp_servers: Option<&'a [McpServer]>,
     pub steps: &'a [Step],
+    pub conversation: &'a Conversation,
+    pub expanded_child: Option<&'a str>,
     pub rows: &'a [Row],
     pub model: String,
     pub tab: DetailsTab,
@@ -552,9 +594,28 @@ fn activity_tab(props: &DetailsPanel<'_>) -> impl IntoElement {
         .test_support()
         .flex()
         .flex_col()
-        .when_some(props.routines, |d, routines| {
-            d.child(routine_list(routines, accent_bg, palette, &props.callbacks))
+        .when_some(props.conversation.usage.as_ref(), |d, (title, detail)| {
+            d.child(usage_section(title, detail, palette))
         })
+        .when(!props.conversation.children.is_empty(), |d| {
+            d.child(subagents_section(props))
+        })
+        .when_some(props.routine_error, |d, error| {
+            d.child(
+                div()
+                    .id("routine-list-error")
+                    .test_support()
+                    .text_size(px(tokens::FONT_SIZE_SM))
+                    .text_color(rgb(palette.danger_text))
+                    .child(error.to_owned()),
+            )
+        })
+        .when_some(
+            props
+                .routines
+                .filter(|rows| !rows.is_empty() || props.routine_error.is_none()),
+            |d, routines| d.child(routine_list(routines, accent_bg, palette, &props.callbacks)),
+        )
         .when_some(props.skills, |d, skills| {
             d.child(skills_section(props, skills))
         })
@@ -571,6 +632,78 @@ fn activity_tab(props: &DetailsPanel<'_>) -> impl IntoElement {
             ))
         })
         .child(bot_section(props, palette))
+}
+
+fn usage_section(title: &str, detail: &str, palette: Palette) -> impl IntoElement {
+    section(
+        "inspector-usage",
+        "Conversation",
+        None,
+        palette,
+        card(palette)
+            .id("inspector-usage-summary")
+            .test_support()
+            .role(Role::Label)
+            .aria_label(format!("{title}, {detail}"))
+            .p(px(tokens::DETAILS_ROW_PAD_X))
+            .text_size(px(tokens::FONT_SIZE_SM))
+            .line_height(px(tokens::LINE_HEIGHT_SM))
+            .text_color(rgba(palette.text_secondary))
+            .child(
+                div()
+                    .text_color(rgb(palette.text_primary))
+                    .child(title.to_owned()),
+            )
+            .child(detail.to_owned()),
+    )
+}
+
+fn subagents_section(props: &DetailsPanel<'_>) -> impl IntoElement {
+    let palette = props.palette;
+    let children = props.rows.iter().enumerate().filter_map(|(index, row)| {
+        let RowBody::Subagent { id, title, status } = &row.body else {
+            return None;
+        };
+        let detail = props.conversation.children.get(id)?;
+        let label = match status {
+            SubagentStatus::Queued => "Queued",
+            SubagentStatus::Running => "Running",
+            SubagentStatus::Completed => "Completed",
+            SubagentStatus::Failed => "Failed",
+        };
+        let expanded = props.expanded_child == Some(id);
+        let toggle = props.callbacks.on_toggle_child.clone();
+        let id = id.clone();
+        Some(
+            div()
+                .child(
+                    row_shell(true)
+                        .id(("inspector-child", index))
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(format!("{title}, {label}"))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgba(palette.bg_hover)))
+                        .on_click(move |_, window, cx| toggle(&id, window, cx))
+                        .child(row_text(title.clone(), Some(label.to_owned()), palette))
+                        .child(disclosure_icon(expanded, palette)),
+                )
+                .when(expanded, |d| {
+                    d.child(detail_body(
+                        "inspector-child-content",
+                        detail.clone(),
+                        palette,
+                    ))
+                }),
+        )
+    });
+    section(
+        "inspector-subagents",
+        "Subagents",
+        None,
+        palette,
+        card(palette).children(children),
+    )
 }
 
 fn bot_section(props: &DetailsPanel<'_>, palette: Palette) -> impl IntoElement {
@@ -625,7 +758,7 @@ fn routine_list(
         "Routines",
         Some(SectionLink {
             id: "inspector-new-routine",
-            label: "New routine".into(),
+            label: "Ask bot to create a routine".into(),
             on_click: callbacks.on_new_routine.clone(),
         }),
         palette,
@@ -837,37 +970,43 @@ fn agent_skill_row(
                     rgba(palette.icon_secondary),
                 ))
                 .child(row_text(skill.name.clone(), subtitle, palette))
-                .child(icon(
-                    if expanded {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    },
-                    tokens::DETAILS_CHEVRON_SIZE,
-                    tokens::DETAILS_CHEVRON_SIZE,
-                    rgba(palette.icon_tertiary),
-                )),
+                .child(disclosure_icon(expanded, palette)),
         )
         .when(expanded, |d| {
             let body = content.unwrap_or("Loading skill...").to_owned();
-            d.child(
-                div()
-                    .id("inspector-skill-content")
-                    .test_support()
-                    .role(Role::Label)
-                    .aria_label(body.clone())
-                    .m(px(tokens::DETAILS_CARD_PAD))
-                    .p(px(tokens::DETAILS_CARD_PAD))
-                    .max_h(px(tokens::DETAILS_SKILL_CONTENT_MAX_HEIGHT))
-                    .overflow_y_scroll()
-                    .rounded(px(tokens::RADIUS_MD))
-                    .bg(rgb(palette.bg_pane))
-                    .text_size(px(tokens::FONT_SIZE_XS))
-                    .line_height(px(tokens::LINE_HEIGHT_XS))
-                    .text_color(rgba(palette.text_secondary))
-                    .child(body),
-            )
+            d.child(detail_body("inspector-skill-content", body, palette))
         })
+}
+
+fn disclosure_icon(expanded: bool, palette: Palette) -> impl IntoElement {
+    icon(
+        if expanded {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        },
+        tokens::DETAILS_CHEVRON_SIZE,
+        tokens::DETAILS_CHEVRON_SIZE,
+        rgba(palette.icon_tertiary),
+    )
+}
+
+fn detail_body(id: &'static str, body: String, palette: Palette) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Label)
+        .aria_label(body.clone())
+        .m(px(tokens::DETAILS_CARD_PAD))
+        .p(px(tokens::DETAILS_CARD_PAD))
+        .max_h(px(tokens::DETAILS_SKILL_CONTENT_MAX_HEIGHT))
+        .overflow_y_scroll()
+        .rounded(px(tokens::RADIUS_MD))
+        .bg(rgb(palette.bg_pane))
+        .text_size(px(tokens::FONT_SIZE_XS))
+        .line_height(px(tokens::LINE_HEIGHT_XS))
+        .text_color(rgba(palette.text_secondary))
+        .child(body)
 }
 
 fn other_skills_list(other: &[&SkillItem], palette: Palette) -> impl IntoElement {
@@ -1030,19 +1169,18 @@ fn library_section(
 }
 
 fn library_thumb(item: &LibraryItem, palette: Palette) -> AnyElement {
-    let local = PathBuf::from(&item.path);
-    if item.is_image && local.is_file() {
-        return img(local)
+    if item.is_image {
+        return crate::blocks::gateway_image(&item.path)
             .size(px(tokens::DETAILS_THUMB_SIZE))
             .rounded(px(tokens::RADIUS_SM))
             .object_fit(ObjectFit::Cover)
+            .with_fallback(move || library_icon(Icon::Image, palette))
             .into_any_element();
     }
-    let glyph = if item.is_image {
-        Icon::Image
-    } else {
-        Icon::File
-    };
+    library_icon(Icon::File, palette)
+}
+
+fn library_icon(glyph: Icon, palette: Palette) -> AnyElement {
     div()
         .size(px(tokens::DETAILS_THUMB_SIZE))
         .flex_shrink_0()

@@ -198,14 +198,14 @@ impl SidebarAvatars {
                 entry.last_state = state;
                 entry.size = size;
                 entry.appearance = appearance;
-                entry.view = Avatar::animated(entry.rig.clone(), size, appearance, cx);
+                entry.view = Avatar::roster(entry.rig.clone(), size, appearance, cx);
             }
             return entry.view.clone();
         }
         let mut rig = AvatarRig::new(identity);
         rig.set_state(state);
         let rig = Rc::new(RefCell::new(rig));
-        let view = Avatar::animated(rig.clone(), size, appearance, cx);
+        let view = Avatar::roster(rig.clone(), size, appearance, cx);
         self.entries.insert(
             bot.profile.clone(),
             CachedAvatar {
@@ -394,7 +394,7 @@ pub(crate) fn visible_chats_for_selected(chats: &[ChatSummary]) -> Vec<ChatSumma
                 last_active_unix: None,
                 pinned: false,
                 unread: false,
-                running: false,
+                activity: Activity::Idle,
                 is_bot_chat: true,
                 model: String::new(),
                 source: String::new(),
@@ -1484,7 +1484,7 @@ fn chat_subrow(
                         )),
                 )
             })
-            .when(chat.running, |d| {
+            .when(chat.activity != Activity::Idle, |d| {
                 d.child(chat_dot(
                     format!("chat-running-{}", chat.id),
                     palette.success_primary,
@@ -2044,7 +2044,7 @@ pub(crate) fn rail_chats_popover(
                         .text_color(rgb(palette.text_primary))
                         .child(label),
                 )
-                .when(chat.running, |d| {
+                .when(chat.activity != Activity::Idle, |d| {
                     d.child(chat_dot(
                         format!("rail-chat-running-{}", chat.id),
                         palette.success_primary,

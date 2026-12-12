@@ -114,9 +114,10 @@ struct BubbleTheme {
 }
 
 pub struct Transcript {
-    rows: Vec<Row>,
+    rows: Rc<Vec<Row>>,
     items: Vec<DisplayItem>,
     item_keys: Vec<ItemKey>,
+    found: Option<RowId>,
     appearance: Appearance,
     bot_color: Color,
     bot_identity: Identity,
@@ -125,6 +126,7 @@ pub struct Transcript {
     bottom_inset: f32,
     now_unix: i64,
     utc_offset: i64,
+    zone: Option<hermes_blocks::TimeZone>,
     list_state: ListState,
     seen_rows: HashSet<RowId>,
     entering_rows: HashMap<RowId, TransitionState<f32>>,
@@ -176,9 +178,10 @@ impl Transcript {
         let mut rig = AvatarRig::new(bot_identity);
         rig.set_state(AvatarState::Thinking);
         let mut this = Self {
-            rows: filtered,
+            rows: Rc::new(filtered),
             items: Vec::new(),
             item_keys: Vec::new(),
+            found: None,
             appearance,
             bot_color,
             bot_identity,
@@ -187,6 +190,7 @@ impl Transcript {
             bottom_inset: tokens::COMPOSER_COLLAPSED_HEIGHT + tokens::COMPOSER_BOTTOM_INSET,
             now_unix: 0,
             utc_offset: 0,
+            zone: None,
             list_state,
             seen_rows,
             entering_rows: HashMap::new(),
@@ -222,8 +226,12 @@ impl Transcript {
         this
     }
 
-    pub fn show(&mut self, rows: &[Row], cx: &mut Context<Self>) {
-        self.rows = filter_step_rows(rows);
+    pub(crate) fn rows(&self) -> &Rc<Vec<Row>> {
+        &self.rows
+    }
+
+    pub(crate) fn show(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) {
+        self.rows = Rc::new(rows);
         self.seen_rows = self.rows.iter().map(|row| row.id).collect();
         self.entering_rows.clear();
         self.pending_enter.clear();
@@ -243,8 +251,7 @@ impl Transcript {
         cx.notify();
     }
 
-    pub fn set_rows(&mut self, rows: &[Row], cx: &mut Context<Self>) {
-        let filtered = filter_step_rows(rows);
+    pub(crate) fn set_rows(&mut self, filtered: Vec<Row>, cx: &mut Context<Self>) {
         let old_len = self.rows.len();
         let sent = filtered.len() > old_len
             && matches!(
@@ -253,25 +260,19 @@ impl Transcript {
             );
         let history = old_len == 0 && filtered.len() > 1;
         let replaces_working = self.activity_visible();
-        let shown_submissions: HashSet<&str> = self
-            .rows
-            .iter()
-            .filter_map(|row| match &row.body {
-                RowBody::User { submission_id, .. } if !submission_id.is_empty() => {
-                    Some(submission_id.as_str())
-                }
-                _ => None,
-            })
-            .collect();
         for row in &filtered {
+            if !self.seen_rows.insert(row.id) || history {
+                continue;
+            }
             let in_place = match &row.body {
                 RowBody::User { submission_id, .. } => {
-                    shown_submissions.contains(submission_id.as_str())
+                    !submission_id.is_empty() && self.rows.iter().rev().any(|old|
+                        matches!(&old.body, RowBody::User { submission_id: id, .. } if id == submission_id))
                 }
                 RowBody::Assistant { .. } => replaces_working,
                 _ => false,
             };
-            if self.seen_rows.insert(row.id) && !history && !in_place {
+            if !in_place {
                 self.pending_enter.insert(row.id);
             }
         }
@@ -281,7 +282,7 @@ impl Transcript {
             .zip(&filtered)
             .take_while(|(old, new)| old.id == new.id)
             .count();
-        self.rows = filtered;
+        self.rows = Rc::new(filtered);
         self.sync_items();
         if common_rows == 0 || sent {
             self.list_state.set_follow_mode(FollowMode::Tail);
@@ -318,6 +319,12 @@ impl Transcript {
         if self.steps_open {
             self.remeasure_activity_item();
         }
+        cx.notify();
+    }
+
+    pub fn set_time_zone(&mut self, zone: hermes_blocks::TimeZone, cx: &mut Context<Self>) {
+        self.zone = Some(zone);
+        self.sync_items();
         cx.notify();
     }
 
@@ -423,6 +430,22 @@ impl Transcript {
         &self.list_state
     }
 
+    pub(crate) fn reveal_match(&mut self, row: Option<RowId>, cx: &mut Context<Self>) {
+        self.found = row;
+        if let Some(id) = row
+            && let Some(item_ix) = self
+                .item_keys
+                .iter()
+                .position(|key| *key == ItemKey::Message(id))
+        {
+            self.list_state.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: -px(tokens::HEADER_BLOCK_PAD + tokens::HEADER_PILL_HEIGHT),
+            });
+        }
+        cx.notify();
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.rows.is_empty() && !self.activity_visible()
     }
@@ -439,6 +462,7 @@ impl Transcript {
             &self.rows,
             self.now_unix,
             self.utc_offset,
+            self.zone.as_ref(),
             self.unread_first,
             self.activity_visible(),
         );
@@ -725,6 +749,11 @@ impl Transcript {
 
         div()
             .id(("transcript-item", index))
+            .when(
+                self.found
+                    .is_some_and(|id| self.item_keys.get(index) == Some(&ItemKey::Message(id))),
+                |d| d.bg(rgba(palette.bg_active)),
+            )
             .relative()
             .w_full()
             .when(gap > 0.0, |d| d.pt(px(gap)))
@@ -1083,21 +1112,25 @@ impl Transcript {
             RowBody::Routine { .. } | RowBody::Relay { .. } => div().into_any_element(),
             RowBody::Ask {
                 prompt_id,
+                attempt,
                 question,
                 settled,
                 answer,
                 ..
-            } => crate::cards::render_ask_row(crate::cards::AskRowProps {
-                row_id: row.id,
-                prompt_id,
-                question,
-                settled: *settled,
-                answer: answer.as_deref(),
-                max_w,
-                appearance: self.appearance,
-                on_answer: self.on_answer.clone(),
-                transcript_id: cx.entity_id(),
-            }),
+            } => div()
+                .id(SharedString::from(format!("answer-{:?}-{attempt}", row.id)))
+                .child(crate::cards::render_ask_row(crate::cards::AskRowProps {
+                    row_id: row.id,
+                    prompt_id,
+                    question,
+                    settled: *settled,
+                    answer: answer.as_deref(),
+                    max_w,
+                    appearance: self.appearance,
+                    on_answer: self.on_answer.clone(),
+                    transcript_id: cx.entity_id(),
+                }))
+                .into_any_element(),
             RowBody::Subagent { id, title, status } => crate::cards::render_subagent_row(
                 row.id,
                 id,
@@ -1516,7 +1549,7 @@ impl Transcript {
         );
         let rel_y = f32::from(menu.position.y - origin.y).max(8.0);
         let row_id = menu.row_id;
-        let plain = plain_text(&menu.markdown);
+        let plain = menu.markdown.clone();
         let reply_md = menu.markdown.clone();
 
         div()
@@ -1924,6 +1957,7 @@ fn build_display_items(
     rows: &[Row],
     now_unix: i64,
     utc_offset: i64,
+    zone: Option<&hermes_blocks::TimeZone>,
     unread_first: Option<RowId>,
     activity_visible: bool,
 ) -> Vec<DisplayItem> {
@@ -1939,7 +1973,11 @@ fn build_display_items(
     for (raw, chrome) in raw_rows.into_iter().zip(chromes) {
         let first_idx = raw.first_row_index();
         if let Some(ts) = rows[first_idx].at_unix {
-            if let Some(label) = separator_before(prev_unix, ts, now_unix, utc_offset) {
+            let label = match zone {
+                Some(zone) => hermes_blocks::separator_in(prev_unix, ts, now_unix, zone),
+                None => separator_before(prev_unix, ts, now_unix, utc_offset),
+            };
+            if let Some(label) = label {
                 items.push(DisplayItem::DateSeparator(label));
             }
             prev_unix = Some(ts);

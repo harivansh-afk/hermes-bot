@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -69,10 +68,6 @@ pub(crate) fn wire_handlers(
     );
     view.set_on_reply(Rc::new(|_, _, _, _| {}), cx);
     view.set_on_open_url(Arc::new(|url, _, cx| cx.open_url(url)), cx);
-    view.set_on_open_file(
-        Arc::new(|path, _, cx| cx.open_with_system(Path::new(path))),
-        cx,
-    );
 }
 
 pub(crate) fn present_chrome(
@@ -87,7 +82,10 @@ pub(crate) fn present_chrome(
         .current_turn()
         .map(|turn| client.steps(turn))
         .unwrap_or_default();
-    let unread = tracker.update(client.selected(), rows);
+    let key = client
+        .selected()
+        .map(|profile| format!("{profile}\0{}", client.selected_chat().unwrap_or_default()));
+    let unread = tracker.update(key.as_deref(), rows);
     view.set_activity_line(activity, cx);
     view.set_steps(&steps, cx);
     view.set_unread_first(unread, cx);
@@ -104,10 +102,5 @@ pub(crate) fn tick_if_running(
     }
     let _ = client.step_ms(Input::Tick, now_ms());
     let activity = client.activity();
-    let steps = client
-        .current_turn()
-        .map(|turn| client.steps(turn))
-        .unwrap_or_default();
     view.set_activity_line(activity, cx);
-    view.set_steps(&steps, cx);
 }

@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{prelude::FluentBuilder as _, *};
-use hermes_core::Routine;
+use hermes_core::{Routine, RoutineExecution};
 
 use crate::icon::{Icon, icon};
 use crate::sidebar::{ClickHandler, elevated_round_button};
@@ -24,6 +24,8 @@ pub struct RoutineRunItem {
 }
 
 pub(crate) struct RoutineDialogHandlers {
+    pub on_cancel: Option<RoutineActionHandler>,
+    pub on_refresh: Option<RoutineActionHandler>,
     pub on_run: RoutineActionHandler,
     pub on_pause: RoutineActionHandler,
     pub on_resume: RoutineActionHandler,
@@ -35,6 +37,8 @@ pub(crate) struct RoutineDialogHandlers {
 pub(crate) struct RoutineDialog {
     routine: Routine,
     runs: Option<Vec<RoutineRunItem>>,
+    history_error: Option<String>,
+    refresh_history: bool,
     appearance: Appearance,
     expanded_prompt: bool,
     confirm_delete: bool,
@@ -56,6 +60,8 @@ impl RoutineDialog {
         Self {
             routine,
             runs,
+            history_error: None,
+            refresh_history: false,
             appearance,
             expanded_prompt: false,
             confirm_delete: false,
@@ -72,15 +78,24 @@ impl RoutineDialog {
         if self.routine == routine {
             return;
         }
+        self.refresh_history |= self.routine.last_run != routine.last_run
+            || (self.routine.execution != routine.execution
+                && matches!(
+                    routine.execution,
+                    RoutineExecution::Finished(_) | RoutineExecution::Failed(_)
+                ));
         self.routine = routine;
         cx.notify();
     }
 
     pub(crate) fn set_runs(&mut self, runs: Vec<RoutineRunItem>, cx: &mut Context<Self>) {
-        if self.runs.as_deref() == Some(runs.as_slice()) {
-            return;
-        }
+        self.history_error = None;
         self.runs = Some(runs);
+        cx.notify();
+    }
+
+    pub(crate) fn history_failed(&mut self, error: String, cx: &mut Context<Self>) {
+        self.history_error = Some(error);
         cx.notify();
     }
 
@@ -97,8 +112,16 @@ impl RoutineDialog {
     }
 
     fn run_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.routine.id.clone();
-        (self.handlers.on_run)(&id, window, cx);
+        let id = &self.routine.id;
+        match &self.routine.execution {
+            RoutineExecution::Starting | RoutineExecution::Active { stopping: true, .. } => {}
+            RoutineExecution::Active { .. } => {
+                if let Some(cancel) = &self.handlers.on_cancel {
+                    cancel(id, window, cx);
+                }
+            }
+            _ => (self.handlers.on_run)(id, window, cx),
+        }
     }
 
     fn toggle_enabled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -111,20 +134,29 @@ impl RoutineDialog {
     }
 
     fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.routine.name.clone();
-        (self.handlers.on_edit)(&name, window, cx);
+        let prompt = format!(
+            "Change the routine \"{}\" (ID {}): ",
+            self.routine.name, self.routine.id
+        );
+        (self.handlers.on_edit)(&prompt, window, cx);
         (self.handlers.on_close)(window, cx);
     }
 
     fn confirm_and_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.routine.id.clone();
         (self.handlers.on_delete)(&id, window, cx);
-        (self.handlers.on_close)(window, cx);
+        self.confirm_delete = false;
+        cx.notify();
     }
 }
 
 impl Render for RoutineDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.refresh_history)
+            && let Some(refresh) = &self.handlers.on_refresh
+        {
+            refresh(&self.routine.id, window, cx);
+        }
         let palette = tokens::palette(self.appearance);
         let entity = cx.entity();
         let on_close: ClickHandler = Rc::new({
@@ -146,11 +178,10 @@ impl Render for RoutineDialog {
             cx,
         );
 
-        let next_run_text = self
-            .routine
-            .next_run
-            .clone()
-            .unwrap_or_else(|| self.routine.state.label().to_owned());
+        let next_run_text = match (&self.routine.next_run, self.routine.enabled) {
+            (Some(next), true) => next.clone(),
+            _ => self.routine.state.label().to_owned(),
+        };
         let last_run_text = format_last_run(
             self.routine.last_run.as_deref(),
             self.routine.last_status.as_deref(),
@@ -171,12 +202,7 @@ impl Render for RoutineDialog {
             self.routine.prompt_preview.clone()
         };
 
-        let footer = dialog_footer(
-            self.routine.enabled,
-            self.confirm_delete,
-            palette,
-            entity.clone(),
-        );
+        let footer = dialog_footer(&self.routine, self.confirm_delete, palette, entity.clone());
 
         div()
             .id("routine-dialog")
@@ -250,65 +276,110 @@ impl Render for RoutineDialog {
                             )
                             .child(close_btn),
                     )
-                    .child(field_block(
-                        "Runs",
-                        "routine-dialog-schedule",
-                        self.routine.schedule.clone(),
-                        palette,
-                    ))
-                    .child(field_block(
-                        "Next run",
-                        "routine-dialog-next-run",
-                        next_run_text,
-                        palette,
-                    ))
-                    .when_some(last_run_text, |d, text| {
-                        d.child(field_block(
-                            "Last run",
-                            "routine-dialog-last-run",
-                            text,
-                            palette,
-                        ))
-                    })
                     .child(
                         div()
+                            .id("routine-dialog-body")
+                            .min_h_0()
+                            .overflow_y_scroll()
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
-                            .child(field_label("Instructions", palette))
+                            .gap(px(tokens::ROUTINE_DIALOG_GAP))
+                            .when_some(execution_text(&self.routine.execution), |d, text| {
+                                d.child(field_block(
+                                    "Run now",
+                                    "routine-dialog-result",
+                                    text,
+                                    palette,
+                                ))
+                            })
+                            .when_some(self.routine.notice.clone(), |d, text| {
+                                d.child(field_block(
+                                    "Notice",
+                                    "routine-dialog-notice",
+                                    text,
+                                    palette,
+                                ))
+                            })
+                            .child(field_block(
+                                "Runs",
+                                "routine-dialog-schedule",
+                                self.routine.schedule.clone(),
+                                palette,
+                            ))
+                            .child(field_block(
+                                "Next run",
+                                "routine-dialog-next-run",
+                                next_run_text,
+                                palette,
+                            ))
+                            .when_some(last_run_text, |d, text| {
+                                d.child(field_block(
+                                    "Last run",
+                                    "routine-dialog-last-run",
+                                    text,
+                                    palette,
+                                ))
+                            })
                             .child(
                                 div()
-                                    .id("routine-dialog-prompt")
-                                    .test_support()
-                                    .text_size(px(tokens::FONT_SIZE_BASE))
-                                    .line_height(px(tokens::LINE_HEIGHT_BASE))
-                                    .text_color(rgb(palette.text_primary))
-                                    .child(prompt_display),
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(field_label("Instructions", palette))
+                                    .child(
+                                        div()
+                                            .id("routine-dialog-prompt")
+                                            .test_support()
+                                            .text_size(px(tokens::FONT_SIZE_BASE))
+                                            .line_height(px(tokens::LINE_HEIGHT_BASE))
+                                            .text_color(rgb(palette.text_primary))
+                                            .child(prompt_display),
+                                    )
+                                    .when(long_prompt, |d| {
+                                        let expanded = self.expanded_prompt;
+                                        d.child(
+                                            div()
+                                                .id("routine-dialog-prompt-toggle")
+                                                .test_support()
+                                                .role(Role::Button)
+                                                .cursor_pointer()
+                                                .text_size(px(tokens::FONT_SIZE_SM))
+                                                .line_height(px(tokens::LINE_HEIGHT_SM))
+                                                .text_color(rgba(palette.text_secondary))
+                                                .hover(|s| s.text_color(rgb(palette.text_primary)))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.expanded_prompt = !this.expanded_prompt;
+                                                    cx.notify();
+                                                }))
+                                                .child(if expanded {
+                                                    "Show less"
+                                                } else {
+                                                    "Show more"
+                                                }),
+                                        )
+                                    }),
                             )
-                            .when(long_prompt, |d| {
-                                let expanded = self.expanded_prompt;
-                                d.child(
-                                    div()
-                                        .id("routine-dialog-prompt-toggle")
-                                        .test_support()
-                                        .role(Role::Button)
-                                        .cursor_pointer()
-                                        .text_size(px(tokens::FONT_SIZE_SM))
-                                        .line_height(px(tokens::LINE_HEIGHT_SM))
-                                        .text_color(rgba(palette.text_secondary))
-                                        .hover(|s| s.text_color(rgb(palette.text_primary)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.expanded_prompt = !this.expanded_prompt;
-                                            cx.notify();
-                                        }))
-                                        .child(if expanded { "Show less" } else { "Show more" }),
-                                )
-                            }),
+                            .child(runs_section(
+                                self.runs.as_deref(),
+                                self.history_error.as_deref(),
+                                palette,
+                                cx,
+                            )),
                     )
-                    .child(runs_section(self.runs.as_deref(), palette))
                     .child(footer),
             )
     }
+}
+
+fn execution_text(run: &RoutineExecution) -> Option<String> {
+    Some(match run {
+        RoutineExecution::Idle => return None,
+        RoutineExecution::Starting => "Starting…".into(),
+        RoutineExecution::Active { stopping: true, .. } => "Stopping…".into(),
+        RoutineExecution::Active { status, .. } => status.clone(),
+        RoutineExecution::Finished(text) => text.clone(),
+        RoutineExecution::Failed(error) => format!("Run failed: {error}"),
+    })
 }
 
 fn field_label(label: &'static str, palette: Palette) -> impl IntoElement {
@@ -343,8 +414,14 @@ fn field_block(
         )
 }
 
-fn runs_section(runs: Option<&[RoutineRunItem]>, palette: Palette) -> impl IntoElement {
+fn runs_section(
+    runs: Option<&[RoutineRunItem]>,
+    error: Option<&str>,
+    palette: Palette,
+    cx: &mut Context<RoutineDialog>,
+) -> impl IntoElement {
     let body = match runs {
+        None if error.is_some() => div().into_any_element(),
         None => div()
             .id("routine-dialog-runs-loading")
             .test_support()
@@ -396,7 +473,6 @@ fn runs_section(runs: Option<&[RoutineRunItem]>, palette: Palette) -> impl IntoE
                     )
                     .child(
                         div()
-                            .truncate()
                             .text_size(px(tokens::FONT_SIZE_XS))
                             .line_height(px(tokens::LINE_HEIGHT_XS))
                             .text_color(rgba(palette.text_secondary))
@@ -412,12 +488,45 @@ fn runs_section(runs: Option<&[RoutineRunItem]>, palette: Palette) -> impl IntoE
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .child(field_label("Recent runs", palette))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(field_label("Recent runs", palette))
+                .child(
+                    div()
+                        .id("routine-dialog-refresh")
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label("Refresh recent runs")
+                        .cursor_pointer()
+                        .text_size(px(tokens::FONT_SIZE_SM))
+                        .text_color(rgb(palette.text_primary))
+                        .child("Refresh")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(refresh) = &this.handlers.on_refresh {
+                                refresh(&this.routine.id, window, cx);
+                                this.runs = None;
+                                this.history_error = None;
+                                cx.notify();
+                            }
+                        })),
+                ),
+        )
+        .when_some(error, |d, error| {
+            d.child(field_block(
+                "History",
+                "routine-history-error",
+                error.to_owned(),
+                palette,
+            ))
+        })
         .child(body)
 }
 
 fn dialog_footer(
-    enabled: bool,
+    routine: &Routine,
     confirm_delete: bool,
     palette: Palette,
     entity: Entity<RoutineDialog>,
@@ -517,7 +626,14 @@ fn dialog_footer(
     let run_entity = entity.clone();
     let toggle_entity = entity.clone();
     let edit_entity = entity;
+    let enabled = routine.enabled;
     let toggle_label = if enabled { "Pause" } else { "Resume" };
+    let (run_label, glyph) = match &routine.execution {
+        RoutineExecution::Starting => ("Starting…", Icon::Play),
+        RoutineExecution::Active { stopping: true, .. } => ("Stopping…", Icon::Close),
+        RoutineExecution::Active { .. } => ("Stop", Icon::Close),
+        _ => ("Run now", Icon::Play),
+    };
 
     div()
         .pt(px(4.0))
@@ -535,8 +651,8 @@ fn dialog_footer(
                 .gap(px(tokens::DIALOG_BUTTON_GAP))
                 .child(pill_action_button(
                     "routine-dialog-run",
-                    "Run now",
-                    Icon::Play,
+                    run_label,
+                    glyph,
                     palette,
                     move |window, cx| {
                         run_entity.update(cx, |this, cx| this.run_now(window, cx));
@@ -553,7 +669,7 @@ fn dialog_footer(
                 ))
                 .child(pill_action_button(
                     "routine-dialog-edit",
-                    "Edit",
+                    "Ask bot to edit",
                     Icon::Pencil,
                     palette,
                     move |window, cx| {
@@ -576,7 +692,7 @@ fn pill_action_button(
         .role(Role::Button)
         .aria_label(label)
         .h(px(32.0))
-        .px(px(12.0))
+        .px(px(7.0))
         .rounded_full()
         .bg(rgba(palette.bg_secondary))
         .hover(|s| s.bg(rgba(palette.bg_secondary_hover)))

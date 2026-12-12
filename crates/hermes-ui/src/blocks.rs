@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -1150,12 +1149,22 @@ fn render_image_row_block(
         .into_any_element()
 }
 
+pub(crate) fn gateway_image(target: &str) -> Img {
+    let target = target.strip_prefix("file://").unwrap_or(target).to_owned();
+    img(move |window: &mut Window, cx: &mut App| {
+        let Some(load) = crate::BotWindow::media_loader(window, cx) else {
+            return Some(Err(ImageCacheError::Asset("Media unavailable".into())));
+        };
+        load(&target, window, cx)
+    })
+}
+
 fn image_content(url: &str, label: &str, width: f32, height: f32, palette: Palette) -> AnyElement {
-    let Some(local_path) = local_file_path(url) else {
+    let Some(path) = gateway_path(url) else {
         return image_failed(label, palette);
     };
     let fallback_label = label.to_owned();
-    img(PathBuf::from(local_path))
+    gateway_image(path)
         .w(px(width))
         .h(px(height))
         .object_fit(ObjectFit::Contain)
@@ -1420,7 +1429,7 @@ pub(crate) fn render_user_attachments(
                 .overflow_hidden()
                 .on_click(move |_, window, cx| open_file_or_default(&on_file, &path, window, cx))
                 .child(
-                    img(PathBuf::from(&att.path))
+                    gateway_image(&att.path)
                         .size_full()
                         .object_fit(ObjectFit::Cover)
                         .with_fallback(move || image_failed(&fallback_name, palette)),
@@ -1523,21 +1532,16 @@ fn open_media_target(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if let Some(local) = local_file_path(target) {
-        open_file_or_default(on_file, local, window, cx);
-    } else {
+    if let Some(path) = gateway_path(target) {
+        open_file_or_default(on_file, path, window, cx);
+    } else if target.starts_with("https://") || target.starts_with("http://") {
         open_url_or_default(on_url, target, window, cx);
     }
 }
 
-fn local_file_path(url: &str) -> Option<&str> {
-    if let Some(rest) = url.strip_prefix("file://") {
-        return Some(rest);
-    }
-    if url.starts_with('/') {
-        return Some(url);
-    }
-    None
+fn gateway_path(url: &str) -> Option<&str> {
+    let path = url.strip_prefix("file://").unwrap_or(url);
+    (!path.contains("://")).then_some(path)
 }
 
 fn extract_domain(url: &str) -> String {

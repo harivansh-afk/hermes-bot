@@ -1792,6 +1792,7 @@ fn assert_scroll_to_bottom_and_motion(cx: &mut HeadlessAppContext) {
         );
     });
 
+    check_find_restores_tail(cx, handle);
     drive(cx, handle, |_, cx| {
         let transcript = view.read(cx).transcript().read(cx);
         transcript.list_state().scroll_to(ListOffset {
@@ -1917,6 +1918,30 @@ fn assert_scroll_to_bottom_and_motion(cx: &mut HeadlessAppContext) {
             .to_platform_input(),
             cx,
         );
+    });
+}
+
+fn check_find_restores_tail(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) {
+    drive(cx, handle, |window, cx| window.press("cmd-f", cx));
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("find-bar").is_some());
+        window.input("each queue", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find("find-status").label(), Some("1 of 18"));
+        window.click("find-previous", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find("find-status").label(), Some("18 of 18"));
+        window.press("enter", cx);
+    });
+    drive(cx, handle, |window, cx| {
+        assert_eq!(window.find("find-status").label(), Some("1 of 18"));
+        window.press("escape", cx);
+    });
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("find-bar").is_none());
+        assert!(newest_reply_is_in_view(window));
     });
 }
 
@@ -2991,6 +3016,15 @@ fn assert_icons_centred(cx: &mut HeadlessAppContext) {
         "header name",
     );
 
+    drive(cx, handle, |window, cx| {
+        window.click("composer-input", cx);
+        window.input("ready", cx);
+    });
+    advance(cx, handle, 300);
+    let send = bounds(cx, "composer-send");
+    let shot = Shot::take(cx, handle);
+    assert_shot_icon_centred(&shot, send, 3.0, "send ready");
+
     let (handle, _) = open_markdown_window(cx, tokens::WINDOW_WIDTH, 1700.0);
     cx.simulate_window_scale_factor_change(handle, 1.0);
     advance(cx, handle, 300);
@@ -3809,6 +3843,8 @@ fn assert_details_panel(
             last_run: None,
             last_status: None,
             prompt_preview: String::new(),
+            execution: Default::default(),
+            notice: None,
         },
         Routine {
             id: "b".to_owned(),
@@ -3820,6 +3856,8 @@ fn assert_details_panel(
             last_run: None,
             last_status: None,
             prompt_preview: String::new(),
+            execution: Default::default(),
+            notice: None,
         },
     ];
     drive(cx, handle, |window, cx| {
@@ -4473,7 +4511,7 @@ fn assert_chrome_hover_tray_reactions_context_and_attachments(cx: &mut HeadlessA
     assert_eq!(
         cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()))
             .as_deref(),
-        Some("Looks great to me.")
+        Some("Looks **great** to me.")
     );
 }
 
@@ -4767,6 +4805,10 @@ fn assert_details_sections_and_routine_dialog(cx: &mut HeadlessAppContext) {
                     e.borrow_mut().push(format!("run:{id}"));
                 }));
                 let e = events.clone();
+                view.set_on_cancel_routine(Rc::new(move |id, _, _| {
+                    e.borrow_mut().push(format!("stop:{id}"));
+                }));
+                let e = events.clone();
                 view.set_on_delete_routine(Rc::new(move |id, _, _| {
                     e.borrow_mut().push(format!("delete:{id}"));
                 }));
@@ -4801,6 +4843,8 @@ fn assert_details_sections_and_routine_dialog(cx: &mut HeadlessAppContext) {
             last_run: Some("Today 9:00 AM".to_owned()),
             last_status: Some("ok".to_owned()),
             prompt_preview: "Summarize overnight deployments and priority alerts.".to_owned(),
+            execution: Default::default(),
+            notice: None,
         },
         Routine {
             id: "job-2".to_owned(),
@@ -4812,6 +4856,8 @@ fn assert_details_sections_and_routine_dialog(cx: &mut HeadlessAppContext) {
             last_run: None,
             last_status: None,
             prompt_preview: "Compile weekly changelog.".to_owned(),
+            execution: Default::default(),
+            notice: None,
         },
     ];
     let skills = vec![
@@ -4957,7 +5003,9 @@ fn assert_details_sections_and_routine_dialog(cx: &mut HeadlessAppContext) {
     drive(cx, handle, |window, _| {
         assert_eq!(
             window.find("composer-input").value(),
-            Some("Set up a routine: ")
+            Some(
+                "Set up a routine. Ask me for any missing schedule, time zone or delivery details: "
+            )
         );
     });
 
@@ -4988,9 +5036,29 @@ fn assert_details_sections_and_routine_dialog(cx: &mut HeadlessAppContext) {
         );
         assert!(window.try_find(("routine-run-row", 0usize)).is_some());
         window.click("routine-dialog-run", cx);
-        window.click("routine-dialog-delete", cx);
     });
     assert!(events.borrow().iter().any(|e| e == "run:job-1"));
+    let mut running = routines.clone();
+    running[0].execution = hermes_core::RoutineExecution::Active {
+        receipt: hermes_core::RoutineReceipt::Scheduler("run-1".into()),
+        status: "Running".into(),
+        stopping: false,
+    };
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |this, cx| this.set_routines(Some(&running), cx));
+    });
+    drive(cx, handle, |window, cx| {
+        assert_eq!(
+            window.find("routine-dialog-result").label(),
+            Some("Running")
+        );
+        window.click("routine-dialog-run", cx);
+    });
+    assert!(events.borrow().iter().any(|e| e == "stop:job-1"));
+    drive(cx, handle, |window, cx| {
+        view.update(cx, |this, cx| this.set_routines(Some(&routines), cx));
+        window.click("routine-dialog-delete", cx);
+    });
     drive(cx, handle, |window, cx| {
         assert!(window.try_find("routine-dialog-delete-confirm").is_some());
         window.click("routine-dialog-delete-cancel", cx);
@@ -5010,7 +5078,7 @@ fn assert_details_sections_and_routine_dialog(cx: &mut HeadlessAppContext) {
         assert!(window.try_find("routine-dialog").is_none());
         assert_eq!(
             window.find("composer-input").value(),
-            Some("Change the routine \"Morning brief\": ")
+            Some("Change the routine \"Morning brief\" (ID job-1): ")
         );
         assert_eq!(window.find("composer-input").focused(), Some(true));
     });
@@ -5087,7 +5155,10 @@ fn assert_composer_states_picker_attachments_reply_drafts_slash(cx: &mut Headles
                     cx,
                 );
                 view.set_on_send_with_attachments(
-                    Rc::new(move |text, _, _| sent.borrow_mut().push(text)),
+                    Rc::new(move |text, _, _, _| {
+                        sent.borrow_mut().push(text);
+                        true
+                    }),
                     cx,
                 );
                 view.set_on_open_models(Rc::new(move |_, _| {
@@ -5629,7 +5700,7 @@ fn sample_sidebar_v2_chats() -> Vec<ChatSummary> {
             last_active_unix: Some(NOW_UNIX - 30),
             pinned: false,
             unread: false,
-            running: false,
+            activity: Activity::Idle,
             is_bot_chat: true,
             model: "fake-model".to_owned(),
             source: "cli".to_owned(),
@@ -5641,7 +5712,7 @@ fn sample_sidebar_v2_chats() -> Vec<ChatSummary> {
             last_active_unix: Some(NOW_UNIX - 10),
             pinned: true,
             unread: false,
-            running: true,
+            activity: Activity::Streaming,
             is_bot_chat: false,
             model: "fake-model".to_owned(),
             source: "gui".to_owned(),
@@ -5653,7 +5724,7 @@ fn sample_sidebar_v2_chats() -> Vec<ChatSummary> {
             last_active_unix: Some(NOW_UNIX - 60),
             pinned: false,
             unread: true,
-            running: false,
+            activity: Activity::Idle,
             is_bot_chat: false,
             model: "fake-model".to_owned(),
             source: "local".to_owned(),
@@ -5665,7 +5736,7 @@ fn sample_sidebar_v2_chats() -> Vec<ChatSummary> {
             last_active_unix: Some(NOW_UNIX - 5),
             pinned: false,
             unread: false,
-            running: false,
+            activity: Activity::Idle,
             is_bot_chat: false,
             model: "fake-model".to_owned(),
             source: "cron".to_owned(),
@@ -5724,6 +5795,155 @@ fn open_sidebar_v2_window(
     drive(cx, handle, |_, _| {});
     advance(cx, handle, 200);
     (handle, view)
+}
+
+fn assert_busy_composer_and_queue(cx: &mut HeadlessAppContext) {
+    use hermes_core::{QueueAction, QueueItem, QueueOp};
+    let log = Rc::new(RefCell::new(SidebarLog::default()));
+    let (handle, view) = open_sidebar_v2_window(
+        cx,
+        sample_sidebar_v2_bots(),
+        "main",
+        sample_sidebar_v2_chats(),
+        Some("sid-run"),
+        &log,
+    );
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let cancel = QueueAction {
+        profile: "main".into(),
+        session_id: "sid-run".into(),
+        id: "second".into(),
+        op: QueueOp::CancelEvenIfStarted,
+    };
+    let attachment = Attachment {
+        name: "draft.txt".into(),
+        mime: "text/plain".into(),
+        path: "draft.txt".into(),
+    };
+    drive(cx, handle, |_, cx| {
+        view.update(cx, |win, cx| {
+            let actions = actions.clone();
+            win.set_on_queue(Rc::new(move |action| actions.borrow_mut().push(action)));
+            win.set_queue(
+                vec![
+                    QueueItem {
+                        id: "first".into(),
+                        status: "Queued".into(),
+                        text: "One".into(),
+                        actions: vec![],
+                    },
+                    QueueItem {
+                        id: cancel.id.clone(),
+                        status: "Queued".into(),
+                        text: "Two".into(),
+                        actions: vec![cancel.clone()],
+                    },
+                ],
+                cx,
+            );
+            win.set_uploads(vec![attachment.clone()], cx);
+        });
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("composer-send").is_some());
+        assert!(window.try_find("composer-stop").is_none());
+        window.click("queue-next", cx);
+        view.update(cx, |win, cx| {
+            win.set_uploads(Vec::new(), cx);
+            win.set_attachments(&[attachment], cx);
+        });
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("composer-send").is_some());
+        assert!(window.try_find("composer-stop").is_none());
+        window.click("queue-cancel", cx);
+    });
+    drive(cx, handle, |window, cx| window.click("confirm-cancel", cx));
+    assert!(actions.borrow().is_empty());
+    drive(cx, handle, |window, cx| window.click("queue-cancel", cx));
+    drive(cx, handle, |window, cx| window.click("confirm-accept", cx));
+    assert_eq!(actions.borrow().as_slice(), [cancel]);
+    drive(cx, handle, |window, cx| {
+        view.update(cx, |win, cx| {
+            win.set_attachments(&[], cx);
+            win.prefill_composer("follow-up", window, cx);
+        });
+    });
+    drive(cx, handle, |window, cx| {
+        assert!(window.try_find("composer-send").is_some());
+        assert!(window.try_find("composer-stop").is_none());
+        view.update(cx, |win, cx| {
+            win.set_selected_chat(Some("sid-bot".into()), window, cx)
+        });
+    });
+    drive(cx, handle, |window, _| {
+        assert!(window.try_find("queue-next").is_none());
+        assert!(window.try_find("composer-stop").is_none());
+    });
+}
+
+fn assert_chat_activity_isolation(cx: &mut HeadlessAppContext) {
+    let mut bots = sample_sidebar_v2_bots();
+    let mut chats = sample_sidebar_v2_chats();
+    let log = Rc::new(RefCell::new(SidebarLog::default()));
+    let (handle, view) = open_sidebar_v2_window(
+        cx,
+        bots.clone(),
+        "main",
+        chats.clone(),
+        Some("sid-run"),
+        &log,
+    );
+    let mut seed = 0x5ece02bu64;
+    let mut selected = 1;
+    for step in 0..192 {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let index = (seed >> 32) as usize % chats.len();
+        match (seed >> 48) % 4 {
+            0 => {
+                chats[index].activity = Activity::Thinking {
+                    status: "Checking".into(),
+                }
+            }
+            1 => chats[index].activity = Activity::Idle,
+            _ => selected = index,
+        }
+        bots[0].activity = if chats.iter().any(|chat| chat.activity != Activity::Idle) {
+            Activity::Working {
+                tool: "search".into(),
+            }
+        } else {
+            Activity::Idle
+        };
+        let running = chats[selected].activity != Activity::Idle;
+        drive(cx, handle, |window, cx| {
+            view.update(cx, |view, cx| {
+                view.set_bots(&bots, cx);
+                view.set_chats(&chats, cx);
+                view.set_selected_chat(Some(chats[selected].id.clone()), window, cx);
+                view.set_rows(&[], cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                window.try_find("composer-stop").is_some(),
+                running,
+                "step {step}, seed {seed}"
+            );
+            assert_eq!(
+                window.try_find("composer-send").is_some(),
+                !running,
+                "step {step}, seed {seed}"
+            );
+            if !running {
+                assert!(
+                    window.try_find("transcript-working").is_none(),
+                    "step {step}, seed {seed}"
+                );
+            }
+        });
+    }
 }
 
 fn assert_sidebar_v2_chats_sections_and_hidden(cx: &mut HeadlessAppContext) {
@@ -6286,7 +6506,7 @@ fn assert_avatar_attend_and_fill_shape(cx: &mut HeadlessAppContext) {
 
 fn assert_chat_reveal_animates(cx: &mut HeadlessAppContext) {
     let log = Rc::new(RefCell::new(SidebarLog::default()));
-    let (handle, _) = open_sidebar_v2_window(
+    let (handle, view) = open_sidebar_v2_window(
         cx,
         five_bots(),
         "kenny",
@@ -6303,7 +6523,10 @@ fn assert_chat_reveal_animates(cx: &mut HeadlessAppContext) {
             )
         })
         .unwrap();
-    drive(cx, handle, |window, cx| window.click("roster-row-ada", cx));
+    drive(cx, handle, |window, cx| {
+        window.click("roster-row-ada", cx);
+        view.update(cx, |win, cx| win.set_chats(&sample_sidebar_v2_chats(), cx));
+    });
     advance(cx, handle, 90);
     drive(cx, handle, |window, _| {
         let closing = window.find("sidebar-chats-reveal-kenny").bounds();
@@ -6632,15 +6855,17 @@ fn assert_sidebar_v2_rail_popover_and_drag_indicator(cx: &mut HeadlessAppContext
     });
     advance(cx, handle, 240);
 
+    advance(cx, handle, tokens::DURATION_DRAG_SLIDE.as_millis() as u64);
     let (from, to) = cx
         .update_window(handle, |_, window, _| {
+            assert_eq!(window.find("roster-row-main").bounds().left(), px(22.5));
             (
                 window.find("roster-row-p2").bounds().center(),
                 window.find("roster-row-main").bounds().center(),
             )
         })
         .unwrap();
-    drive(cx, handle, |window, cx| {
+    cx.update_window(handle, |_, window, cx| {
         window.dispatch_event(
             MouseDownEvent {
                 button: MouseButton::Left,
@@ -6670,18 +6895,22 @@ fn assert_sidebar_v2_rail_popover_and_drag_indicator(cx: &mut HeadlessAppContext
             .to_platform_input(),
             cx,
         );
-    });
+        window.render_frame(cx);
+    })
+    .unwrap();
     let main_x = |cx: &mut HeadlessAppContext| {
         cx.update_window(handle, |_, window, _| {
             window.find("roster-row-main").bounds().origin.x
         })
         .unwrap()
     };
-    drive(cx, handle, |window, _| {
+    cx.update_window(handle, |_, window, _| {
         let gap = window.find("sidebar-pin-gap").bounds();
         assert_eq!(gap.size, size(px(95.0), px(92.0)), "the gap is a tile slot");
         assert_eq!(gap.origin.x, px(22.5), "the gap opens in the first slot");
-    });
+    })
+    .unwrap();
+    assert_eq!(main_x(cx), px(22.5), "the tile starts from its old slot");
     advance(cx, handle, 100);
     let mid = main_x(cx);
     assert!(
@@ -7290,6 +7519,8 @@ const SECTIONS: &[runner::Section] = &[
     ("render_markdown", "markdown", render_markdown),
     ("assert_selection_spans_blocks", "markdown", assert_selection_spans_blocks),
     ("assert_icons_centred", "chrome", assert_icons_centred),
+    ("assert_chat_activity_isolation", "chat", assert_chat_activity_isolation),
+    ("assert_busy_composer_and_queue", "chat", assert_busy_composer_and_queue),
     ("assert_wide_table_card_and_scroll", "markdown", assert_wide_table_card_and_scroll),
     ("assert_code_block_card", "markdown", assert_code_block_card),
     ("assert_callout_card", "markdown", assert_callout_card),
@@ -7366,7 +7597,7 @@ fn sample_chats() -> Vec<ChatSummary> {
             last_active_unix: Some(NOW_UNIX - 30),
             pinned: false,
             unread: false,
-            running: false,
+            activity: Activity::Idle,
             is_bot_chat: true,
             model: "fake-model".to_owned(),
             source: String::new(),
@@ -7378,7 +7609,7 @@ fn sample_chats() -> Vec<ChatSummary> {
             last_active_unix: Some(NOW_UNIX - 120),
             pinned: true,
             unread: false,
-            running: false,
+            activity: Activity::Idle,
             is_bot_chat: false,
             model: "fake-model".to_owned(),
             source: String::new(),
@@ -7569,13 +7800,18 @@ fn assert_command_palette(cx: &mut HeadlessAppContext) {
     advance(cx, handle, 200);
     assert_eq!(selected.borrow().as_slice(), ["ada"]);
 
+    drive(cx, handle, |_, cx| {
+        let mut chats = sample_chats();
+        chats[1].id = "ada-release".into();
+        view.update(cx, |win, cx| win.set_chats(&chats, cx));
+    });
     drive(cx, handle, |window, cx| window.press("cmd-k", cx));
     advance(cx, handle, 220);
     drive(cx, handle, |window, cx| window.press("cmd-7", cx));
     advance(cx, handle, 200);
     assert_eq!(
         selected_chat.borrow().as_slice(),
-        ["chat-release", "chat-release"]
+        ["chat-release", "ada-release"]
     );
     assert_eq!(selected.borrow().as_slice(), ["ada"]);
 
@@ -8186,11 +8422,7 @@ fn assert_cards_approval_and_clarify(cx: &mut HeadlessAppContext) {
     });
     assert_eq!(
         answers.borrow().as_slice(),
-        [
-            ("p-apr".to_owned(), "once".to_owned()),
-            ("p-apr".to_owned(), "session".to_owned()),
-            ("p-apr".to_owned(), "deny".to_owned()),
-        ]
+        [("p-apr".to_owned(), "once".to_owned())]
     );
 
     let settled_rows: Vec<Row> = serde_json::from_value(serde_json::json!([
@@ -8269,6 +8501,8 @@ fn assert_cards_approval_and_clarify(cx: &mut HeadlessAppContext) {
         window.click("card-clarify-input", cx);
         window.input("FreeBSD", cx);
         window.press("enter", cx);
+        window.press("enter", cx);
+        window.press("escape", cx);
     });
     assert_eq!(
         answers.borrow().as_slice(),
@@ -8318,7 +8552,7 @@ fn assert_cards_batch_and_form(cx: &mut HeadlessAppContext) {
     type BatchLog = Rc<RefCell<Vec<(String, std::collections::BTreeMap<String, Option<String>>)>>>;
     let submitted: BatchLog = Rc::new(RefCell::new(Vec::new()));
     let capture = submitted.clone();
-    let batch_rows: Vec<Row> = serde_json::from_value(serde_json::json!([
+    let mut batch_rows: Vec<Row> = serde_json::from_value(serde_json::json!([
         {
             "id": 20,
             "body": {
@@ -8342,7 +8576,7 @@ fn assert_cards_batch_and_form(cx: &mut HeadlessAppContext) {
     .unwrap();
     let (handle, view) = open_cards_window(
         cx,
-        batch_rows,
+        batch_rows.clone(),
         Rc::new(|_, _, _, _| {}),
         Rc::new(move |id, ans, _, _| {
             capture.borrow_mut().push((id.to_owned(), ans));
@@ -8409,8 +8643,63 @@ fn assert_cards_batch_and_form(cx: &mut HeadlessAppContext) {
     drive(cx, handle, |window, cx| {
         window.click("card-batch-skip", cx);
     });
-    assert_eq!(submitted.borrow().len(), 2);
-    assert!(submitted.borrow()[1].1.is_empty());
+    assert_eq!(submitted.borrow().len(), 1);
+
+    let mut reset_prompt = |cx: &mut HeadlessAppContext, id: &str| {
+        submitted.borrow_mut().clear();
+        let hermes_core::RowBody::Ask { prompt_id, .. } = &mut batch_rows[0].body else {
+            unreachable!()
+        };
+        *prompt_id = id.to_owned();
+        drive(cx, handle, |_, cx| {
+            view.update(cx, |this, cx| this.set_rows(&batch_rows, cx));
+        });
+    };
+    for (id, first, last, color, size) in [
+        ("skip-first", "escape", "enter", None, Some("Large")),
+        ("skip-last", "enter", "escape", Some("Blue"), None),
+        ("skip-both", "escape", "escape", None, None),
+    ] {
+        reset_prompt(cx, id);
+        drive(cx, handle, |window, cx| {
+            assert_eq!(
+                window.find("card-batch-progress").label(),
+                Some("Question 1 of 2")
+            );
+            window.click("card-batch-input", cx);
+            window.input("Blue", cx);
+            window.press(first, cx);
+        });
+        assert!(submitted.borrow().is_empty(), "{id}");
+        drive(cx, handle, |window, cx| {
+            assert_eq!(
+                window.find("card-batch-progress").label(),
+                Some("Question 2 of 2")
+            );
+            window.click("card-batch-input", cx);
+            window.input("Large", cx);
+            window.press(last, cx);
+            window.press("enter", cx);
+            window.press("escape", cx);
+            window.click("card-batch-skip-all", cx);
+        });
+        let answers = std::collections::BTreeMap::from([
+            ("q0".to_owned(), color.map(str::to_owned)),
+            ("q1".to_owned(), size.map(str::to_owned)),
+        ]);
+        assert_eq!(submitted.borrow().as_slice(), [(id.to_owned(), answers)]);
+    }
+
+    reset_prompt(cx, "skip-all");
+    drive(cx, handle, |window, cx| {
+        window.click(("card-batch-choice", 0usize), cx);
+        window.click("card-batch-skip-all", cx);
+        window.press("escape", cx);
+    });
+    assert_eq!(
+        submitted.borrow().as_slice(),
+        [("skip-all".to_owned(), std::collections::BTreeMap::new())]
+    );
 
     let batch_settled: Vec<Row> = serde_json::from_value(serde_json::json!([
         {
@@ -8500,6 +8789,8 @@ fn assert_cards_batch_and_form(cx: &mut HeadlessAppContext) {
         window.press("enter", cx);
         window.input("hari", cx);
         window.press("enter", cx);
+        window.press("enter", cx);
+        window.press("escape", cx);
     });
     assert_eq!(submitted.borrow().len(), 1);
     assert_eq!(
@@ -8612,6 +8903,7 @@ fn assert_cards_masked_secret_and_sudo(cx: &mut HeadlessAppContext) {
         );
         assert_eq!(window.find("card-masked-input").value(), None);
         window.click("card-masked-submit", cx);
+        window.press("escape", cx);
     });
     assert_eq!(
         answers.borrow().as_slice(),

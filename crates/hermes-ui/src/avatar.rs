@@ -67,6 +67,19 @@ impl Avatar {
         cx.new(|_| AnimatedAvatar::new(rig, size, appearance))
             .into()
     }
+
+    pub(crate) fn roster(
+        rig: Rc<RefCell<AvatarRig>>,
+        size: Pixels,
+        appearance: Appearance,
+        cx: &mut App,
+    ) -> AnyView {
+        cx.new(|_| AnimatedAvatar {
+            rest_when_idle: true,
+            ..AnimatedAvatar::new(rig, size, appearance)
+        })
+        .into()
+    }
 }
 
 impl RenderOnce for Avatar {
@@ -81,25 +94,32 @@ impl RenderOnce for Avatar {
 }
 
 struct AnimatedAvatar {
+    rest_when_idle: bool,
     rig: Rc<RefCell<AvatarRig>>,
     size: Pixels,
     appearance: Appearance,
     wake_at: Rc<Cell<Option<Instant>>>,
+    visible: Rc<Cell<bool>>,
     ticker: Option<Task<()>>,
 }
 
 impl AnimatedAvatar {
     fn new(rig: Rc<RefCell<AvatarRig>>, size: Pixels, appearance: Appearance) -> Self {
         Self {
+            rest_when_idle: false,
             rig,
             size,
             appearance,
             wake_at: Rc::new(Cell::new(None)),
+            visible: Rc::new(Cell::new(false)),
             ticker: None,
         }
     }
 
     fn ensure_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.rest_when_idle && !self.rig.borrow().is_animating() {
+            return;
+        }
         let Some(delay) = Avatar::frame_delay(&self.rig.borrow()) else {
             return;
         };
@@ -112,6 +132,8 @@ impl AnimatedAvatar {
             self.ticker = Some(spawn_avatar_ticker(
                 self.rig.clone(),
                 self.wake_at.clone(),
+                self.visible.clone(),
+                self.rest_when_idle,
                 cx,
             ));
         }
@@ -121,10 +143,15 @@ impl AnimatedAvatar {
 impl Render for AnimatedAvatar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_ticker(cx);
+        let visible = self.visible.clone();
         let pose = self.rig.borrow().pose();
         let rig = self.rig.clone();
         let view = cx.entity().downgrade();
         pose_canvas(pose, self.appearance, move |bounds, window| {
+            visible.set(window.is_visible() && window.content_mask().bounds.intersects(&bounds));
+            if !visible.get() {
+                return;
+            }
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
                     follow_pointer(&rig, &view, event.position, bounds, cx);
@@ -161,16 +188,24 @@ fn follow_pointer(
 fn spawn_avatar_ticker(
     rig: Rc<RefCell<AvatarRig>>,
     wake_at: Rc<Cell<Option<Instant>>>,
+    visible: Rc<Cell<bool>>,
+    rest_when_idle: bool,
     cx: &mut Context<AnimatedAvatar>,
 ) -> Task<()> {
     cx.spawn(async move |weak, cx| {
         let mut last = Instant::now();
         loop {
+            if rest_when_idle && !rig.borrow().is_animating() {
+                break;
+            }
             let Some(wait) = Avatar::frame_delay(&rig.borrow()) else {
                 break;
             };
             wake_at.set(Some(Instant::now() + wait));
             cx.background_executor().timer(wait).await;
+            if !visible.get() {
+                break;
+            }
             let now = Instant::now();
             let dt = (now - last).as_secs_f32();
             last = now;
@@ -209,6 +244,12 @@ fn pose_canvas(
     let shade = rgb(rgb_hex(pose.color.shade(theme)));
     canvas(
         move |bounds, window, _| {
+            if !window.content_mask().bounds.intersects(&bounds) {
+                return Painted {
+                    path: None,
+                    marks: Vec::new(),
+                };
+            }
             let unit_px = f32::from(bounds.size.width) * Avatar::BLEED;
             let shift = small_face_shift(&pose, unit_px);
             for eye in &mut pose.eyes {

@@ -31,6 +31,7 @@ pub(crate) fn setup(
 ) -> Setup {
     let forgotten = forgotten.clone();
     Setup {
+        support_dir: cache_dir.to_owned(),
         cache_dir: cache_dir.to_owned(),
         seed,
         account: Account {

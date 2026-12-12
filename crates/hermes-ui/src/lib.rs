@@ -38,7 +38,7 @@ pub use inspector::{DetailsTab, SkillItem, SkillSource, StringHandler};
 pub use model_menu::PickModelHandler;
 pub use motion::WindowPrefs;
 pub use new_bot::CreateBotHandler;
-pub use palette::{FuzzyMatch, PaletteAction, fuzzy_match};
+pub use palette::{FuzzyMatch, HistoryHit, HistorySearch, PaletteAction, fuzzy_match};
 pub use routine_dialog::{RoutineActionHandler, RoutineRunItem};
 pub use settings::{
     AccentMode, BusySend, SendKey, SettingsTab, ThemeMode, UserPrefs, UserPrefsHandler,

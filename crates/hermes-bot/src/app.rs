@@ -21,6 +21,8 @@ use crate::wire_details::{self, HttpEvent};
 
 use crate::wire_sidebar::{self, SidebarWiring};
 
+mod chat_copy;
+
 const COMMAND_CAPACITY: usize = 256;
 const OUTPUT_CAPACITY: usize = 1024;
 const ACTIVE_FRAME: Duration = Duration::from_millis(33);
@@ -39,6 +41,7 @@ pub struct Account {
 
 #[derive(Clone)]
 pub struct Setup {
+    pub support_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub seed: u64,
     pub account: Account,
@@ -87,16 +90,19 @@ struct Shell {
     setup: Setup,
     commands: Sender<Command>,
     asks: Sender<Input>,
-    signed_out: bool,
+    closed: bool,
     awaiting: Vec<Awaiting>,
     view: Entity<BotWindow>,
     window: AnyWindowHandle,
     started: Instant,
     saved: SavedRoster,
     busy: bool,
+    stream_pending: bool,
     unread: UnreadTracker,
     palette: PaletteWire,
     details_profile: Rc<RefCell<Option<String>>>,
+    next_routine_poll: Duration,
+    routine_requests: Sender<wire_details::HttpRequest>,
     sidebar: SidebarWiring,
 }
 
@@ -146,9 +152,8 @@ fn show(
     setup: Setup,
     cx: &mut App,
 ) -> Task<Result<AnyWindowHandle>> {
-    let cache = Cache::open(&setup.cache_dir).ok();
+    let cache = Cache::open_with_support(&setup.cache_dir, &setup.support_dir).ok();
     let mut client = Client::new(setup.seed);
-    crate::wire_cards::configure_client(&mut client);
     if let Some(roster) = cache.as_ref().and_then(Cache::roster) {
         client.restore(roster);
     }
@@ -212,6 +217,9 @@ fn show(
                     window,
                     cx,
                 );
+                view.transcript().update(cx, |transcript, cx| {
+                    transcript.set_time_zone(jiff::tz::TimeZone::system(), cx);
+                });
                 wire(&mut view, &ask, sign_out, cx);
                 let save_cb = Rc::new(move |prefs| {
                     let _ = pref_saves.try_send(Save::Prefs(prefs));
@@ -238,6 +246,7 @@ fn show(
                     cx,
                 );
                 wire_sidebar::wire(&mut view, &ask, &sidebar_tx, &http_requests);
+                chat_copy::wire(&mut view, ask.clone());
                 view
             })
         }
@@ -259,16 +268,19 @@ fn show(
             setup,
             commands,
             asks: ask,
-            signed_out: false,
+            closed: false,
             awaiting: Vec::new(),
             view,
             window: handle,
             started: Instant::now(),
             saved,
             busy: false,
+            stream_pending: false,
             unread: UnreadTracker::default(),
             palette: PaletteWire::default(),
             details_profile: http.active_profile,
+            next_routine_poll: Duration::ZERO,
+            routine_requests: http.requests,
             sidebar: SidebarWiring::default(),
         });
         run(
@@ -317,6 +329,10 @@ fn wire(
         let _ = select.try_send(Input::Select(profile.to_owned()));
     }));
     let interrupt = ask.clone();
+    let queue = ask.clone();
+    view.set_on_queue(Rc::new(move |action| {
+        let _ = queue.try_send(Input::Queue(action));
+    }));
     view.set_on_interrupt(
         Rc::new(move |_, _| {
             let _ = interrupt.try_send(Input::Interrupt);
@@ -353,6 +369,15 @@ fn run(
     sidebar_events: Receiver<BotLook>,
     cx: &mut AsyncApp,
 ) {
+    let weak = shell.downgrade();
+    let closed = cx.update(|cx| {
+        let id = shell.read(cx).window.window_id();
+        cx.on_window_closed(move |cx, window| {
+            if window == id {
+                let _ = weak.update(cx, |shell, _| shell.shutdown());
+            }
+        })
+    });
     cx.spawn({
         let shell = shell.clone();
         async move |cx| {
@@ -372,10 +397,10 @@ fn run(
     })
     .detach();
     cx.spawn({
-        let shell = shell.clone();
+        let shell = shell.downgrade();
         async move |cx| {
             if signed_out.recv().await.is_ok() {
-                shell.update(cx, |shell, cx| shell.sign_out(cx));
+                let _ = shell.update(cx, |shell, cx| shell.sign_out(cx));
             }
         }
     })
@@ -390,10 +415,10 @@ fn run(
     })
     .detach();
     cx.spawn({
-        let shell = shell.clone();
+        let shell = shell.downgrade();
         async move |cx| {
             while let Ok(look) = sidebar_events.recv().await {
-                shell.update(cx, |shell, _| shell.sidebar.set_pending_look(look));
+                let _ = shell.update(cx, |shell, _| shell.sidebar.set_pending_look(look));
             }
         }
     })
@@ -401,6 +426,7 @@ fn run(
     cx.spawn({
         let shell = shell.clone();
         async move |cx| {
+            let _closed = closed;
             while let Some(frame) = shell.update(cx, |shell, cx| shell.tick(cx)) {
                 cx.background_executor().timer(frame).await;
             }
@@ -412,14 +438,19 @@ fn run(
 impl Shell {
     fn output(&mut self, output: Output, cx: &mut Context<Self>) {
         match output {
-            Output::State(state) => self.input(Input::Conn(state), cx),
+            Output::Capabilities(caps) => {
+                self.client.set_clarify_batch(caps.canonical_clarify_batch)
+            }
+            Output::State(state) => {
+                if state != ConnState::Ready {
+                    self.client.set_clarify_batch(false);
+                }
+                self.input(Input::Conn(state), cx);
+            }
             Output::Event(envelope) => self.input(Input::Event(envelope), cx),
             Output::Reply { call_id, reply } => self.reply(call_id, reply, cx),
             Output::ServerRequest { id, method, params } => {
-                self.input(
-                    crate::wire_cards::server_request_input(id, method, params),
-                    cx,
-                );
+                self.input(Input::ServerRequest { id, method, params }, cx);
             }
             Output::Open | Output::Send(_) | Output::Close | Output::RetryAfter { .. } => {}
         }
@@ -443,6 +474,8 @@ impl Shell {
     }
 
     fn input(&mut self, input: Input, cx: &mut Context<Self>) {
+        let streaming = matches!(&input, Input::Event(frame) if matches!(frame.event,
+            hermes_proto::Event::MessageDelta(_) | hermes_proto::Event::ThinkingDelta(_)));
         if let Input::Select(profile) = &input
             && let Some(rows) = self.cache.as_ref().and_then(|cache| cache.chat(profile))
         {
@@ -457,7 +490,33 @@ impl Shell {
             effects = refused;
         }
         crate::wire_cards::drain_server_replies(&mut self.client, &self.commands);
-        self.present(cx);
+        for request in self.client.take_routine_http() {
+            if self
+                .routine_requests
+                .try_send(wire_details::HttpRequest::Routine(request.clone()))
+                .is_err()
+            {
+                let _ = self
+                    .client
+                    .step(wire_details::routine_failed(request), now_unix());
+            }
+        }
+        if !streaming {
+            self.present(cx);
+        } else if !self.stream_pending {
+            self.stream_pending = true;
+            cx.spawn(async move |shell, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+                let _ = shell.update(cx, |shell, cx| {
+                    if shell.stream_pending && !shell.closed {
+                        shell.present(cx);
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     fn perform(&mut self, effect: Effect) -> Vec<Effect> {
@@ -484,6 +543,7 @@ impl Shell {
     }
 
     fn present(&mut self, cx: &mut Context<Self>) {
+        self.stream_pending = false;
         let bots = self.client.bots();
         let rows = self.client.rows_without_steps();
         let link = self.client.link();
@@ -498,17 +558,22 @@ impl Shell {
         self.sidebar.on_present(&self.client, &self.asks);
         let view = self.view.clone();
         let _ = cx.update_window(self.window, |_, window, cx| {
+            if let Some(result) = self.client.take_chat_copy() {
+                chat_copy::present(result, window, cx);
+            }
             view.update(cx, |view, cx| {
                 view.set_bots(&bots, cx);
                 view.set_selected(selected, window, cx);
                 view.set_chats(&chats, cx);
                 view.sync_preview(|profile| self.client.chats(profile), cx);
                 view.set_selected_chat(selected_chat, window, cx);
-                view.set_rows(&rows, cx);
+                view.set_conversation(self.client.active_session(), cx);
                 view.set_link(link, window, cx);
                 view.set_routines(self.client.routines(), cx);
                 view.set_creation(self.client.creation(), window, cx);
                 wire_chrome::present_chrome(&self.client, &mut self.unread, &rows, view, cx);
+                view.present_rows(rows, cx);
+                view.set_queue(self.client.queue_items(), cx);
                 wire_details::present(&self.client, &self.details_profile, view, cx);
             });
         });
@@ -541,10 +606,17 @@ impl Shell {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
-        if self.signed_out {
+        if self.closed {
             return None;
         }
-        let avatar_t = self.started.elapsed().as_secs_f32();
+        let elapsed = self.started.elapsed();
+        if elapsed >= self.next_routine_poll {
+            self.next_routine_poll = elapsed + Duration::from_secs(2);
+            if self.client.routines_to_poll() {
+                self.input(Input::PollRoutines, cx);
+            }
+        }
+        let avatar_t = elapsed.as_secs_f32();
         self.view.update(cx, |view, cx| {
             view.set_clock(now_unix(), utc_offset(), avatar_t, cx);
             wire_chrome::tick_if_running(&mut self.client, self.busy, view, cx);
@@ -552,11 +624,16 @@ impl Shell {
         Some(if self.busy { ACTIVE_FRAME } else { IDLE_FRAME })
     }
 
-    fn sign_out(&mut self, cx: &mut Context<Self>) {
-        self.signed_out = true;
+    fn shutdown(&mut self) {
+        self.closed = true;
+        self.routine_requests.close();
         self.commands.close();
         self.asks.close();
         self.saves.close();
+    }
+
+    fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.shutdown();
         let cache = self.cache.take();
         let writer = self.writer.take();
         let setup = self.setup.clone();

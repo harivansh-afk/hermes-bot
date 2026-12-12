@@ -1,4 +1,6 @@
+use std::future::Future;
 use std::ops::Range;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -23,7 +25,7 @@ use crate::sidebar::ClickHandler;
 use crate::tokens::px;
 use crate::tokens::{self, Appearance, Palette};
 
-const PLACEHOLDER: &str = "Search Bots, chats, settings...";
+const PLACEHOLDER: &str = "Search Bots, chats, messages, settings...";
 const SCORE_CONSECUTIVE: i32 = 16;
 const SCORE_BOUNDARY: i32 = 12;
 const SCORE_PREFIX: i32 = 24;
@@ -97,8 +99,36 @@ impl PaletteAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PaletteChoice {
     Bot(String),
-    Chat(String),
+    Chat {
+        profile: String,
+        session: String,
+    },
+    Message {
+        profile: String,
+        session: String,
+        query: String,
+        snippet: String,
+    },
     Action(PaletteAction),
+}
+
+pub struct HistoryHit {
+    pub session: String,
+    pub title: String,
+    pub snippet: String,
+    pub date: String,
+}
+
+type HistoryReply = Pin<Box<dyn Future<Output = Option<Vec<HistoryHit>>>>>;
+pub type HistorySearch = Rc<dyn Fn(String, String) -> HistoryReply>;
+
+#[derive(Default)]
+enum History {
+    #[default]
+    Idle,
+    Loading(Task<()>),
+    Ready(Vec<HistoryHit>),
+    Failed,
 }
 
 pub(crate) type PaletteHandler = Rc<dyn Fn(PaletteChoice, &mut Window, &mut App)>;
@@ -189,27 +219,30 @@ struct GroupedEntries {
     bots: Vec<ResolvedEntry>,
     chats: Vec<ResolvedEntry>,
     actions: Vec<ResolvedEntry>,
+    messages: Vec<ResolvedEntry>,
+    status: Option<&'static str>,
 }
 
 impl GroupedEntries {
     fn total(&self) -> usize {
-        self.bots.len() + self.chats.len() + self.actions.len()
+        self.bots.len() + self.chats.len() + self.actions.len() + self.messages.len()
     }
 
     fn choice_at(&self, index: usize) -> Option<PaletteChoice> {
-        if let Some(entry) = self.bots.get(index) {
-            return Some(entry.choice.clone());
-        }
-        let chat_idx = index.saturating_sub(self.bots.len());
-        if let Some(entry) = self.chats.get(chat_idx) {
-            return Some(entry.choice.clone());
-        }
-        let action_idx = chat_idx.saturating_sub(self.chats.len());
-        self.actions.get(action_idx).map(|e| e.choice.clone())
+        self.bots
+            .iter()
+            .chain(&self.chats)
+            .chain(&self.actions)
+            .chain(&self.messages)
+            .nth(index)
+            .map(|e| e.choice.clone())
     }
 }
 
 pub(crate) struct CommandPalette {
+    profile: Option<String>,
+    search: Option<HistorySearch>,
+    history: History,
     input: Entity<InputState>,
     bots: Vec<BotSummary>,
     chats: Vec<ChatSummary>,
@@ -225,6 +258,8 @@ pub(crate) struct CommandPalette {
 }
 
 pub(crate) struct PaletteSpec {
+    pub profile: Option<String>,
+    pub search: Option<HistorySearch>,
     pub bots: Vec<BotSummary>,
     pub chats: Vec<ChatSummary>,
     pub theme_mode: ThemeMode,
@@ -254,6 +289,9 @@ impl CommandPalette {
         let motion = TransitionState::default();
         let _ = motion.sample(0.0, Transition::new(Duration::ZERO), window, cx);
         Self {
+            profile: spec.profile,
+            search: spec.search,
+            history: History::Idle,
             input,
             bots: spec.bots,
             chats: spec.chats,
@@ -274,6 +312,7 @@ impl CommandPalette {
             return;
         }
         self.open = false;
+        self.history = History::Idle;
         cx.notify();
     }
 
@@ -291,11 +330,16 @@ impl CommandPalette {
         bots: Vec<BotSummary>,
         chats: Vec<ChatSummary>,
         theme_mode: ThemeMode,
+        profile: Option<String>,
         cx: &mut Context<Self>,
     ) {
         self.bots = bots;
         self.chats = chats;
         self.theme_mode = theme_mode;
+        if self.profile != profile {
+            self.profile = profile;
+            self.search_history(cx);
+        }
         cx.notify();
     }
 
@@ -308,7 +352,7 @@ impl CommandPalette {
     ) {
         match event {
             InputEvent::Change => {
-                self.selected = 0;
+                self.search_history(cx);
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => self.confirm(window, cx),
@@ -316,12 +360,48 @@ impl CommandPalette {
         }
     }
 
+    fn search_history(&mut self, cx: &mut Context<Self>) {
+        self.selected = 0;
+        self.history = History::Idle;
+        let query = self.input.read(cx).value().trim().to_owned();
+        let (Some(search), Some(profile)) = (self.search.clone(), self.profile.clone()) else {
+            return;
+        };
+        if query.is_empty() || !self.open {
+            return;
+        }
+        self.history = History::Loading(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let reply = search(profile.clone(), query.clone()).await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.open
+                    && this.profile.as_ref() == Some(&profile)
+                    && this.input.read(cx).value().trim() == query
+                {
+                    this.history = reply.map_or(History::Failed, History::Ready);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     fn resolve(&self, cx: &App) -> GroupedEntries {
         let query = self.input.read(cx).value().to_string();
         let bots = match_bots(&self.bots, &query);
-        let chats = match_chats(&self.chats, &query);
+        let profile = self.profile.as_deref().unwrap_or_default();
+        let chats = match_chats(&self.chats, &query, profile);
         let actions = match_actions(&query, self.theme_mode);
+        let (messages, status) = match &self.history {
+            History::Idle => (Vec::new(), None),
+            History::Loading(_task) => (Vec::new(), Some("Searching messages…")),
+            History::Failed => (Vec::new(), Some("Couldn’t search messages")),
+            History::Ready(hits) => (history_entries(hits, profile, query.trim()), None),
+        };
         GroupedEntries {
+            messages,
+            status,
             bots,
             chats,
             actions,
@@ -538,6 +618,7 @@ fn render_groups(
         ("palette-group-bots", "Bots", entries.bots),
         ("palette-group-chats", "Chats", entries.chats),
         ("palette-group-actions", "Actions", entries.actions),
+        ("palette-group-messages", "Messages", entries.messages),
     ];
     for (group_id, title, items) in groups {
         if items.is_empty() {
@@ -561,13 +642,14 @@ fn render_groups(
         offset += count;
     }
 
-    if children.is_empty() {
+    if children.is_empty() || entries.status.is_some() {
+        let label = entries.status.unwrap_or("No matches");
         children.push(
             div()
                 .id("palette-empty")
                 .test_support()
                 .role(Role::Status)
-                .aria_label("No matches")
+                .aria_label(label)
                 .w_full()
                 .py(px(24.0))
                 .flex()
@@ -576,7 +658,7 @@ fn render_groups(
                 .text_size(px(tokens::FONT_SIZE_SM))
                 .line_height(px(tokens::LINE_HEIGHT_SM))
                 .text_color(rgba(palette.text_tertiary))
-                .child("No matches")
+                .child(label)
                 .into_any_element(),
         );
     }
@@ -787,7 +869,36 @@ fn match_bots(bots: &[BotSummary], query: &str) -> Vec<ResolvedEntry> {
     scored.into_iter().map(|(_, _, entry)| entry).collect()
 }
 
-fn match_chats(chats: &[ChatSummary], query: &str) -> Vec<ResolvedEntry> {
+fn history_entries(hits: &[HistoryHit], profile: &str, query: &str) -> Vec<ResolvedEntry> {
+    hits.iter()
+        .enumerate()
+        .map(|(index, hit)| {
+            let snippet = hit.snippet.replace(">>>", "").replace("<<<", "");
+            let term = hit
+                .snippet
+                .split_once(">>>")
+                .and_then(|(_, rest)| rest.split_once("<<<"))
+                .map(|(marked, _)| marked)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(query);
+            ResolvedEntry {
+                id: format!("palette-message-{index}").into(),
+                label: format!("{profile} · {}  {}", hit.title, hit.date),
+                subtitle: Some(snippet.clone()),
+                ranges: Vec::new(),
+                choice: PaletteChoice::Message {
+                    profile: profile.to_owned(),
+                    session: hit.session.clone(),
+                    query: term.to_owned(),
+                    snippet,
+                },
+                leading: Leading::Icon(Icon::Chat),
+            }
+        })
+        .collect()
+}
+
+fn match_chats(chats: &[ChatSummary], query: &str, profile: &str) -> Vec<ResolvedEntry> {
     let mut scored: Vec<(i32, usize, ResolvedEntry)> = chats
         .iter()
         .enumerate()
@@ -802,7 +913,10 @@ fn match_chats(chats: &[ChatSummary], query: &str) -> Vec<ResolvedEntry> {
                     label: chat.title.clone(),
                     subtitle,
                     ranges: matched.ranges,
-                    choice: PaletteChoice::Chat(chat.id.clone()),
+                    choice: PaletteChoice::Chat {
+                        profile: profile.to_owned(),
+                        session: chat.id.clone(),
+                    },
                     leading: Leading::Icon(Icon::Chat),
                 },
             ))
@@ -844,7 +958,28 @@ fn match_actions(query: &str, theme_mode: ThemeMode) -> Vec<ResolvedEntry> {
 
 #[cfg(test)]
 mod tests {
-    use super::fuzzy_match;
+    use super::{HistoryHit, PaletteChoice, fuzzy_match, history_entries};
+
+    #[test]
+    fn server_matches_keep_the_profile_and_session_even_when_titles_repeat() {
+        let hits = ["one", "two"].map(|session| HistoryHit {
+            session: session.into(),
+            title: "Chat".into(),
+            snippet: "hello >>>fixture<<< fox".into(),
+            date: "2026-12-11".into(),
+        });
+        let entries = history_entries(&hits, "selected", "fixture*");
+        assert_eq!(entries[1].subtitle.as_deref(), Some("hello fixture fox"));
+        assert_eq!(
+            entries[1].choice,
+            PaletteChoice::Message {
+                profile: "selected".into(),
+                session: "two".into(),
+                query: "fixture".into(),
+                snippet: "hello fixture fox".into(),
+            }
+        );
+    }
 
     #[test]
     fn fuzzy_match_finds_subsequences_merges_ranges_and_ranks_prefixes_higher() {
