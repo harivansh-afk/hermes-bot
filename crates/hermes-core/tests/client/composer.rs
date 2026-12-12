@@ -86,7 +86,12 @@ fn directives_submit_the_expanded_message_once_with_the_original_image() {
             attachments.sent("prompt.submit")["params"]["attachments"]
         );
         let rows = client.queue_items();
-        assert_eq!(rows.last().unwrap().text, text);
+        assert!(
+            client
+                .rows()
+                .iter()
+                .any(|row| matches!(&row.body, RowBody::User { text: shown, .. } if shown == text))
+        );
         if let Some(notice) = result.as_ref().unwrap()["notice"].as_str() {
             assert_eq!(rows[0].status, notice);
         }
@@ -139,7 +144,7 @@ fn only_a_prompt_directive_interrupts_the_original_running_turn() {
         } else {
             assert_eq!(
                 effects.iter().map(|e| e.call.method()).collect::<Vec<_>>(),
-                ["session.interrupt", "prompt.submit"]
+                ["session.interrupt"]
             );
         }
     }

@@ -171,6 +171,19 @@ fn split_mermaid_settled_vs_streaming_and_unclosed() {
 }
 
 #[test]
+fn empty_table_cells_do_not_include_their_delimiters() {
+    let source = "| Item | | Size | Price |\n|---|---|---|---|\n| Total |  |  | $147.42 |\n| A \\| B || M ||";
+    let blocks = split(source, false);
+    let BlockKind::Table { header, rows, .. } = &blocks[0].kind else {
+        panic!("missing table")
+    };
+    assert_eq!(header[1], "");
+    assert_eq!(rows[0], ["Total", "", "", "$147.42"]);
+    assert_eq!(rows[1], ["A | B", "", "M", ""]);
+    assert_eq!(joined_sources(&blocks), source);
+}
+
+#[test]
 fn split_tables_and_streaming_rows() {
     let table = "| Name | Score | Notes |\n| :--- | ---: | :---: |\n| Alice | 98 | ok |\n| Bob | 85 | fine |";
     let blocks = split(table, false);

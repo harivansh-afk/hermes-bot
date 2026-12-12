@@ -21,5 +21,6 @@ pub use links::{
     classify_inline_code, classify_link, inline_spans,
 };
 pub use split::{
-    Alignment, Artifact, Block, BlockKind, CalloutKind, Image, MediaKind, artifacts, split,
+    Alignment, Artifact, Block, BlockKind, CalloutKind, Image, MediaKind, artifacts,
+    currency_prose, split,
 };

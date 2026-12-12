@@ -97,14 +97,25 @@ impl Client {
 
     pub(super) fn profile_reply(&mut self, name: &str, reply: Result<Reply, RpcError>) {
         let details = match reply {
-            Ok(Reply::ProfilesDescribe(p)) if p.name == name => {
-                if let Some(bot) = self.bot_mut(name) {
-                    bot.model.clone_from(&p.model.default);
-                }
-                Some(p)
-            }
+            Ok(Reply::ProfilesDescribe(p)) if p.name == name => Some(p),
             _ => None,
         };
+        if let Some(bot) = self.bot_mut(name) {
+            if let Some(p) = &details {
+                bot.model.clone_from(&p.model.default);
+                bot.provider.clone_from(&p.model.provider);
+            }
+            if let Some(expected) = bot.verifying_model.take()
+                && (details.is_none()
+                    || bot.model != expected.model
+                    || bot.provider != expected.provider)
+            {
+                self.model_error = Some(format!(
+                    "Could not verify {} on {} for {name}. Reopen Details to check the default.",
+                    expected.model, expected.provider
+                ));
+            }
+        }
         if let Some(state) = self.inspection.as_mut().filter(|s| s.owner.profile == name) {
             Arc::make_mut(state).profile =
                 details.map_or_else(|| "Profile unavailable.".into(), profile);

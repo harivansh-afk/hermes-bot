@@ -429,6 +429,8 @@ pub struct SessionInterruptParams {
     pub profile: String,
     pub session_id: String,
     pub execution_generation: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hold_queue: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

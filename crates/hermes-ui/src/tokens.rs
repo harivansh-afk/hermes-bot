@@ -406,7 +406,6 @@ pub const ROSTER_SECTION_PAD_TOP: f32 = 8.0;
 pub const ROSTER_SECTION_PAD_BOTTOM: f32 = 6.0;
 pub const ROSTER_HIDDEN_ROW_HEIGHT: f32 = 36.0;
 pub const UNREAD_DOT_ROW: f32 = 8.0;
-pub const UNREAD_DOT_PINNED: f32 = 10.0;
 pub const STAR_BADGE_DISC: f32 = 16.0;
 pub const STAR_BADGE_RING: f32 = 2.0;
 pub const STAR_BADGE_GLYPH: f32 = 9.0;

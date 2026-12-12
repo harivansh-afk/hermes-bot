@@ -960,14 +960,6 @@ impl Transcript {
         blocks::render_blocks(blocks_list, &self.mermaid_cache, &ctx)
     }
 
-    fn turn_elapsed(&self) -> Option<String> {
-        let started = self.rows.iter().rev().find_map(|row| match row.body {
-            RowBody::User { .. } => row.at_unix,
-            _ => None,
-        })?;
-        Some(format_elapsed((self.now_unix - started).max(0)))
-    }
-
     fn history_button(&self, palette: Palette) -> AnyElement {
         let label = match self.history {
             History::Loading => "Loading messages…",
@@ -1030,17 +1022,6 @@ impl Transcript {
                     rgb(palette.bg_pane),
                 )),
             );
-        let elapsed = self.turn_elapsed().map(|elapsed| {
-            let text = format!("\u{a0}·\u{a0}{elapsed}");
-            div()
-                .id("transcript-working-elapsed")
-                .test_support()
-                .role(Role::Label)
-                .aria_label(text.clone())
-                .flex_shrink_0()
-                .text_color(rgba(palette.text_tertiary))
-                .child(text)
-        });
         let step_list_el = (self.steps_open && !self.steps.is_empty()).then(|| {
             let entity = cx.entity();
             let on_toggle = Rc::new(move |step_idx: usize, _: &mut Window, cx: &mut App| {
@@ -1082,14 +1063,7 @@ impl Transcript {
                             .flex_shrink_0()
                             .child(avatar_view),
                     )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .flex_row()
-                            .child(status)
-                            .children(elapsed),
-                    ),
+                    .child(status),
             )
             .children(step_list_el)
             .into_any_element()
@@ -2420,14 +2394,6 @@ fn band_highlights(
             })
         })
         .collect()
-}
-
-fn format_elapsed(seconds: i64) -> String {
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m", seconds / 60),
-        _ => format!("{}h", seconds / 3600),
-    }
 }
 
 fn render_date_separator(label: &str, palette: Palette) -> AnyElement {

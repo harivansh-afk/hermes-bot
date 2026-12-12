@@ -921,7 +921,9 @@ fn default_model(props: &DetailsPanel<'_>) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .gap(px(tokens::SETTINGS_DROPDOWN_GAP))
-                .pl(px(tokens::SETTINGS_DROPDOWN_PAD_LEFT))
+                .pl(px(tokens::SETTINGS_DROPDOWN_PAD_RIGHT
+                    + tokens::DETAILS_CHEVRON_SIZE
+                    + tokens::SETTINGS_DROPDOWN_GAP))
                 .pr(px(tokens::SETTINGS_DROPDOWN_PAD_RIGHT))
                 .text_size(px(tokens::FONT_SIZE_SM))
                 .line_height(px(tokens::LINE_HEIGHT_SM))

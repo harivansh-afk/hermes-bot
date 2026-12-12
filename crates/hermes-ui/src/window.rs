@@ -1455,7 +1455,7 @@ impl BotWindow {
         cx.notify();
     }
 
-    fn set_current_model(&mut self, model: String, cx: &mut Context<Self>) {
+    fn set_current_model(&mut self, model: ModelChoice, cx: &mut Context<Self>) {
         if let Some(menu) = &self.model.menu {
             menu.update(cx, |menu, cx| menu.set_current_model(model.clone(), cx));
         }
@@ -2279,7 +2279,7 @@ impl BotWindow {
                     conversation: &self.conversation,
                     expanded_child: self.expanded_child.as_deref(),
                     rows: &rows,
-                    model: self.model.current.clone(),
+                    model: self.model.current.model.clone(),
                     tab: self.details_tab,
                     name_editor: self.name_editor.as_ref().map(|(e, _)| e),
                     avatar_t: self.avatar_t,
@@ -2352,7 +2352,7 @@ impl BotWindow {
                         .bottom_0()
                         .left_0()
                         .right_0()
-                        .when_some(self.queue_bar(palette, window, cx), |d, bar| d.child(bar))
+                        .when_some(self.queue_bar(palette, cx), |d, bar| d.child(bar))
                         .child(self.composer.clone()),
                 )
             })
@@ -3520,10 +3520,14 @@ fn active_bot_identity(bots: &[BotSummary], selected: Option<&str>) -> Identity 
         .map_or_else(|| Identity::from_name("bot"), bot_identity)
 }
 
-fn active_bot_model(bots: &[BotSummary], selected: Option<&str>) -> String {
+fn active_bot_model(bots: &[BotSummary], selected: Option<&str>) -> ModelChoice {
     selected
         .and_then(|profile| bots.iter().find(|bot| bot.profile == profile))
-        .map_or_else(String::new, |bot| bot.model.clone())
+        .map(|bot| ModelChoice {
+            model: bot.model.clone(),
+            provider: bot.provider.clone(),
+        })
+        .unwrap_or_default()
 }
 
 fn composer_placeholder(bots: &[BotSummary], selected: Option<&str>) -> String {

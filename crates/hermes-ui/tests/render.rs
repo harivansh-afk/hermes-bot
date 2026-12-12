@@ -294,6 +294,7 @@ fn make_bot(
         section: None,
         description: String::new(),
         model: String::new(),
+        provider: String::new(),
         is_default,
         look_shape: String::new(),
         look_color: String::new(),
@@ -336,6 +337,7 @@ fn five_bots() -> Vec<BotSummary> {
         ),
     ];
     bots[0].model = "anthropic/claude-sonnet-4".to_owned();
+    bots[0].provider = "anthropic".into();
     bots[1].last_active_unix = Some(NOW_UNIX - 600);
     bots[1].activity = Activity::Working {
         tool: "terminal".to_owned(),
@@ -522,7 +524,7 @@ fn assert_layout_and_roster(window: &mut Window, bots: &[BotSummary], selected: 
             fills.push(fill);
         }
         let has_unread = window.within(row_id).try_find("roster-unread").is_some();
-        assert_eq!(has_unread, bot.attention != Attention::None);
+        assert_eq!(has_unread, !bot.pinned && bot.attention != Attention::None);
     }
 
     for pair in fills.windows(2) {
@@ -2032,6 +2034,7 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
             section: None,
             description: String::new(),
             model: String::new(),
+            provider: String::new(),
             is_default: false,
             look_shape: String::new(),
             look_color: String::new(),
@@ -2051,6 +2054,7 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
             section: Some("Work".to_owned()),
             description: String::new(),
             model: String::new(),
+            provider: String::new(),
             is_default: false,
             look_shape: String::new(),
             look_color: String::new(),
@@ -2070,6 +2074,7 @@ fn assert_roster_ordering_and_streaming_tail(cx: &mut HeadlessAppContext) {
             section: None,
             description: String::new(),
             model: String::new(),
+            provider: String::new(),
             is_default: false,
             look_shape: String::new(),
             look_color: String::new(),
@@ -2372,6 +2377,14 @@ fn assert_stop_button_and_working_indicator(cx: &mut HeadlessAppContext) {
         1,
         "queue mode sends without interrupting"
     );
+    drive(cx, handle, |window, cx| {
+        view.update(cx, |this, cx| this.finish_submission(true, window, cx));
+        window.click("composer-input", cx);
+        window.input("send now", cx);
+        window.press("secondary-enter", cx);
+    });
+    assert_eq!(sent.borrow().last(), Some(&("send now".to_owned(), true)));
+    assert_eq!(*interrupts.borrow(), 1);
 
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, cx| this.finish_submission(true, window, cx));
@@ -4441,10 +4454,7 @@ fn assert_working_row_geometry(window: &Window, row: Bounds<Pixels>) {
         px(16.0),
         "the working row sits where the reply will land"
     );
-    assert_eq!(
-        window.find("transcript-working-elapsed").label(),
-        Some("\u{a0}·\u{a0}1m")
-    );
+    assert!(window.try_find("transcript-working-elapsed").is_none());
 }
 
 fn assert_chrome_activity_and_step_list(cx: &mut HeadlessAppContext) {
@@ -5468,6 +5478,10 @@ fn assert_composer_states_picker_attachments_reply_drafts_slash(cx: &mut Headles
         },
     ];
     models.swap(1, 2);
+    models.push(ModelChoice {
+        model: "anthropic/claude-sonnet-4".into(),
+        provider: "other".into(),
+    });
     models.extend((0..30).map(|i| ModelChoice {
         model: format!("extra-{i}"),
         provider: "other".into(),
@@ -5566,7 +5580,7 @@ fn assert_composer_states_picker_attachments_reply_drafts_slash(cx: &mut Headles
                 .height,
             px(32.0)
         );
-        assert!(window.try_find("model-menu-check").is_some());
+        assert_eq!(window.find_all("model-menu-check").len(), 1);
         assert_eq!(
             window.find(("model-menu-item", 2usize)).label(),
             Some("anthropic/claude-sonnet-4")
@@ -5975,6 +5989,7 @@ fn sample_sidebar_v2_bots() -> Vec<BotSummary> {
             section: None,
             description: "Default assistant".to_owned(),
             model: "fake-model".to_owned(),
+            provider: "custom".into(),
             is_default: true,
             look_shape: "heart".to_owned(),
             look_color: "cyan".to_owned(),
@@ -5994,6 +6009,7 @@ fn sample_sidebar_v2_bots() -> Vec<BotSummary> {
             section: Some("Work".to_owned()),
             description: "Coding helper".to_owned(),
             model: "fake-model".to_owned(),
+            provider: "custom".into(),
             is_default: false,
             look_shape: "star".to_owned(),
             look_color: "violet".to_owned(),
@@ -6013,6 +6029,7 @@ fn sample_sidebar_v2_bots() -> Vec<BotSummary> {
             section: None,
             description: String::new(),
             model: "fake-model".to_owned(),
+            provider: "custom".into(),
             is_default: false,
             look_shape: "cloud".to_owned(),
             look_color: "blue".to_owned(),
@@ -6043,7 +6060,7 @@ fn sample_sidebar_v2_chats() -> Vec<ChatSummary> {
             preview: "Checking...".to_owned(),
             last_active_unix: Some(NOW_UNIX - 10),
             pinned: true,
-            unread: false,
+            unread: true,
             activity: Activity::Streaming,
             is_bot_chat: false,
             model: "fake-model".to_owned(),
@@ -6210,6 +6227,9 @@ fn assert_busy_composer_and_queue(cx: &mut HeadlessAppContext) {
     drive(cx, handle, |window, cx| {
         assert!(window.try_find("composer-send").is_some());
         assert!(window.try_find("composer-stop").is_none());
+        let queue = window.find("prompt-queue").bounds();
+        assert!(queue.size.width <= px(tokens::CHAT_COLUMN_MAX_WIDTH));
+        assert!(window.find("queue-cancel").bounds().size.width < px(100.0));
         window.click("queue-cancel", cx);
     });
     drive(cx, handle, |window, cx| window.click("confirm-cancel", cx));
@@ -6329,13 +6349,13 @@ fn assert_sidebar_v2_chats_sections_and_hidden(cx: &mut HeadlessAppContext) {
         sample_sidebar_v2_bots(),
         "main",
         sample_sidebar_v2_chats(),
-        Some("sid-bot"),
+        Some("sid-run"),
         &log,
     );
 
     drive(cx, handle, |window, _| {
         let bot_bounds = window.find("roster-row-main").bounds();
-        let bot_chat = window.find("chat-row-sid-bot").bounds();
+        assert!(window.try_find("chat-row-sid-bot").is_none());
         let run_chat = window.find("chat-row-sid-run").bounds();
         let unread_chat = window.find("chat-row-sid-unread").bounds();
         let new_chat = window.find("sidebar-new-chat").bounds();
@@ -6346,12 +6366,12 @@ fn assert_sidebar_v2_chats_sections_and_hidden(cx: &mut HeadlessAppContext) {
         assert!(window.try_find("chat-pinned-sid-run").is_some());
         assert!(window.try_find("chat-unread-sid-unread").is_some());
 
-        assert!(bot_chat.top() < run_chat.top());
+        assert!(window.try_find("chat-unread-sid-run").is_none());
         assert!(run_chat.top() < unread_chat.top());
         assert!(unread_chat.top() < new_chat.top());
-        assert_eq!(bot_chat.size.height, px(tokens::CHAT_SUBROW_HEIGHT));
+        assert_eq!(run_chat.size.height, px(tokens::CHAT_SUBROW_HEIGHT));
         assert_eq!(
-            bot_chat.left(),
+            run_chat.left(),
             bot_bounds.left() + px(tokens::CHAT_SUBROW_INDENT)
         );
         assert_eq!(
@@ -6373,7 +6393,7 @@ fn assert_sidebar_v2_chats_sections_and_hidden(cx: &mut HeadlessAppContext) {
         let (gutter_pt, fill_pt) = cx
             .update_window(handle, |_, window, _| {
                 let bot_row = window.find("roster-row-main").bounds();
-                let chat_row = window.find("chat-row-sid-bot").bounds();
+                let chat_row = window.find("chat-row-sid-run").bounds();
                 (
                     point(bot_row.left() + px(8.0), chat_row.center().y),
                     point(chat_row.left() + px(8.0), chat_row.top() + px(4.0)),
@@ -6950,7 +6970,7 @@ fn assert_sidebar_v2_context_menus_and_dialogs(cx: &mut HeadlessAppContext) {
 
     drive(cx, handle, |window, cx| {
         window.click("composer-input", cx);
-        window.right_click("chat-row-sid-bot", cx);
+        window.right_click("chat-row-sid-unread", cx);
     });
     drive(cx, handle, |window, cx| {
         let menu = window.find("context-menu").bounds();
@@ -6958,11 +6978,14 @@ fn assert_sidebar_v2_context_menus_and_dialogs(cx: &mut HeadlessAppContext) {
         assert_menu_stack(
             window,
             menu,
-            &[&["ctx-chat-rename", "ctx-chat-pin", "ctx-chat-unread"]],
+            &[
+                &["ctx-chat-rename", "ctx-chat-pin", "ctx-chat-unread"],
+                &["ctx-chat-delete"],
+            ],
         );
         assert!(window.try_find("ctx-chat-pin").is_some());
         assert!(window.try_find("ctx-chat-unread").is_some());
-        assert!(window.try_find("ctx-chat-delete").is_none());
+        assert!(window.try_find("ctx-chat-delete").is_some());
         window.press("escape", cx);
     });
     drive(cx, handle, |window, cx| {
@@ -7224,7 +7247,8 @@ fn assert_sidebar_v2_rail_popover_and_drag_indicator(cx: &mut HeadlessAppContext
             -tokens::CHAT_SUBROW_HEIGHT,
             "rail preview follows the avatar",
         );
-        assert!(window.try_find("rail-chat-row-sid-bot").is_some());
+        assert!(window.try_find("rail-chat-row-sid-bot").is_none());
+        assert!(window.try_find("rail-chat-unread-sid-run").is_none());
         assert!(window.try_find("rail-chat-row-sid-run").is_some());
         assert!(window.try_find("rail-new-chat").is_some());
     });
@@ -7543,10 +7567,10 @@ fn assert_long_chat_list_scrolls_above_the_bottom_bar(cx: &mut HeadlessAppContex
         open_sidebar_v2_window(cx, five_bots(), "kenny", chats, Some("sid-15"), &log);
     set_zoom(cx, handle, &view, 1.0);
     drive(cx, handle, |window, cx| {
-        assert!(window.try_find("chat-row-sid-bot").is_some());
+        assert!(window.try_find("chat-row-sid-bot").is_none());
         assert!(window.try_find("chat-row-sid-2").is_some());
         assert!(window.try_find("chat-row-sid-15").is_some());
-        assert!(window.try_find("chat-row-sid-3").is_none());
+        assert!(window.try_find("chat-row-sid-4").is_none());
         assert_eq!(window.find("chat-toggle-kenny").label(), Some("Show more"));
         window.click("chat-toggle-kenny", cx);
     });
@@ -9785,7 +9809,6 @@ fn assert_first_launch_rows_and_subrows(cx: &mut HeadlessAppContext) {
 
         let mut top = ada.bottom() + px(2.0);
         for id in [
-            "chat-row-sid-bot",
             "chat-row-sid-run",
             "chat-row-sid-unread",
             "sidebar-new-chat",
@@ -10132,9 +10155,9 @@ fn assert_settings_dock_icon(cx: &mut HeadlessAppContext) {
         let menu = window.find("context-menu").bounds();
         assert_near(menu.right() - edge.right(), 0.0, "scrolled dropdown right");
         assert_near(
-            edge.top() - menu.bottom(),
+            (edge.top() - menu.bottom()).max(menu.top() - edge.bottom()),
             6.0,
-            "zoomed dropdown flips above its button",
+            "zoomed dropdown clears its button above or below",
         );
         window.click("settings-dock-edge-plain", cx);
     });

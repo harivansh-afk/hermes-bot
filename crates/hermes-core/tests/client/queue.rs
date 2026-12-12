@@ -72,9 +72,25 @@ fn a_stale_cancel_never_interrupts_a_started_turn() {
     let rec = Recording::new(QUEUE);
     let mut client = open_chat(&rec);
     let events = rec.events();
-    feed(&mut client, &events[..1]);
+    feed(&mut client, &events[..8]);
     let cancel = action(&client, QueueOp::CancelEvenIfStarted);
-    feed(&mut client, &events[1..3]);
+    let queued = client.queue_items()[0].text.clone();
+    assert!(
+        !client
+            .rows()
+            .iter()
+            .any(|row| matches!(&row.body, RowBody::User { text, .. } if text == &queued))
+    );
+    feed(&mut client, &events[8..29]);
+    assert!(client.queue_items().is_empty());
+    assert_eq!(
+        client
+            .rows()
+            .iter()
+            .filter(|row| matches!(&row.body, RowBody::User { text, .. } if text == &queued))
+            .count(),
+        1
+    );
     assert!(client.step(Input::Queue(cancel), NOW).is_empty());
 }
 
@@ -82,13 +98,14 @@ fn a_stale_cancel_never_interrupts_a_started_turn() {
 fn a_refused_edit_keeps_the_original_and_reopens_the_draft() {
     let rec = Recording::new(QUEUE);
     let mut client = open_chat(&rec);
-    feed(&mut client, &rec.events()[..1]);
-    let mut edit = action(&client, QueueOp::Replace(rec.prompt()));
+    feed(&mut client, &rec.events()[..8]);
+    let original = client.queue_items()[0].text.clone();
+    let mut edit = action(&client, QueueOp::Replace(original.clone()));
     edit.op = QueueOp::Replace("revised".into());
     let call = one(client.step(Input::Queue(edit.clone()), NOW));
     closed(&mut client, &call);
     assert_eq!(action(&client, edit.op.clone()), edit);
-    assert_eq!(client.queue_items()[1].text, rec.prompt());
+    assert_eq!(client.queue_items()[1].text, original);
     let dismiss = action(&client, QueueOp::Dismiss);
     assert!(client.step(Input::Queue(dismiss), NOW).is_empty());
     assert_eq!(client.queue_items().len(), 1);

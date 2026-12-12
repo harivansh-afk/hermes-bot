@@ -9,7 +9,7 @@ use gpui_kit::{
     },
     *,
 };
-use hermes_blocks::{BlockKind, split};
+use hermes_blocks::{BlockKind, currency_prose, split};
 use hermes_core::{RowId, close_open_markdown};
 
 use super::{OpenUrlHandler, open_url_or_default, source_hash};
@@ -107,10 +107,11 @@ impl Marks {
         style: TextViewStyle,
         link: Option<OpenUrlHandler>,
     ) -> AnyElement {
+        let source = currency_prose(source);
         let count = if self.query.is_empty() {
             0
         } else {
-            markdown_text(&source)
+            rendered_text(&source)
                 .to_lowercase()
                 .matches(&*self.query)
                 .count()
@@ -253,6 +254,10 @@ pub(crate) fn message_text(text: &str, streaming: bool) -> String {
 }
 
 fn markdown_text(source: &str) -> String {
+    rendered_text(&currency_prose(source.into()))
+}
+
+fn rendered_text(source: &str) -> String {
     let Ok(nodes) = parse_markdown(source, Default::default()) else {
         return source.to_owned();
     };
@@ -285,7 +290,33 @@ fn append_nodes(nodes: &[BlockNode], text: &mut String) {
 
 #[cfg(test)]
 mod tests {
-    use super::ranges;
+    use super::{BlockNode, currency_prose, markdown_text, parse_markdown, ranges};
+
+    #[test]
+    fn prices_do_not_consume_the_end_of_bold_text() {
+        let source = "**Total: $147.42** (free shipping, $7.42 tax).";
+        assert_eq!(
+            markdown_text(source),
+            "Total: $147.42 (free shipping, $7.42 tax)."
+        );
+        let nodes = parse_markdown(&currency_prose(source.into()), Default::default()).unwrap();
+        let BlockNode::Paragraph(p) = &nodes[0] else {
+            panic!("expected paragraph")
+        };
+        let bold: String = p
+            .children()
+            .iter()
+            .flat_map(|child| {
+                child
+                    .mark_runs()
+                    .iter()
+                    .filter(|(_, mark)| mark.bold)
+                    .map(|(range, _)| &child.text()[range.clone()])
+            })
+            .collect();
+        assert_eq!(bold, "Total: $147.42");
+        assert_eq!(markdown_text("`$1` and $2.00"), "$1 and $2.00");
+    }
 
     #[test]
     fn maps_expanding_lowercase_and_emoji_back_to_original_bytes() {

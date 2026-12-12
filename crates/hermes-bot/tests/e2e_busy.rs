@@ -69,7 +69,10 @@ fn main() {
         &mut cx,
         handle,
         "the reply to the message that cut in",
-        |window| shows(window, CUT_IN) && window.try_find("composer-stop").is_none(),
+        |window| {
+            assert!(window.try_find("prompt-queue").is_none());
+            shows(window, CUT_IN) && window.try_find("composer-stop").is_none()
+        },
     );
     cx.update_window(handle, |_, window, _| {
         assert!(
@@ -109,8 +112,17 @@ fn main() {
         |window| streaming_prefix_of(window, RAN_OUT),
     );
     send(&mut cx, handle, "after that");
+    wait_until(&mut cx, handle, "the waiting message", |window| {
+        window.try_find("queue-cancel").is_some()
+    });
+    cx.update_window(handle, |_, window, _| {
+        assert_eq!(counts(window).0, 3);
+        assert!(window.find("queue-cancel").bounds().size.width < px(100.0));
+    })
+    .expect("window is open");
+    screenshot(&mut cx, handle, "e2e-busy-waiting.png");
     wait_until(&mut cx, handle, "both queued answers", |window| {
-        shows(window, RAN_OUT) && shows(window, WAITED)
+        shows(window, RAN_OUT) && shows(window, WAITED) && window.try_find("prompt-queue").is_none()
     });
     cx.update_window(handle, |_, window, _| assert_eq!(counts(window), (4, 4)))
         .expect("window is open");

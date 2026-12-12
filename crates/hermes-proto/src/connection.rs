@@ -641,6 +641,7 @@ mod tests {
                 replay_epoch: opt_str(&params["replay_epoch"]),
             }),
             "session.interrupt" => Call::SessionInterrupt(SessionInterruptParams {
+                hold_queue: params["hold_queue"].as_bool().unwrap_or(false),
                 profile: req_str(&params["profile"]),
                 session_id: req_str(&params["session_id"]),
                 execution_generation: params["execution_generation"].as_u64().unwrap(),

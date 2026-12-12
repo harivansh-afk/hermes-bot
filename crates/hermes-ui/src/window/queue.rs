@@ -4,12 +4,12 @@ use gpui_kit::{prelude::FluentBuilder as _, *};
 use hermes_core::{QueueAction, QueueItem, QueueOp};
 
 use super::{BotWindow, ConfirmSpec, Palette, px, tokens};
-use crate::form::{ButtonKind, CardButton, card_button};
+use crate::sidebar::ClickHandler;
 
-const HEIGHT: f32 = 38.0;
+const HEIGHT: f32 = 40.0;
 type QueueHandler = Rc<dyn Fn(QueueAction, &mut Window, &mut App)>;
 
-fn button(op: &QueueOp) -> (&'static str, &'static str) {
+fn action_label(op: &QueueOp) -> (&'static str, &'static str) {
     match op {
         QueueOp::Dismiss => ("queue-dismiss", "Dismiss"),
         QueueOp::Check => ("queue-check", "Check"),
@@ -19,6 +19,29 @@ fn button(op: &QueueOp) -> (&'static str, &'static str) {
         QueueOp::CancelEvenIfStarted => ("queue-cancel", "Cancel…"),
         QueueOp::Resume => ("queue-resume", "Resume"),
     }
+}
+
+fn button(
+    id: &'static str,
+    label: String,
+    palette: Palette,
+    click: ClickHandler,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .flex_shrink_0()
+        .px(px(7.0))
+        .h(px(26.0))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgba(palette.bg_secondary_hover)))
+        .on_click(move |_, window, cx| click(window, cx))
+        .child(label)
 }
 
 #[derive(Default)]
@@ -49,57 +72,68 @@ impl BotWindow {
         if self.queue.items == items {
             return;
         }
-        self.queue.index = 0;
+        self.queue.index = self
+            .queue
+            .items
+            .get(self.queue.index)
+            .filter(|current| !current.id.is_empty())
+            .and_then(|current| items.iter().position(|item| item.id == current.id))
+            .unwrap_or(0);
         self.queue.items = items;
         cx.notify();
     }
 
-    pub(super) fn queue_bar(
-        &self,
-        palette: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    pub(super) fn queue_bar(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let count = self.queue.items.len();
         let item = self.queue.items.get(self.queue.index)?;
         let height = px(self.queue.height());
         let mut bar = div()
             .id("prompt-queue")
+            .test_support()
+            .w_full()
+            .max_w(px(tokens::CHAT_COLUMN_MAX_WIDTH))
             .flex()
             .items_center()
-            .gap(px(4.0))
-            .px(px(12.0))
-            .h(height)
-            .bg(rgb(palette.bg_pane))
+            .gap(px(2.0))
+            .pl(px(14.0))
+            .pr(px(5.0))
+            .h(height - px(6.0))
+            .rounded(px(14.0))
+            .bg(rgb(palette.bg_elevated))
             .text_color(rgb(palette.text_primary))
-            .text_size(px(tokens::FONT_SIZE_XS))
+            .text_size(px(tokens::FONT_SIZE_SM))
+            .when(!item.id.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .mr(px(6.0))
+                        .text_color(rgba(palette.text_secondary))
+                        .child(item.status.clone()),
+                )
+            })
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .id("queue-feedback")
-                    .when(item.id.is_empty(), |d| d.max_h(height).overflow_y_scroll())
+                    .test_support()
+                    .when(item.id.is_empty(), |d| {
+                        d.max_h(height - px(6.0)).overflow_y_scroll()
+                    })
                     .when(!item.id.is_empty(), |d| d.truncate())
-                    .child(format!("{}  {}", item.status, item.text)),
+                    .child(if item.id.is_empty() {
+                        item.status.clone()
+                    } else {
+                        item.text.replace(['\r', '\n'], " ")
+                    }),
             );
         for action in &item.actions {
-            let (id, label) = button(&action.op);
+            let (id, label) = action_label(&action.op);
             let action = action.clone();
             let on_click = Self::handler(cx, move |this, window, cx| {
                 this.queue_click(action.clone(), window, cx)
             });
-            bar = bar.child(card_button(
-                CardButton {
-                    id,
-                    label,
-                    palette,
-                    enabled: true,
-                    kind: ButtonKind::Quiet,
-                    on_click,
-                },
-                window,
-                cx,
-            ));
+            bar = bar.child(button(id, label.into(), palette, on_click));
         }
         if count > 1 {
             let on_click = Self::handler(cx, |this, _, cx| {
@@ -109,22 +143,23 @@ impl BotWindow {
                     cx.notify();
                 }
             });
-            bar = bar
-                .child(format!("{}/{}", self.queue.index + 1, count))
-                .child(card_button(
-                    CardButton {
-                        id: "queue-next",
-                        label: "Next",
-                        palette,
-                        enabled: true,
-                        kind: ButtonKind::Quiet,
-                        on_click,
-                    },
-                    window,
-                    cx,
-                ));
+            bar = bar.child(button(
+                "queue-next",
+                format!("{}/{} ›", self.queue.index + 1, count),
+                palette,
+                on_click,
+            ));
         }
-        Some(bar.into_any_element())
+        Some(
+            div()
+                .w_full()
+                .px(px(tokens::CHAT_COLUMN_MARGIN))
+                .h(height)
+                .flex()
+                .justify_center()
+                .child(bar)
+                .into_any_element(),
+        )
     }
 
     fn queue_click(&mut self, action: QueueAction, window: &mut Window, cx: &mut Context<Self>) {

@@ -329,6 +329,7 @@ mod tests {
             section: None,
             description: String::new(),
             model: String::new(),
+            provider: String::new(),
             is_default: false,
             look_shape: String::new(),
             look_color: String::new(),

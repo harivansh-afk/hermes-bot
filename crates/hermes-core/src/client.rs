@@ -322,7 +322,7 @@ enum Purpose {
         profile: String,
         patch: BotMetaPatch,
     },
-    Fire,
+    Interrupt(SessionInterruptParams),
     Answer {
         profile: String,
         session_id: String,
@@ -369,6 +369,8 @@ struct Bot {
     raw_display_name: String,
     description: String,
     model: String,
+    provider: String,
+    verifying_model: Option<ModelChoice>,
     is_default: bool,
     bot_chat_id: Option<String>,
     bot_chat_attach: Attach,
@@ -928,27 +930,34 @@ impl Client {
             .and_then(|chat| chat.session.as_ref())
             .into_iter()
             .flat_map(|session| {
-                session.pending().iter().map(|prompt| {
-                    (
-                        prompt.input_id.clone(),
-                        prompt.text.clone(),
-                        Vec::new(),
-                        session.submitted_at(&prompt.input_id),
-                    )
-                })
+                session
+                    .pending()
+                    .iter()
+                    .filter(|prompt| !session.waiting(prompt))
+                    .map(|prompt| {
+                        (
+                            prompt.input_id.clone(),
+                            prompt.text.clone(),
+                            Vec::new(),
+                            session.submitted_at(&prompt.input_id),
+                        )
+                    })
             });
         let outbox = match active {
             Some(chat) => chat.outbox.as_slice(),
             None => bot.pending_bot_outbox.as_slice(),
         };
-        let unsent = outbox.iter().map(|outgoing| {
-            (
-                outgoing.submission_id.clone(),
-                outgoing.text.clone(),
-                outgoing.attachments.clone(),
-                Some(outgoing.at_unix),
-            )
-        });
+        let unsent = outbox
+            .iter()
+            .filter(|item| !active.is_some_and(|chat| chat.show_in_queue(item)))
+            .map(|outgoing| {
+                (
+                    outgoing.submission_id.clone(),
+                    outgoing.text.clone(),
+                    outgoing.attachments.clone(),
+                    Some(outgoing.at_unix),
+                )
+            });
         let base = rows.len();
         for (offset, (submission_id, text, attachments, at_unix)) in
             queued.chain(unsent).enumerate()
@@ -1171,6 +1180,16 @@ impl Client {
                 result,
             ) => self.submit_result(&profile, &session_id, &submission_id, result),
             (Purpose::Queue(action), result) => self.queue_result(action, result),
+            (Purpose::Interrupt(target), Err(error)) => {
+                if error.message != "connection closed"
+                    && let Some(chat) = self.chat_mut(&target.profile, &target.session_id)
+                    && chat.stop_generation == Some(target.execution_generation)
+                {
+                    chat.stop_generation = None;
+                    chat.queue.error = Some(format!("Could not interrupt: {}", error.message));
+                    self.live(&target.profile, &target.session_id);
+                }
+            }
             (Purpose::Mutate { spec }, outcome) => self.mutated(spec, outcome),
             (
                 Purpose::CopyChat {
@@ -1576,8 +1595,16 @@ impl Client {
         };
         chat.queue.reconcile(&mut chat.outbox, session);
         let checks = chat.queue.checks(profile, session_id);
+        chat.stop_generation = chat
+            .stop_generation
+            .filter(|stopped| session.is_running() && session.generation() == *stopped);
+        let stop = chat.stop_generation;
         let mut submits = Vec::new();
-        for outgoing in chat.outbox.iter_mut().filter(|outgoing| !outgoing.sent) {
+        for outgoing in chat
+            .outbox
+            .iter_mut()
+            .filter(|outgoing| stop.is_none() && !outgoing.sent)
+        {
             outgoing.sent = true;
             session.register_submission(
                 outgoing.submission_id.clone(),
@@ -1586,22 +1613,11 @@ impl Client {
             );
             submits.push(outgoing.clone());
         }
-        chat.stop_generation = chat
-            .stop_generation
-            .filter(|stopped| session.is_running() && session.generation() == *stopped);
-        let stop = chat.stop_generation;
         if session.pages.needs_first_page() {
             self.load_history(profile, session_id);
         }
         if recovering && let Some(generation) = stop {
-            self.call(
-                Purpose::Fire,
-                Call::SessionInterrupt(SessionInterruptParams {
-                    profile: profile.to_owned(),
-                    session_id: session_id.to_owned(),
-                    execution_generation: generation,
-                }),
-            );
+            self.request_stop(profile, session_id, generation);
         }
         for (submission_id, target) in checks {
             self.call(
@@ -1721,6 +1737,12 @@ impl Client {
                     chat.unread = !is_viewed;
                 }
                 chat.refresh_preview();
+                let stopped = chat
+                    .stop_generation
+                    .is_some_and(|generation| !chat.running || chat.generation() != generation);
+                if stopped {
+                    self.live(&profile, session_id);
+                }
                 if let Some(bot) = self.bot_mut(&profile) {
                     if session_rows_len != before {
                         bot.last_active_unix = Some(now_unix);
@@ -2378,6 +2400,9 @@ impl Client {
 
     fn pick_model(&mut self, profile: String, model: String, provider: String, confirmed: bool) {
         self.model_confirm = None;
+        if let Some(bot) = self.bot_mut(&profile) {
+            bot.verifying_model = None;
+        }
         if self.link != Link::Online {
             self.model_error = Some(CREATE_OFFLINE.into());
             return;
@@ -2414,7 +2439,10 @@ impl Client {
             }
             Ok(Reply::ProfilesConfigure(r)) if r.applied.model == Some(true) => {
                 if let Some(bot) = self.bot_mut(&confirm.profile) {
-                    bot.model = confirm.model;
+                    bot.verifying_model = Some(ModelChoice {
+                        model: confirm.model,
+                        provider: confirm.provider,
+                    });
                     self.describe_profile(&confirm.profile);
                 }
             }
@@ -2682,17 +2710,26 @@ impl Client {
             return;
         };
         let generation = chat.generation();
+        if chat.stop_generation == Some(generation) {
+            return;
+        }
         chat.stop_generation = Some(generation);
         if chat.attach != Attach::Live {
             return;
         }
+        self.request_stop(&profile, &session_id, generation);
+    }
+
+    fn request_stop(&mut self, profile: &str, session_id: &str, generation: u64) {
+        let target = SessionInterruptParams {
+            profile: profile.into(),
+            session_id: session_id.into(),
+            execution_generation: generation,
+            hold_queue: true,
+        };
         self.call(
-            Purpose::Fire,
-            Call::SessionInterrupt(SessionInterruptParams {
-                profile,
-                session_id,
-                execution_generation: generation,
-            }),
+            Purpose::Interrupt(target.clone()),
+            Call::SessionInterrupt(target),
         );
     }
 
@@ -2936,12 +2973,12 @@ impl Client {
             .collect()
     }
 
-    pub fn is_staged(&self, owner: &(String, String), id: &str) -> bool {
-        self.chat_ref(&owner.0, &owner.1).is_some_and(|chat| {
-            chat.draft_attachments
-                .iter()
-                .any(|staged| staged.upload_id == id)
-        })
+    pub fn staged_path(&self, owner: &(String, String), id: &str) -> Option<&str> {
+        self.chat_ref(&owner.0, &owner.1)?
+            .draft_attachments
+            .iter()
+            .find(|staged| staged.upload_id == id)
+            .map(|staged| staged.attachment.path.as_str())
     }
 
     fn retry_upload(&mut self, owner: (String, String), id: String, attempt: u64) {
@@ -3271,6 +3308,8 @@ impl Bot {
             raw_display_name: String::new(),
             description: String::new(),
             model: String::new(),
+            provider: String::new(),
+            verifying_model: None,
             is_default: false,
             bot_chat_id: None,
             bot_chat_attach: Attach::Detached,
@@ -3316,6 +3355,7 @@ impl Bot {
         bot.description = row.description;
         if let Some(model) = row.model.filter(|m| !m.is_empty()) {
             bot.model = model;
+            bot.provider = row.provider.unwrap_or_default();
         }
         bot.is_default = row.is_default;
         bot.routine_owner = row.path;
@@ -3453,6 +3493,7 @@ impl Bot {
             section: self.meta.section_name.clone(),
             description: self.description.clone(),
             model: self.model.clone(),
+            provider: self.provider.clone(),
             is_default: self.is_default,
             look_shape: self.meta.shape.clone(),
             look_color: self.meta.color.clone(),

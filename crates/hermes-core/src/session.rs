@@ -203,6 +203,12 @@ impl Session {
         &self.pending
     }
 
+    pub(crate) fn waiting(&self, prompt: &PendingPrompt) -> bool {
+        prompt.steering
+            || (prompt.status == "queued"
+                && (self.running || self.queue_held || self.pending.first() != Some(prompt)))
+    }
+
     pub fn submitted_at(&self, submission_id: &str) -> Option<i64> {
         self.submitted_at.get(submission_id).copied()
     }

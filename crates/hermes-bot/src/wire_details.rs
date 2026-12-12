@@ -308,12 +308,13 @@ pub(crate) fn wire(
     view: &mut BotWindow,
     ask: &Sender<Input>,
     requests: &Sender<HttpRequest>,
+    uploads: Uploads,
     on_save_drafts: impl Fn(BTreeMap<String, String>) + 'static,
     cx: &mut Context<BotWindow>,
 ) {
     wire_composer(view, ask, on_save_drafts, cx);
     wire_details_panel(view, ask, requests);
-    wire_media(view, requests, cx);
+    wire_media(view, requests, uploads, cx);
     let requests = requests.clone();
     view.set_history_search(Rc::new(move |profile, query| {
         let (reply, result) = bounded(1);
@@ -431,18 +432,26 @@ fn wire_details_panel(view: &mut BotWindow, ask: &Sender<Input>, requests: &Send
     }));
 }
 
-fn wire_media(view: &mut BotWindow, requests: &Sender<HttpRequest>, cx: &mut Context<BotWindow>) {
+fn wire_media(
+    view: &mut BotWindow,
+    requests: &Sender<HttpRequest>,
+    uploads: Uploads,
+    cx: &mut Context<BotWindow>,
+) {
     let owner = view.attachment_target();
     let loader = requests.clone();
     let entity = cx.entity_id();
     view.set_media_loader(Rc::new(move |path, window, cx| {
         let target = owner.borrow();
-        let Some(((profile, _), _)) = target.as_ref() else {
+        let Some((owner, _)) = target.as_ref() else {
             return Some(Err(media_unavailable()));
         };
+        if let Some(image) = uploads.thumbnail(owner, path) {
+            return Some(Ok(image));
+        }
         let source = GatewayImage {
             entity,
-            profile: profile.clone(),
+            profile: owner.0.clone(),
             path: path.to_owned(),
             requests: loader.clone(),
         };
@@ -684,7 +693,7 @@ impl Source {
         let mime = guess_mime(Path::new(&self.name()));
         if mime.starts_with("image/")
             && preview.get().is_none()
-            && let Some(image) = uploads::preview_image(bytes, 48)
+            && let Some(image) = uploads::preview_image(bytes, 256)
         {
             let _ = preview.set(image);
         }

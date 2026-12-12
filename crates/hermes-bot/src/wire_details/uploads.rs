@@ -31,6 +31,7 @@ struct State {
 
 struct Slot {
     owner: (String, String),
+    path: Option<String>,
     queued: bool,
     source: Option<Arc<Source>>,
     preview: Arc<OnceLock<Arc<RenderImage>>>,
@@ -197,6 +198,7 @@ impl Uploads {
                 id,
                 Slot {
                     owner: owner.clone(),
+                    path: None,
                     queued: true,
                     source: Some(Arc::new(source)),
                     preview: Arc::default(),
@@ -208,6 +210,12 @@ impl Uploads {
 
     pub(crate) fn observe(&self, input: &Input) {
         match input {
+            Input::DetachAttachment { owner, id } => {
+                let mut state = self.state.borrow_mut();
+                if state.slots.get(id).is_some_and(|slot| &slot.owner == owner) {
+                    state.slots.remove(id);
+                }
+            }
             Input::BeginUpload { id, .. } => {
                 if let Some(slot) = self.state.borrow_mut().slots.get_mut(id) {
                     slot.queued = false;
@@ -284,6 +292,21 @@ impl Uploads {
             .detach();
     }
 
+    pub(super) fn thumbnail(
+        &self,
+        owner: &(String, String),
+        path: &str,
+    ) -> Option<Arc<RenderImage>> {
+        self.state
+            .borrow()
+            .slots
+            .values()
+            .find(|slot| &slot.owner == owner && slot.path.as_deref() == Some(path))?
+            .preview
+            .get()
+            .cloned()
+    }
+
     pub(crate) fn present(&self, client: &Client, view: &BotWindow, cx: &mut Context<BotWindow>) {
         let state = self.state.borrow();
         let previews = state
@@ -292,6 +315,7 @@ impl Uploads {
             .filter_map(|(id, slot)| {
                 if client.selected() != Some(&slot.owner.0)
                     || client.selected_chat() != Some(&slot.owner.1)
+                    || (slot.path.is_some() && client.staged_path(&slot.owner, id).is_none())
                 {
                     return None;
                 }
@@ -313,11 +337,12 @@ impl Uploads {
 impl State {
     fn retain(&mut self, client: &Client) {
         self.slots.retain(|id, slot| {
-            if slot.queued || client.has_upload(id) {
+            if slot.queued || slot.path.is_some() || client.has_upload(id) {
                 return true;
             }
             slot.source = None;
-            slot.preview.get().is_some() && client.is_staged(&slot.owner, id)
+            slot.path = client.staged_path(&slot.owner, id).map(str::to_owned);
+            slot.preview.get().is_some() && slot.path.is_some()
         });
         let mut excess = self
             .slots
@@ -451,7 +476,7 @@ mod tests {
     #[core::prelude::v1::test]
     fn preview_is_one_small_bgra_frame_and_does_not_replace_the_upload() {
         let mut png = Cursor::new(Vec::new());
-        image::RgbaImage::from_pixel(96, 48, image::Rgba([255, 20, 10, 255]))
+        image::RgbaImage::from_pixel(512, 256, image::Rgba([255, 20, 10, 255]))
             .write_to(&mut png, ImageFormat::Png)
             .unwrap();
         let preview = OnceLock::new();
@@ -460,7 +485,7 @@ mod tests {
         let image = preview.get().unwrap();
         assert_eq!(image.frame_count(), 1);
         let data = image.as_bytes(0).unwrap();
-        assert_eq!(data.len(), 48 * 24 * 4);
+        assert_eq!(data.len(), 256 * 128 * 4);
         assert_eq!(&data[..4], &[10, 20, 255, 255]);
         assert!(payload.starts_with("iVBOR"));
         assert!(preview_image(b"not an image", 48).is_none());

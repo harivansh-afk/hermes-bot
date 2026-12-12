@@ -53,6 +53,7 @@ pub struct BotSummary {
     pub section: Option<String>,
     pub description: String,
     pub model: String,
+    pub provider: String,
     pub is_default: bool,
     pub look_shape: String,
     pub look_color: String,
@@ -85,7 +86,7 @@ impl ChatSummary {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ModelChoice {
     pub model: String,
     pub provider: String,

@@ -27,7 +27,7 @@ pub(crate) struct ModelMenu {
     query: String,
     groups: Vec<ProviderGroup>,
     models: ModelCatalog,
-    current_model: String,
+    current_model: ModelChoice,
     scroll: ScrollHandle,
     highlighted: usize,
     appearance: Appearance,
@@ -109,11 +109,12 @@ impl ModelMenu {
         cx.notify();
     }
 
-    pub(crate) fn set_current_model(&mut self, model: String, cx: &mut Context<Self>) {
+    pub(crate) fn set_current_model(&mut self, model: ModelChoice, cx: &mut Context<Self>) {
         if self.current_model == model {
             return;
         }
         self.current_model = model;
+        self.rebuild();
         cx.notify();
     }
 
@@ -148,9 +149,10 @@ impl ModelMenu {
     fn rebuild(&mut self) {
         let choices = self.models.choices();
         self.groups = group_by_provider(choices, &filter_model_indices(choices, &self.query));
-        let current = self.rows().enumerate().find(|(_, (_, index))| {
-            self.query.is_empty() && choices[*index].model == self.current_model
-        });
+        let current = self
+            .rows()
+            .enumerate()
+            .find(|(_, (_, index))| self.query.is_empty() && choices[*index] == self.current_model);
         self.highlighted = current.map_or(0, |(pos, _)| pos);
         self.scroll
             .scroll_to_item(current.map_or(0, |(pos, (group, _))| pos + group + 1));
@@ -237,7 +239,7 @@ impl ModelMenu {
                 let pos = flat_pos;
                 flat_pos += 1;
                 let choice = &models[model_idx];
-                let is_current = choice.model == self.current_model;
+                let is_current = choice == &self.current_model;
                 let is_highlighted = pos == self.highlighted;
                 rows.push(model_row(
                     pos,
@@ -398,7 +400,7 @@ fn model_row(
 #[derive(Default)]
 pub(crate) struct ModelState {
     pub models: ModelCatalog,
-    pub current: String,
+    pub current: ModelChoice,
     pub on_open: Option<ClickHandler>,
     pub on_pick: Option<PickModelHandler>,
     pub on_dismiss_confirm: Option<ClickHandler>,

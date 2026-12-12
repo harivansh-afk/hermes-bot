@@ -295,7 +295,6 @@ impl Render for BotDragGhost {
     }
 }
 
-const BOT_CHAT_TITLE: &str = "Bot Chat";
 const UNTITLED_CHAT: &str = "Untitled chat";
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RailPart {
@@ -371,30 +370,10 @@ pub(crate) fn activity_to_avatar_state(activity: &Activity) -> State {
     }
 }
 
-pub(crate) fn visible_chats_for_selected(chats: &[ChatSummary]) -> Vec<ChatSummary> {
-    let mut list: Vec<ChatSummary> = chats
+fn side_chats(chats: &[ChatSummary]) -> impl Iterator<Item = &ChatSummary> {
+    chats
         .iter()
-        .filter(|chat| chat.is_chat())
-        .cloned()
-        .collect();
-    if !list.iter().any(|c| c.is_bot_chat) {
-        list.insert(
-            0,
-            ChatSummary {
-                id: "bot-chat".to_owned(),
-                title: BOT_CHAT_TITLE.to_owned(),
-                preview: String::new(),
-                last_active_unix: None,
-                pinned: false,
-                unread: false,
-                activity: Activity::Idle,
-                is_bot_chat: true,
-                model: String::new(),
-                source: String::new(),
-            },
-        );
-    }
-    list
+        .filter(|chat| !chat.is_bot_chat && chat.is_chat())
 }
 
 pub(crate) fn roster_order<'a>(
@@ -1011,7 +990,6 @@ fn pinned_tile(
     let on_ctx = props.on_bot_context.clone();
     let on_drop = props.on_drop_bot.clone();
     let on_hover = props.on_drop_hover.clone();
-    let attention_color = attention_color(bot.attention, palette);
     let hovered = hover_flag(format!("pinned-hover-{}", bot.profile), window, cx);
     let show_card = *hovered.read(cx) && !cx.has_active_drag();
     let attend = props.avatars.attend(&bot.profile);
@@ -1078,20 +1056,6 @@ fn pinned_tile(
                 ))
                 .when(bot.is_default, |d| {
                     d.child(star_badge(StarSize::Tile, palette, selected, group.clone()))
-                })
-                .when_some(attention_color, |d, color| {
-                    d.child(
-                        div()
-                            .id("roster-unread")
-                            .test_support()
-                            .absolute()
-                            .top(px(0.0))
-                            .right(px(0.0))
-                            .w(px(tokens::UNREAD_DOT_PINNED))
-                            .h(px(tokens::UNREAD_DOT_PINNED))
-                            .rounded_full()
-                            .bg(rgb(color)),
-                    )
                 }),
         )
         .child(
@@ -1359,18 +1323,14 @@ fn chat_reveal(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let open = props.selected == Some(profile)
-        && props
-            .chats
-            .iter()
-            .any(|chat| chat.is_chat() && !chat.is_bot_chat);
+    let open = props.selected == Some(profile) && side_chats(props.chats).next().is_some();
     let shown = window.use_keyed_state(
         SharedString::from(format!("sidebar-chats-shown-{profile}")),
         cx,
         |_, _| Vec::<ChatSummary>::new(),
     );
     if open {
-        let chats = visible_chats_for_selected(props.chats);
+        let chats = side_chats(props.chats).cloned().collect();
         shown.update(cx, |shown, _| *shown = chats);
     }
     let progress = transition(
@@ -1424,10 +1384,7 @@ fn nested_chat_list(
 ) -> impl IntoElement {
     let selected_chat = props.selected_chat;
     let rows = chats.iter().map(|chat| {
-        let active = match selected_chat {
-            Some(sid) => chat.id == sid,
-            None => chat.is_bot_chat,
-        };
+        let active = selected_chat == Some(chat.id.as_str());
         chat_subrow(profile, chat, active, props, palette, window, cx).into_any_element()
     });
     let new_chat = new_chat_subrow(profile, palette, props.on_create_chat.clone());
@@ -1534,18 +1491,7 @@ fn chat_subrow(
                         )),
                 )
             })
-            .when(chat.activity != Activity::Idle, |d| {
-                d.child(chat_dot(
-                    format!("chat-running-{}", chat.id),
-                    palette.success_primary,
-                ))
-            })
-            .when(chat.unread, |d| {
-                d.child(chat_dot(
-                    format!("chat-unread-{}", chat.id),
-                    palette.accent_primary,
-                ))
-            })
+            .children(chat_dot(chat, "chat", palette))
             .into_any_element()
     };
 
@@ -1557,15 +1503,25 @@ fn chat_subrow(
         .child(inner)
 }
 
-fn chat_dot(id: String, color: u32) -> impl IntoElement {
-    div()
-        .id(SharedString::from(id))
-        .test_support()
-        .w(px(tokens::CHAT_DOT_SIZE))
-        .h(px(tokens::CHAT_DOT_SIZE))
-        .rounded_full()
-        .flex_shrink_0()
-        .bg(rgb(color))
+fn chat_dot(chat: &ChatSummary, prefix: &str, palette: Palette) -> Option<impl IntoElement> {
+    let (state, color) = if chat.activity != Activity::Idle {
+        ("running", palette.success_primary)
+    } else if chat.unread {
+        ("unread", palette.accent_primary)
+    } else {
+        return None;
+    };
+    let id = format!("{prefix}-{state}-{}", chat.id);
+    Some(
+        div()
+            .id(SharedString::from(id))
+            .test_support()
+            .w(px(tokens::CHAT_DOT_SIZE))
+            .h(px(tokens::CHAT_DOT_SIZE))
+            .rounded_full()
+            .flex_shrink_0()
+            .bg(rgb(color)),
+    )
 }
 
 fn limit_chats(
@@ -1587,10 +1543,7 @@ fn limit_chats(
     } else {
         if let Some(index) = chats
             .iter()
-            .position(|chat| match selected {
-                Some(id) => chat.id == id,
-                None => chat.is_bot_chat,
-            })
+            .position(|chat| selected == Some(chat.id.as_str()))
             .filter(|&index| index >= LIMIT)
         {
             chats.swap(LIMIT - 1, index);
@@ -1662,9 +1615,7 @@ fn new_chat_subrow(
 }
 
 fn chat_display_title(chat: &ChatSummary) -> String {
-    if chat.is_bot_chat {
-        BOT_CHAT_TITLE.to_owned()
-    } else if chat.title.trim().is_empty() {
+    if chat.title.trim().is_empty() {
         UNTITLED_CHAT.to_owned()
     } else {
         chat.title.clone()
@@ -1936,7 +1887,6 @@ fn rail_item(
     let bot_ctx = bot.clone();
     let on_select = props.on_select.clone();
     let on_ctx = props.on_bot_context.clone();
-    let attention_color = attention_color(bot.attention, palette);
     let group = SharedString::from(format!("roster-row-{}", bot.profile));
     let slop = if bot.pinned {
         0.0
@@ -2001,20 +1951,6 @@ fn rail_item(
                         ))
                         .when(bot.is_default, |d| {
                             d.child(star_badge(StarSize::Row, palette, selected, group.clone()))
-                        })
-                        .when_some(attention_color, |d, color| {
-                            d.child(
-                                div()
-                                    .id("roster-unread")
-                                    .test_support()
-                                    .absolute()
-                                    .top(px(0.0))
-                                    .right(px(0.0))
-                                    .w(px(tokens::UNREAD_DOT_ROW))
-                                    .h(px(tokens::UNREAD_DOT_ROW))
-                                    .rounded_full()
-                                    .bg(rgb(color)),
-                            )
                         }),
                 ),
         )
@@ -2050,15 +1986,12 @@ pub(crate) fn rail_chats_popover(
         on_dismiss,
     } = spec;
     let profile = bot.profile.clone();
-    let mut chats: Vec<_> = chats.iter().filter(|c| c.is_chat()).cloned().collect();
+    let mut chats: Vec<_> = side_chats(chats).cloned().collect();
     let toggle = limit_chats(&profile, &mut chats, selected_chat, palette, window, cx);
     let rows: Vec<AnyElement> = chats
         .into_iter()
         .map(|chat| {
-            let active = match selected_chat {
-                Some(sid) => chat.id == sid,
-                None => chat.is_bot_chat,
-            };
+            let active = selected_chat == Some(chat.id.as_str());
             let label = chat_display_title(&chat);
             let p = profile.clone();
             let sid = chat.id.clone();
@@ -2103,18 +2036,7 @@ pub(crate) fn rail_chats_popover(
                         .text_color(rgb(palette.text_primary))
                         .child(label),
                 )
-                .when(chat.activity != Activity::Idle, |d| {
-                    d.child(chat_dot(
-                        format!("rail-chat-running-{}", chat.id),
-                        palette.success_primary,
-                    ))
-                })
-                .when(chat.unread, |d| {
-                    d.child(chat_dot(
-                        format!("rail-chat-unread-{}", chat.id),
-                        palette.accent_primary,
-                    ))
-                })
+                .children(chat_dot(&chat, "rail-chat", palette))
                 .into_any_element()
         })
         .collect();
@@ -2558,15 +2480,7 @@ fn star_badge(
     selected: bool,
     group: SharedString,
 ) -> impl IntoElement {
-    let ring = |color: u32| {
-        vec![BoxShadow {
-            color: rgb(color).into(),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(tokens::STAR_BADGE_RING),
-            inset: false,
-        }]
-    };
+    let ring = px(tokens::STAR_BADGE_RING);
     let surface = if selected {
         palette.bg_elevated
     } else {
@@ -2577,25 +2491,33 @@ fn star_badge(
         StarSize::Row => (tokens::STAR_BADGE_DISC_ROW, tokens::STAR_BADGE_GLYPH_ROW),
     };
     div()
-        .id("roster-star-badge")
-        .test_support()
-        .role(Role::Image)
-        .aria_label("Default Bot")
         .absolute()
-        .bottom_0()
-        .right_0()
-        .w(px(disc))
-        .h(px(disc))
+        .bottom(-ring)
+        .right(-ring)
+        .size(px(disc) + ring * 2.0)
         .rounded_full()
-        .shadow(ring(surface))
+        .bg(rgb(surface))
         .when(!selected, |d| {
-            d.group_hover(group, move |s| s.shadow(ring(palette.bg_row_hover)))
+            d.group_hover(group, move |s| s.bg(rgb(palette.bg_row_hover)))
         })
-        .bg(rgb(tokens::STAR_BADGE_COLOR))
         .flex()
         .items_center()
         .justify_center()
-        .child(icon(Icon::Star, glyph, glyph, rgb(0xffffff)))
+        .child(
+            div()
+                .id("roster-star-badge")
+                .test_support()
+                .role(Role::Image)
+                .aria_label("Default Bot")
+                .w(px(disc))
+                .h(px(disc))
+                .rounded_full()
+                .bg(rgb(tokens::STAR_BADGE_COLOR))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(Icon::Star, glyph, glyph, rgb(0xffffff))),
+        )
 }
 
 fn attention_color(attention: Attention, palette: Palette) -> Option<u32> {

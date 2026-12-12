@@ -1455,6 +1455,7 @@ pub(crate) fn render_user_attachments(
                 .child(
                     gateway_image(&att.path)
                         .size_full()
+                        .rounded(px(tokens::BLOCK_RADIUS))
                         .object_fit(ObjectFit::Cover)
                         .with_fallback(move || image_failed(&fallback_name, palette)),
                 )

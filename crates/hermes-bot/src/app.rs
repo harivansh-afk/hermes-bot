@@ -237,6 +237,7 @@ fn show(
                     &mut view,
                     &ask,
                     &http_requests,
+                    uploads,
                     move |drafts| {
                         let _ = draft_saves.try_send(Save::Drafts(drafts));
                     },

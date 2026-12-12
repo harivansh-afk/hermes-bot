@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use hermes_proto::{PendingPrompt, PromptSubmitReply, PromptTarget};
 
-use super::{Attach, Call, Client, Outgoing, Purpose, Reply, RpcError, Session};
+use super::{Attach, BotChat, Call, Client, Outgoing, Purpose, Reply, RpcError, Session};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QueueOp {
@@ -187,17 +187,32 @@ impl QueueItem {
     }
 }
 
+impl BotChat {
+    pub(super) fn show_in_queue(&self, item: &Outgoing) -> bool {
+        match self.queue.deliveries.get(&item.submission_id) {
+            Some(Delivery::Failed(_) | Delivery::Uncertain(_) | Delivery::Checking(_)) => true,
+            Some(Delivery::Received(receipt)) if receipt.status != "queued" => {
+                receipt.status != "started"
+            }
+            _ => self.session.as_ref().is_some_and(|session| {
+                (session.is_running() && self.stop_generation != Some(session.generation()))
+                    || !session.pending().is_empty()
+                    || self
+                        .outbox
+                        .first()
+                        .is_some_and(|first| first.submission_id != item.submission_id && item.sent)
+            }),
+        }
+    }
+}
+
 impl Client {
     pub fn queue_items(&self) -> Vec<QueueItem> {
         let Some(bot) = self.selected_bot() else {
             return Vec::new();
         };
         let Some(chat) = bot.active_chat() else {
-            return bot
-                .pending_bot_outbox
-                .iter()
-                .map(|item| QueueItem::new(&item.submission_id, "Waiting", &item.text))
-                .collect();
+            return Vec::new();
         };
         let owner = (bot.profile.clone(), chat.id.clone());
         let mut rows = Vec::new();
@@ -216,12 +231,14 @@ impl Client {
                 session
                     .pending()
                     .iter()
+                    .filter(|prompt| session.waiting(prompt))
                     .map(|prompt| QueueItem::pending(prompt, session, &owner, &chat.queue)),
             );
         }
         rows.extend(
             chat.outbox
                 .iter()
+                .filter(|item| chat.show_in_queue(item))
                 .map(|item| chat.queue.outgoing(item, &owner)),
         );
         if chat.attach != Attach::Live || chat.queue.busy {

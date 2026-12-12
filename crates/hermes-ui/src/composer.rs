@@ -375,6 +375,10 @@ impl Composer {
     }
 
     pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send(self.busy_send, window, cx);
+    }
+
+    fn send(&mut self, busy: BusySend, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.input.read(cx).value().to_string();
         if !self.can_send(&raw) {
             return;
@@ -383,7 +387,7 @@ impl Composer {
             Some(quote) => format_reply_payload(quote, &raw),
             None => raw.clone(),
         };
-        let interrupt = self.running && self.busy_send == BusySend::Interrupt;
+        let interrupt = self.running && busy == BusySend::Interrupt;
         let Some((profile, session_id)) = self.owner.clone() else {
             return;
         };
@@ -429,7 +433,12 @@ impl Composer {
         if self.apply_slash_selection(window, cx) {
             return;
         }
-        self.submit(window, cx);
+        let busy = if secondary {
+            BusySend::Interrupt
+        } else {
+            self.busy_send
+        };
+        self.send(busy, window, cx);
     }
 
     fn handle_input_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -803,7 +812,7 @@ impl Render for Composer {
                 stop_alpha,
                 ready_alpha,
                 palette,
-                accent,
+                accent: (self.bot_color != Color::Black).then_some(accent),
             },
             entity.clone(),
             window,
@@ -929,7 +938,7 @@ struct ActionButtonSpec {
     stop_alpha: f32,
     ready_alpha: f32,
     palette: Palette,
-    accent: BotAccent,
+    accent: Option<BotAccent>,
 }
 
 fn action_button(
@@ -939,15 +948,23 @@ fn action_button(
     cx: &mut App,
 ) -> AnyElement {
     let idle_fill: Hsla = rgb(tokens::COMPOSER_SEND_IDLE_FILL).into();
-    let send_bg = lerp_hsla(idle_fill, rgb(spec.accent.cta_bg).into(), spec.ready_alpha);
-    let send_hover = lerp_hsla(
-        idle_fill,
-        rgb(spec.accent.cta_bg_hover).into(),
-        spec.ready_alpha,
-    );
+    let (fill, hover, ink) = match spec.accent {
+        Some(accent) => (
+            accent.cta_bg,
+            accent.cta_bg_hover,
+            spec.palette.text_on_primary,
+        ),
+        None => (
+            spec.palette.bg_primary,
+            spec.palette.bg_primary_hover,
+            spec.palette.text_inverted,
+        ),
+    };
+    let send_bg = lerp_hsla(idle_fill, rgb(fill).into(), spec.ready_alpha);
+    let send_hover = lerp_hsla(idle_fill, rgb(hover).into(), spec.ready_alpha);
     let arrow = Rgba::from(lerp_hsla(
         rgba(tokens::COMPOSER_SEND_IDLE_ICON).into(),
-        rgb(spec.palette.text_on_primary).into(),
+        rgb(ink).into(),
         spec.ready_alpha,
     ));
     let stop_bg: Hsla = rgb(spec.palette.danger_primary).into();

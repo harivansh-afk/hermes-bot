@@ -916,7 +916,18 @@ fn general_panel(
                 ))
                 .child(setting_row(
                     false,
-                    "When the bot is working",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child("When the bot is working")
+                        .when(prefs.busy_send == BusySend::Queue, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(tokens::FONT_SIZE_SM))
+                                    .text_color(rgba(palette.text_secondary))
+                                    .child("⌘↵ interrupts and sends now"),
+                            )
+                        }),
                     palette,
                     choice_dropdown(
                         "settings-busy",

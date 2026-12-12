@@ -1370,8 +1370,23 @@ fn randomized_same_bot_interleavings_preserve_rows_activity_and_submission_desti
         }
         client.step(select(&first), NOW);
         assert_no_side_messages(&client, &sent);
+        assert!(
+            client
+                .queue_items()
+                .iter()
+                .all(|item| !sent.contains(&item.text))
+        );
         client.step(select(&other), NOW);
-        assert_eq!(client.rows().len(), sent.len());
+        let displayed: Vec<_> = client
+            .rows()
+            .into_iter()
+            .filter_map(|row| match row.body {
+                RowBody::User { text, .. } => Some(text),
+                _ => None,
+            })
+            .chain(client.queue_items().into_iter().map(|item| item.text))
+            .collect();
+        assert_eq!(displayed, sent);
     }
 }
 
@@ -1438,31 +1453,38 @@ fn offline_interrupt_waits_for_resume_and_precedes_the_new_submission() {
         snapshot.running = true;
         let effects = ok(&mut client, &resume, Reply::SessionResume(snapshot));
         let methods: Vec<_> = effects.iter().map(|effect| effect.call.method()).collect();
-        assert_eq!(methods, ["session.interrupt", "prompt.submit"]);
+        assert_eq!(methods, ["session.interrupt"]);
+        assert!(client.queue_items().is_empty());
         return;
     }
     panic!("turn never started");
 }
 
 #[test]
-fn interrupt_and_send_emits_a_single_ordered_pair() {
+fn interrupt_waits_for_the_running_turn_to_release_before_submitting_once() {
     let recording = Recording::new(TEXT);
     let mut client = open_chat(&recording);
-    for event in recording.events() {
-        client.step(Input::Event(Box::new(event)), NOW);
-        if client.bots()[0].activity != Activity::Idle {
-            let effects = client.step(interrupting_draft(&client, "change of plan"), NOW);
-            assert_eq!(
-                effects
-                    .iter()
-                    .map(|effect| effect.call.method())
-                    .collect::<Vec<_>>(),
-                ["session.interrupt", "prompt.submit"]
-            );
-            return;
-        }
+    let mut events = recording.events().into_iter();
+    while client.bots()[0].activity == Activity::Idle {
+        client.step(Input::Event(Box::new(events.next().unwrap())), NOW);
     }
-    panic!("turn never started");
+    let stop = one(client.step(interrupting_draft(&client, "change of plan"), NOW));
+    assert_eq!(stop.call.method(), "session.interrupt");
+    assert!(client.step(Input::Interrupt, NOW).is_empty());
+    let mut sends = Vec::new();
+    for event in events {
+        assert!(client.queue_items().is_empty());
+        let effects = client.step(Input::Event(Box::new(event.clone())), NOW);
+        if !effects.is_empty() {
+            assert_eq!(client.bots()[0].activity, Activity::Idle);
+            sends.extend(effects);
+        }
+        assert!(client.step(Input::Event(Box::new(event)), NOW).is_empty());
+    }
+    let send = one(sends);
+    assert_eq!(send.call.method(), "prompt.submit");
+    assert_eq!(send.call.params()["text"], "change of plan");
+    assert!(client.queue_items().is_empty());
 }
 
 #[test]
@@ -1843,6 +1865,7 @@ fn a_picked_model_is_the_bot_default_read_back_from_hermes_after_any_confirm() {
         let mut details = Recording::new(include_str!("../../../fixtures/inspector.jsonl"))
             .result("profiles.describe");
         details["model"]["default"] = json!(model);
+        details["model"]["provider"] = json!("custom:agents-alpha");
         Reply::ProfilesDescribe(serde_json::from_value(details).unwrap())
     };
     let pick = |model: &str, provider: &str, confirmed: bool| Input::PickModel {
@@ -1867,6 +1890,7 @@ fn a_picked_model_is_the_bot_default_read_back_from_hermes_after_any_confirm() {
     );
     ok(&mut client, &refresh, describe("alpha-2"));
     assert_eq!(default_model(&client), "alpha-2");
+    assert!(client.take_model_error().is_none());
 
     let guarded = one(client.step(pick("openai/gpt-5.5-pro", "openrouter", false), NOW));
     assert_eq!(guarded.call.params(), *configures[1].0);
@@ -1902,6 +1926,36 @@ fn a_picked_model_is_the_bot_default_read_back_from_hermes_after_any_confirm() {
         Reply::ProfilesList(serde_json::from_value(roster).unwrap()),
     );
     assert_eq!(default_model(&client), "alpha-1");
+}
+
+#[test]
+fn a_write_acknowledgment_does_not_override_the_actual_profile_default() {
+    let rec = Recording::new(PROFILE_MODEL);
+    let mut client = Client::new(SEED);
+    list_bots(&mut client, &rec);
+    let write = one(client.step(
+        Input::PickModel {
+            profile: "default".into(),
+            model: "alpha-2".into(),
+            provider: "custom:agents-alpha".into(),
+            confirmed: false,
+        },
+        NOW,
+    ));
+    let refresh = one(ok(
+        &mut client,
+        &write,
+        Reply::ProfilesConfigure(typed(&rec.calls("profiles.configure")[0].1)),
+    ));
+    assert_eq!(default_model(&client), "fake-model");
+    let inspector = Recording::new(include_str!("../../../fixtures/inspector.jsonl"));
+    ok(
+        &mut client,
+        &refresh,
+        Reply::ProfilesDescribe(typed(&inspector.calls("profiles.describe")[0].1)),
+    );
+    assert_eq!(default_model(&client), "fake-model");
+    assert!(client.take_model_error().unwrap().contains("alpha-2"));
 }
 
 #[test]
