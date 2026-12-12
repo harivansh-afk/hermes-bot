@@ -514,7 +514,7 @@ impl Transcript {
         {
             self.list_state.scroll_to(ListOffset {
                 item_ix,
-                offset_in_item: -px(tokens::HEADER_BLOCK_PAD + tokens::HEADER_PILL_HEIGHT),
+                offset_in_item: px(0.0),
             });
         }
         cx.notify();
@@ -1800,7 +1800,6 @@ impl Render for Transcript {
         })
         .size_full()
         .px(px(pad_x))
-        .pt(px(tokens::TRANSCRIPT_PAD_TOP))
         .pb(px(self.bottom_inset + tokens::TRANSCRIPT_END_GAP));
 
         let scrollbar = Scrollbar::vertical(&self.list_state).styles(|styles| {
