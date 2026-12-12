@@ -482,7 +482,6 @@ pub(crate) fn settings_layout(
         .flex_1()
         .min_w_0()
         .h_full()
-        .bg(rgb(palette.bg_pane))
         .overflow_y_scroll()
         .px(px(tokens::SETTINGS_CONTENT_PAD_X))
         .pt(px(tokens::SETTINGS_CONTENT_PAD_TOP))
