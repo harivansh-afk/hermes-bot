@@ -911,7 +911,7 @@ fn default_model(props: &DetailsPanel<'_>) -> impl IntoElement {
                 .role(Role::Button)
                 .aria_label(label.clone())
                 .relative()
-                .flex_1()
+                .ml_auto()
                 .min_w_0()
                 .h(px(tokens::SETTINGS_CONTROL_HEIGHT))
                 .rounded(px(tokens::RADIUS_CONTROL))
@@ -921,9 +921,7 @@ fn default_model(props: &DetailsPanel<'_>) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .gap(px(tokens::SETTINGS_DROPDOWN_GAP))
-                .pl(px(tokens::SETTINGS_DROPDOWN_PAD_RIGHT
-                    + tokens::DETAILS_CHEVRON_SIZE
-                    + tokens::SETTINGS_DROPDOWN_GAP))
+                .pl(px(tokens::SETTINGS_DROPDOWN_PAD_LEFT))
                 .pr(px(tokens::SETTINGS_DROPDOWN_PAD_RIGHT))
                 .text_size(px(tokens::FONT_SIZE_SM))
                 .line_height(px(tokens::LINE_HEIGHT_SM))
@@ -936,12 +934,7 @@ fn default_model(props: &DetailsPanel<'_>) -> impl IntoElement {
                         .size_full(),
                 )
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_center()
-                        .child(label),
+                    div().min_w_0().truncate().child(label),
                 )
                 .child(disclosure_icon(true, palette)),
         )
