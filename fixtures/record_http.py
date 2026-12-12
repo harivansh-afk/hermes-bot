@@ -10,7 +10,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-import websockets
+from fixture_gateway import ready_gateway
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
 
 TOKEN = "fixture-token"
@@ -138,8 +138,7 @@ def wait_for_cron_run(port: int, job_id: str) -> bytes:
 
 async def populate_hermes(port: int) -> str:
     url = f"ws://127.0.0.1:{port}/api/ws?token={TOKEN}"
-    async with websockets.connect(url, origin=None) as ws:
-        await asyncio.wait_for(ws.recv(), TURN_TIMEOUT_SECONDS)
+    async with ready_gateway(url, TURN_TIMEOUT_SECONDS) as (ws, _):
         next_id = 1
         next_id, _ = await rpc(
             ws,

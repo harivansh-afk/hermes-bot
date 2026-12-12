@@ -82,7 +82,13 @@ fn main() {
 
     wait_until(&mut cx, handle, "the fenced code reply", |window| {
         frames.push(frame(window));
-        window.try_find("block-code").is_some() && window.try_find("transcript-working").is_none()
+        window.try_find("block-code").is_some()
+            && window.try_find("composer-stop").is_none()
+            && window.try_find("transcript-working").is_none()
+            && window
+                .find_all("transcript-assistant")
+                .iter()
+                .any(|row| row.label().is_some_and(|text| text.ends_with("\n```")))
     });
     assert_turn_in_place(&frames);
 

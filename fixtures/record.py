@@ -10,8 +10,7 @@ from pathlib import Path
 
 import psutil
 import websockets
-from websockets.exceptions import ConnectionClosedError
-from websockets.frames import Close
+from fixture_gateway import ready_gateway
 from tests.fakes.fake_llm_provider import (
     MODEL_ID,
     Error,
@@ -1053,7 +1052,10 @@ class Recorder:
             self.last_event_by_type[etype] = params
 
     async def read(self):
-        frame = json.loads(await self.socket.recv())
+        return self.receive(await self.socket.recv())
+
+    def receive(self, raw):
+        frame = json.loads(raw)
         self.write("in", frame)
         self.observe(frame)
         return frame
@@ -1083,8 +1085,9 @@ class Recorder:
                 self.server_requests.pop()
                 return frame
 
-    async def handshake(self, watermarks=None, session_epochs=None, session_profiles=None):
-        ready = await self.read()
+    async def handshake(self, watermarks=None, session_epochs=None, session_profiles=None, ready=None):
+        if ready is None:
+            ready = await self.read()
         payload = ready.get("params", {}).get("payload", {})
         if payload.get("resumed_handshake") is True:
             params = {
@@ -1362,23 +1365,16 @@ async def run_step(step, recorder, port, restart_fn=None):
         )
 
 
-async def initial_handshake(recorder, url):
-    starting = Close(4513, "gateway_unavailable: gateway_starting:deadline")
-    async with asyncio.timeout(TURN_TIMEOUT_SECONDS):
-        while True:
-            try:
-                return await recorder.handshake()
-            except ConnectionClosedError as exc:
-                if recorder.next_id or exc.rcvd != starting:
-                    raise
-                recorder.socket = await websockets.connect(url, origin=None)
-
-
 async def record(port, out, scenario, restart_fn=None):
     url = f"ws://127.0.0.1:{port}/api/ws?token={TOKEN}"
-    recorder = Recorder(await websockets.connect(url, origin=None), out)
+    async with ready_gateway(url, TURN_TIMEOUT_SECONDS) as (socket, ready):
+        recorder = Recorder(socket, out)
+        await recorder.handshake(ready=recorder.receive(ready))
+        return await run_scenario(recorder, port, scenario, restart_fn)
+
+
+async def run_scenario(recorder, port, scenario, restart_fn):
     try:
-        await initial_handshake(recorder, url)
         await recorder.call("runtime.describe", {})
         await recorder.call("profiles.list", {})
         if scenario.create_bot_chat:
