@@ -90,6 +90,8 @@ The sidebar shows activity across a bot's chats. The header, transcript and comp
 
 An empty composer shows Stop during a turn. Typing or attaching a file replaces Stop with Send. Send waits for uploads to finish and uses the queue or interrupts the turn according to Settings. If the connection drops before Hermes confirms delivery, the client checks the receipt before offering a retry.
 
+Before the first image upload on each connection, the client waits for `runtime.describe` to succeed. This tells Hermes to use only the images listed in `prompt.submit`. Otherwise Hermes can attach a deleted paste to the next text-only message.
+
 Cmd-F searches loaded messages in the current chat. Cmd-K searches server history. Hermes returns snippets, so two identical passages can lead to the same match.
 
 The layout follows the Grok Bot desktop app and xAI's design post at `https://grok.com/news/designing-grok-bot`.
@@ -153,11 +155,11 @@ Cards that a skill teaches the bots to emit as directives: link, product with a 
 
 ## Cache
 
-Preferences and drafts live in `~/Library/Application Support/hermes-bot`. The app migrates them before clearing an old cache schema. Sign out removes both files.
+Preferences and drafts share `~/Library/Application Support/hermes-bot/prefs.json`. The app moves this file out of the cache before checking the schema. Sign out removes it.
 
 The cache directory is `~/Library/Caches/hermes-bot`. It holds `schema_version`, `roster.json` and one `bots/<hex of the profile name>.json` per bot. The file name is hex because the profile name comes from the server. Each bot file holds the last 200 settled rows of its chat. Older history comes from Hermes.
 
-Every write goes to a temporary file and is renamed into place. A `schema_version` mismatch deletes the directory. A file that does not parse reads as absent.
+The app writes each JSON file to a temporary file and renames it into place. A `schema_version` mismatch clears `roster.json` and `bots/`. A file that does not parse reads as absent.
 
 The app writes the cache when the roster changes and when the last running turn ends. One background task performs every write in order. Sign out waits for that task and then deletes the directory. At launch it reads the roster and the selected bot's rows, which is all the first frame needs. It reads another bot's rows when that bot is selected before its chat is attached.
 
