@@ -23,9 +23,10 @@ jobs:
           name: Hermes
           path: Hermes.dmg
           if-no-files-found: error
-      - name: Publish at hari.cafe/hermes
+      - name: Publish at harivan.sh/hermes
         run: |
           stage=$(mktemp /srv/hermes-download/.Hermes.XXXXXXXX)
           trap 'rm -f "$stage"' EXIT
           install -m 644 Hermes.dmg "$stage"
           mv -f "$stage" /srv/hermes-download/Hermes.dmg
+          echo '[Download Hermes.dmg](https://harivan.sh/hermes)' >> "$GITHUB_STEP_SUMMARY"
