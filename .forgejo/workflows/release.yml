@@ -56,28 +56,12 @@ jobs:
         if: needs.build.outputs.existing == 'false'
         with:
           name: Hermes
-      - name: Restore the published DMG from Forgejo
-        if: needs.build.outputs.existing == 'true'
-        shell: bash
-        run: |
-          base="https://git.harivan.sh/$GITHUB_REPOSITORY/releases/download/v$VERSION"
-          printf 'url=%s\n\n' "$base" | git credential fill |
-            sed -n 's/^password=/Authorization: token /p' |
-            curl -fsS -H @- -O "$base/Hermes.dmg" -O "$base/Hermes.dmg.sha256"
-      - run: sha256sum -c Hermes.dmg.sha256
-      - uses: actions/upload-artifact@c6a366c94c3e0affe28c06c8df20a878f24da3cf
-        if: needs.build.outputs.existing == 'true'
-        with:
-          name: Hermes
-          path: |
-            Hermes.dmg
-            Hermes.dmg.sha256
-          if-no-files-found: error
       - name: Publish the Forgejo release
         if: needs.build.outputs.existing == 'false'
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          sha256sum -c Hermes.dmg.sha256
           api="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY/releases"
           auth="Authorization: token $TOKEN"
           draft=$(jq -n '{tag_name:("v"+env.VERSION), target_commitish:env.GITHUB_SHA, name:("Hermes "+env.VERSION), draft:true}')
@@ -88,16 +72,19 @@ jobs:
           curl -fsS -H "$auth" -X PATCH --json '{"draft":false}' "$api/$id" | jq -er .html_url
       - name: Publish at hari.ink/hermes
         run: |
-          root=/srv/public/hermes
-          mkdir -p "$root/releases"
-          stage=$(mktemp "$root/.Hermes.XXXXXXXX")
-          trap 'rm -f "$stage"' EXIT
-          install -m 644 Hermes.dmg "$stage"
-          release="$root/releases/$VERSION.dmg"
-          if test -e "$release"; then
-            cmp "$stage" "$release"
-          else
-            ln "$stage" "$release"
-          fi
-          mv -f "$stage" "$root/Hermes.dmg"
+          /run/current-system/sw/bin/systemctl start deploy-hermes.service
+          cmp /srv/public/hermes/Hermes.dmg "/srv/public/hermes/releases/$VERSION.dmg"
           echo "[Download Hermes $VERSION](https://hari.ink/hermes)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Restore the published DMG
+        if: needs.build.outputs.existing == 'true'
+        run: |
+          cp /srv/public/hermes/Hermes.dmg .
+          sha256sum Hermes.dmg > Hermes.dmg.sha256
+      - uses: actions/upload-artifact@c6a366c94c3e0affe28c06c8df20a878f24da3cf
+        if: needs.build.outputs.existing == 'true'
+        with:
+          name: Hermes
+          path: |
+            Hermes.dmg
+            Hermes.dmg.sha256
+          if-no-files-found: error
