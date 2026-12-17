@@ -933,9 +933,7 @@ fn default_model(props: &DetailsPanel<'_>) -> impl IntoElement {
                         .left_0()
                         .size_full(),
                 )
-                .child(
-                    div().min_w_0().truncate().child(label),
-                )
+                .child(div().min_w_0().truncate().child(label))
                 .child(disclosure_icon(true, palette)),
         )
 }
