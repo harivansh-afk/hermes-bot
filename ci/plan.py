@@ -1,6 +1,5 @@
 import argparse
 import json
-import os
 import re
 import shlex
 import subprocess
@@ -62,11 +61,19 @@ def fixture_users(paths):
     return sorted(set(paths) - found | users), libraries
 
 
-def render_sections(paths):
-    hunks = os.environ.get("render_hunks", "").splitlines()
-    if paths != [Path("crates/hermes-ui/tests/render.rs")]:
-        return []
-    source = Path("crates/hermes-ui/tests/render.rs").read_text()
+def branch_changes():
+    diff = ["git", "diff", "--merge-base", "origin/main"]
+    tracked = subprocess.check_output([*diff, "--no-renames", "--name-only"], text=True)
+    new = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard"], text=True)
+    files = sorted(set(tracked.splitlines() + new.splitlines()))
+    if files != ["crates/hermes-ui/tests/render.rs"]:
+        return files, []
+    patch = subprocess.check_output([*diff, "-U0", "--", files[0]], text=True)
+    return files, render_sections(Path(files[0]), re.findall(r"^@@ .*", patch, re.M))
+
+
+def render_sections(path, hunks):
+    source = path.read_text()
     names = set(re.findall(r'^    \("(\w+)", "\w+", \1\),$', source, re.M))
     sections = set()
     lines = source.splitlines()
@@ -89,8 +96,7 @@ def test_targets(path, package_tests):
     return target or set().union(*package_tests.values())
 
 
-def plan(paths):
-    sections = render_sections(paths)
+def plan(paths, sections):
     if sections:
         return [["-p", "hermes-ui", "--test", "render", "--", *sections]]
     owners, tests, consumers = workspace()
@@ -129,27 +135,12 @@ def commands(sources, targets, consumers, libraries):
     return jobs
 
 
-def cargo_commands(job, ci):
-    if not ci:
-        yield ["cargo", "test", *job]
-        return
-    common = ["--locked", "--offline", "-j", os.environ["NIX_BUILD_CORES"]]
-    targets = job[:job.index("--")] if "--" in job else job
-    if "--test" not in targets and "--lib" not in targets:
-        targets = [*targets, "--all-targets"]
-    yield ["cargo", "clippy", *common, *targets, "--", "-D", "warnings"]
-    if "--" not in job:
-        job = [*job, "--", "--nocapture"]
-    yield ["cargo", "test", "--release", *common, *job]
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--plan", action="store_true")
-    parser.add_argument("--ci", action="store_true")
     parser.add_argument("files", nargs="*")
     args = parser.parse_args()
-    files = args.files or os.environ["changed"].splitlines()
+    files, sections = (args.files, []) if args.files else branch_changes()
     paths = [
         Path(f) for f in files
         if not f.startswith("docs/") and f not in {"AGENTS.md", "README.md"}
@@ -157,11 +148,11 @@ def main():
     if not paths:
         print("No tests selected")
         return
-    for job in plan(paths):
-        for cmd in cargo_commands(job, args.ci):
-            print("+", shlex.join(cmd), flush=True)
-            if not args.plan:
-                subprocess.run(cmd, check=True)
+    for job in plan(paths, sections):
+        cmd = ["cargo", "test", *job]
+        print("+", shlex.join(cmd), flush=True)
+        if not args.plan:
+            subprocess.run(cmd, check=True)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,6 @@
 import argparse
 import ast
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -155,9 +154,6 @@ def check(repo, revision):
     pin = LOCK["rev"]
     main = git(repo, "rev-parse", "--verify", f"{revision}^{{commit}}")
     print(f"Comparing {UPSTREAM} pin {pin} with main {main}", flush=True)
-    if output := os.getenv("GITHUB_OUTPUT"):
-        with Path(output).open("a") as stream:
-            print(f"main=github:{UPSTREAM}/{main}", file=stream)
     methods = set(re.findall(r'=> "([a-z._]+)"', (PROTO / "call.rs").read_text()))
     methods.remove("gateway.ping")
     events = set(re.findall(r'"([a-z._]+)" =>', (PROTO / "event.rs").read_text()))
